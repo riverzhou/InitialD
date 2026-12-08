@@ -1046,3 +1046,29 @@ walker 的 get 永远不动 → `sub_410CB8` 永远等不到。
 修复方向：让 walker 在"游戏设置了 default command buffer"时，
 从那个 context（`cellGcmSetDefaultCommandBuffer` 的参数）读 put、并回写 get，
 而不是读写控制寄存器。这属于框架级通用修复，应做成 `patches/0006`。
+
+### G1 第三十九轮：GCM_DEFAULT_CTX_REPOINT 无效；put 住在 guest 的 ctx 结构里
+
+实测 `GCM_DEFAULT_CTX_REPOINT=1`（运行时里"把 context EA 写回 guest 变量"的开关）：
+
+```
+[REC<] cur-now=10100000 put=00000000 get=00000000 drained=10100000
+[fs] read 总数 53（不变）  movie.sfd 1（只有 open）  sem=4 post 40（不变）
+```
+
+三项指标完全没变 → **这个开关解决不了本作的形态**。
+
+真正的线索早在启动日志里：
+
+```
+[HLE] _cellGcmInitBody(ctx_out=0x00F65638, cmdSize=0xFF000, ioSize=0x100000, ioAddr=0x10100000)
+```
+
+`0x00F65638` 就是游戏保存 **`CellGcmContextData`** 的地址。该结构（PS3 SDK）:
+`{ u32* callback; u32 put; u32 get; ... }` —— **put/get 就住在这里，而不是控制寄存器**。
+
+所以正确修法：walker 应把 `ctx_out` 记下来，之后**从 guest 内存读 put、把 get 写回同一个结构**，
+控制寄存器只作为兼容视图同步。这是 `patches/0006` 的内容。
+
+下一轮：在 `cellGcmSys.c` 里给 `_cellGcmInitBody` 保存 `ctx_out`，
+并让 `cellGcm_rsx_process_fifo()` 优先用该结构的 put/get。
