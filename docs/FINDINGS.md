@@ -104,3 +104,16 @@
 - `cellRescSetSrc` 收到的 `format/pitch/width/height` 是垃圾（width=height=0），
   因为 `cellRescGcmSurface2RescSrc`（NID `0x01220224`）在本运行时和 RPCS3 里都是空实现。
   这不影响上面的结论，但 RESC 路径要能用就得补它。
+
+**决定性证据（本轮最后一步）**：在 `port/main.cpp` 加了 `ID_DUMP_VRAM=<off>,<w>,<h>,<pitch>,<file.ppm>`
+（启动 6 秒后 dump 一次 guest 本机内存），`ID_DUMP_VRAM=0xA50000,1280,720,5120,...`
+得到的图**全黑**，即主 surface 在 guest VRAM 里从头到尾是 0。
+
+→ 结论确定：本运行时把渲染结果放在 **host 侧离屏 RT**（按 surface offset 索引），
+**从不写回 guest 本机内存**；而呈现/scanout 读的是 guest 内存或 display buffer 表，
+所以屏幕上永远是 clear 色。修复方向只有两个：
+
+1. 呈现时直接用 host 侧 RT 当扫描源（把 `off_rt[<display offset>]` 拷到 backbuffer）——
+   由 `rsx_d3d12_composite_from_offscreen()` 已有能力，但 `want=2` 选中的 RT（0xA50000）
+   没被本帧绘制（本帧真正画的是 512x256 那块），要改成"按 tile/surface 绑定关系选 RT"；
+2. 或者把 guest 内存当唯一真源：每次 RT 绘制后回写到 guest 内存（代价高但语义最接近真机）。

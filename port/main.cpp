@@ -205,6 +205,44 @@ static void present_guest_frame(void)
     InterlockedIncrement(&g_frames_presented);
 }
 
+/* ID_DUMP_VRAM=<off>,<w>,<h>,<pitch>,<file.ppm>
+ * 把 RSX 本机内存(guest 0xC0000000+off)的一块区域落盘，用来回答"像素到底停在哪"。
+ * 程序启动 6 秒后只写一次；guest 像素是 BGR，直接写成 P6。 */
+extern "C" unsigned char* vm_base;
+static void id_dump_vram(void)
+{
+    static int done = 0;
+    if (done) return;
+    const char* e = getenv("ID_DUMP_VRAM");
+    if (!e) return;
+    static unsigned long long t0 = 0;
+    unsigned long long now = GetTickCount64();
+    if (!t0) { t0 = now; return; }
+    if (now - t0 < 6000) return;
+    char offs[32] = {0}; unsigned w = 0, h = 0, pitch = 0; char path[260] = {0};
+    if (sscanf(e, "%31[^,],%u,%u,%u,%259s", offs, &w, &h, &pitch, path) != 5) return;
+    long off = strtol(offs, NULL, 0);
+    if (!w || !h || !pitch) return;
+    done = 1;
+    /* vm_base==0 表示 native-VA 映射，guest 地址就是宿主地址。 */
+    const unsigned long long ga = 0xC0000000ull + (unsigned long long)off;
+    const unsigned char* src = vm_base ? (vm_base + ga)
+                                       : (const unsigned char*)(uintptr_t)ga;
+    FILE* f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "[ID] cannot open %s%c", path, 10); return; }
+    fprintf(f, "P6%c%u %u%c255%c", 10, w, h, 10, 10);
+    for (unsigned y = 0; y < h; y++) {
+        const unsigned char* row = src + (size_t)y * pitch;
+        for (unsigned x = 0; x < w; x++) {
+            unsigned char px[3] = { row[x * 4 + 2], row[x * 4 + 1], row[x * 4 + 0] };
+            fwrite(px, 1, 3, f);
+        }
+    }
+    fclose(f);
+    fprintf(stderr, "[ID] dumped VRAM off=0x%lX %ux%u pitch=%u -> %s%c",
+            off, w, h, pitch, path, 10);
+}
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -253,6 +291,7 @@ static DWORD WINAPI frame_clock(LPVOID)
         }
         if (fired >= 240) next_tick = now;   /* fell too far behind -- resync */
         if (auto poll = port_extension()->frame_poll) poll();
+        id_dump_vram();
 
         /* Drain at the outer cadence too, not only on the 16 ms tick: titles
          * fence every render pass on a label the drain writes, and one wave of
