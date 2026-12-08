@@ -964,3 +964,35 @@ sub_40E2D8 的 xref：0x2A5128、0x2AACD0、0x410CE4、0x678760
 `label != 期望值`**，那个函数就是主线程的自旋体。
 建议按 `0x410CE4` → `0x678760` → `0x2AACD0` 的顺序看（`0x410CE4` 的签名带"写"参数 a2，
 像命令提交函数）。
+
+### G1 第三十六轮（根因）：主线程在 `sub_410CB8` 里等 `get` 追上自己写的值
+
+反编译 `0x410CE4` 的宿主函数：
+
+```c
+void sub_410CB8(a1, a2)          // a2 = 期望的 get（即刚写完的 put）
+{
+    sub_404E70(a1, a2);          // 先把命令写进 FIFO
+    v4  = sub_40E2D8(a1);        // 读控制寄存器 → get
+    v12 = *(u32 *)(v11 + 8);     // 取 get
+    if (a2 != v12) {             // get 没追上？
+        do
+            linux_syscall(v12, (void *)0x1E, ...);   // ← sys_timer_usleep(30)
+        while (...);
+    }
+}
+```
+
+`0x1E = 30` —— 正是该作里到处出现的 `sys_timer_usleep(30)` 轮询。
+**这是标准的 "flush 并等 RSX 消费完" 循环。**
+
+而日志显示主线程每 5 秒调 `cellGcmGetControlRegister` 2.2 万次 ——
+说明 **`get` 一直没有追上 `a2`**，即：
+
+> **RSX（live draw 引擎）从来没有推进 guest 可见的 get 指针。**
+
+于是游戏每个 flush 都等满，帧推进极慢（0.5 Hz），影片开不了、画面不动。
+这与之前所有现象（draws 有但是 9-10 个、movie 不读、sem=4 只 post 40 次）完全自洽。
+
+下一轮：查运行时里谁负责在消费 FIFO 后写 `get`（`GCM_CONTROL_GUEST_ADDR + 4`），
+以及 live draw 模式下这条写入是否被跳过。
