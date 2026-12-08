@@ -25,7 +25,7 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0007-cellresc-surface-src.patch` | `cellRescSetConvertAndFlip(con, idx)` 上下文优先 ABI + 按**实测布局**填 `CellRescSrc` + 把 RESC src 收编为 display buffer 0 | FINDINGS 第四十三轮；结果 `flip, 1 display buffer(s)`、`RescSrc fmt=8 pitch=5120 1280x720 off=0xA50000` |
 | `0008-vertex-frequency-plain.patch` | **G1 根因**：`rsx_vertex_freq_plain()` 应当是 `frequency <= 1`（与 modulo 无关）；原写法 `frequency == 1 && !modulo` 让本作（`0x1FC0 = 0xFFFF` 全属性 MODULO + 每属性 `frequency = 1`）落进 `vertex_id % 1` → 恒 0 → 四个顶点全塌成第 0 个 | FINDINGS 第四十七轮；RPCS3 `RSXThread.cpp:85-95` 先判 `frequency <= 1`。结果：主面 `nonblack=920930/921600`，厂标/字体声明/免责声明依次上屏 |
 | `0009-vertex-trace.patch` | `LD_VTX_TRACE=<面 offset hex>`：逐顶点打印取到的坐标、fetch plan（slot/stride/elem/type/size/loc/off/freq/divider）、ref→element 链，以及源区域 hexdump | 就是靠它抓到 0008：VRAM 里是**正确的**全屏四边形，但四个 ref 的 element 全是 0 |
-## 规则
+| `0010-pad-debug.patch` | `PAD_DBG=1`：把 **guest 实际收到的**按键掩码打到 stderr（`(D2<<8)|D1`，与 `PAD_SCRIPT` 同编码），按键变化时 + 每秒一次 | 用来把「菜单不动」在「title 忽略手柄」和「我们没置位」之间归因；实测 CROSS=0x4000 / START=0x0008 都能到达 guest |## 规则
 
 1. 只放**通用**修复（任何 title 都可能踩），游戏特有的东西放 `port/`。
 2. 每个补丁必须写清：现象、根因、依据（上游 issue / 其他移植的实测）、验证方式。

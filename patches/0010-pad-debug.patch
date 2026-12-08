@@ -1,0 +1,36 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ab241cf..b6843bd 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1055,6 +1055,31 @@ skip_inject: ;
+           }
+       } }
+ 
++    /* PAD_DBG=1: report the mask the GUEST actually receives, on change and
++     * once a second. Without this the whole input chain -- keyboard -> host
++     * state -> PAD_AUTOPRESS/PAD_SCRIPT/PAD_FILE -> guest struct -- is only
++     * observable by watching the game react, so "the menu does not move" cannot
++     * be attributed between "the title ignores the pad" and "we never set a
++     * bit". The mask is the same (DIGITAL2 << 8) | DIGITAL1 encoding
++     * PAD_SCRIPT uses. */
++    { static int dbg = -1; static u16 last = 0;
++      static unsigned long long t0 = 0, last_t = 0;
++      if (dbg < 0) dbg = getenv("PAD_DBG") ? 1 : 0;
++      if (dbg && port_no == 0) {
++          const unsigned now = (unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                               ((unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8);
++          extern unsigned long long ps3_ms_now(void);
++          const unsigned long long t = ps3_ms_now();
++          if (!t0) { t0 = t; last_t = t; }
++          if ((u16)now != last || t - last_t >= 1000ull) {
++              last = (u16)now; last_t = t;
++              fprintf(stderr, "[pad] t=%llums buttons=0x%04X D1=0x%02X D2=0x%02X%c",
++                      t - t0, (unsigned)now,
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL1],
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL2], 10);
++          }
++      } }
++
+     /* PAD_FILE=<path> -- closed-loop input. Each poll, if the file holds a
+      * button mask (same encoding as PAD_SCRIPT), press it for a fixed number
+      * of positive guest reports and empty the file on admission. A driver

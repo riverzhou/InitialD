@@ -4,7 +4,7 @@
 （INITIAL D EXTREME STAGE，`BLAS50053`，日版）** 从 PS3 静态重编译成 Windows 原生程序：
 把 PPU 机器码翻成 C++、把 5 段 SPU 程序翻成 C、让游戏用自己的代码在 PC 上跑，而不是模拟指令。
 
-> 状态：**画面出来了。** 能编译、能启动、能跑 60 FPS，厂标 / 日文字体声明 / 免责声明
+> 状态：**画面出来了（G1 达成）**；序章影片解卡在 Sofdec 解码，见 G2。 能编译、能启动、能跑 60 FPS，厂标 / 日文字体声明 / 免责声明
 > 依次真实上屏（主面 `nonblack=920930/921600`）。下一步是菜单可交互（G2）。
 
 ---
@@ -22,6 +22,7 @@
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
+| 菜单（G2） | ⏳ 卡在序章影片 | 输入链路已验证（`PAD_DBG=1` 能看到 CROSS/START 到达 guest）；`movie.sfd` 只读 3 MB 就停（三次运行读数逐字节相同 `total=8075338`），嫌疑是未实现的 `_cellSpursLFQueuePushBody`（FINDINGS 第四十八轮） |
 
 ## 目录结构
 

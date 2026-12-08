@@ -1353,3 +1353,107 @@ guest 内存只有在**标题自己的 CPU/SPU 代码要读回**某些面时才�
 
 所以结论写成准确的版本：**扫描源（上屏那一面）拿到了 GPU 渲染结果；
 guest 内存里的同址副本没有同步，但本作不需要它。**
+
+---
+
+## G2 起点（第四十八轮）：输入链路已验证；开场影片在读完 3 MB 后**确定性地**停住
+
+### 已达成：G1 的成果可复现
+
+同一套环境跑 4 分钟，联系表（`tools/frame_sheet.py`）显示完整序章：
+黑 → Presented by SEGA → 淡出 → cavia → 日文字体授权声明 → 「このゲームはフィクションです」。
+
+### 已达成：输入链路打通（`patches/0010`）
+
+`PAD_DBG=1` 把**guest 实际收到的**按键掩码打到 stderr（同一编码 `(D2<<8)|D1`，即 `PAD_SCRIPT` 用的那套）：
+
+```
+[pad] t=0ms     buttons=0x4000 D1=0x00 D2=0x40     <- CROSS
+[pad] t=4547ms  buttons=0x0008 D1=0x08 D2=0x00     <- START
+[pad] t=6578ms  buttons=0x4000 D1=0x00 D2=0x40
+```
+
+也就是说 键盘 → host 状态 → `PAD_AUTOPRESS`/`PAD_SCRIPT`/`PAD_FILE` → guest 结构体
+这一整条链是通的，`cellPadGetInfo` 每 10 秒被调用约 5 千次。
+所以「菜单不动」不能再归因于「我们没按键」。
+
+### 卡点：`movie.sfd` 只读了 3 MB 就再也不读
+
+三次独立运行（110 s / 200 s / 235 s，只有最后那次带稀疏帧回读），**读数逐字节相同**：
+
+```
+[fs] read fd=150 nbytes=1048576 -> ... magic=000001BA   x3
+total=8075338        <- 110 s、200 s、235 s 三次都是这个数
+[fs] open '.../media/movie.sfd' -> fd 150   <- 全日志最后一次 open，之后没有任何新文件
+```
+
+`000001BA` 是 MPEG-PS 的 pack header，`movie.sfd` 是 420 MB 的 CRI **Sofdec** 流。
+读 3 个 1 MB 块之后停住，此后：
+- 主线程仍在 60 Hz flip（`cellRescSetConvertAndFlip` 约 60 次/秒）；
+- 画面是黑的；
+- 没有任何新文件被打开，所以不是「在加载下一关」。
+
+即：**序章影片的解码管线卡住了**，而本作没有导入 `cellPamf`/`cellVdec`/`cellDmux`
+（17 个导入库里都没有），所以这是游戏**自带**的 Sofdec 解码器（PPU + SPU）。
+
+### 下一个嫌疑（具体到函数）：`_cellSpursLFQueuePushBody` 没有实现，被伪装成 CELL_OK
+
+启动日志里被 `faking CELL_OK` 的导入只有 6 个：
+
+| NID | 名字 | 现状 |
+|---|---|---|
+| `0x8A85674D` | **`cellSpurs._cellSpursLFQueuePushBody`** | **未实现** —— 它是 PPU → SPU 的推送入口 |
+| `0x0D3C22CE` | `cellResc.cellRescSetWaitFlip` | 未实现（返回 OK，语义上等于"不等"，不会卡死） |
+| `0xD1CA0503` | `cellResc.cellRescVideoOutResolutionId2RescBufferMode` | 未实现（应该**写出**一个 buffer mode，现在是空的） |
+| `0xBD554BCB` | `cellUsbd.*` | 未实现 |
+| `0xCA9A60BF` | `sysPrxForUser.*` | 未实现 |
+| `0xFF0A21B7` | `sys_io.*` | 未实现 |
+
+`_cellSpursLFQueuePushBody` 的调用现场（`[hle]` 参数 dump）：
+
+```
+0x8A85674D  r3=0x100D4D00 (pQueue)  r4=0x00F7DF10 (pData)  r5=0x00000003 (isBlocking)
+            r7=0x00000500 (1280)    r8=0x000002D0 (720)
+```
+
+`r7/r8 = 1280/720` —— 这几乎可以肯定是**一帧视频的描述符**。它被推进一个 PPU→SPU 的
+lock-free 队列，而我们的 HLE 什么都不做、只回 `CELL_OK`：生产者以为自己推成功了，
+SPU 消费者永远拿不到数据 → 解码器饿死 → 读 3 块之后停住。**形状完全对得上。**
+
+### 实现它需要的材料（已备好，本轮未落地）
+
+`libs/spurs/cellSpurs.c` 里 `_cellSpursLFQueueInitialize()` 已经把 **guest 侧布局**反出来了
+（`+0x00 pop1 / +0x08 push1 / +0x0C ring 模数 / +0x10 size / +0x14 depth / +0x18 buffer(u64) / +0x70 eaSignal`），
+但作者明确写了 push/pop 的 `bs[]`/`v1` 状态机"不是猜的，见 PROGRESS.md"就停手了。
+
+RPCS3 的 `cellSync.cpp` / `cellSync.h`（`_cellSyncLFQueuePushBody`、`GetPushPointer`、
+`CompletePushPointer`、`struct CellSyncLFQueue`）在同一份内存布局上实现了完整协议：
+
+| 偏移 | 字段 | 含义 |
+|---|---|---|
+| `0x00` | `pop1{h1,h2,h3,h4}` u16 BE | `h1` = 出队计数 |
+| `0x08` | `push1{h5,h6,h7,h8}` u16 BE | `h5` = 入队计数，`h8` = 环形写位置(0..2*depth-1) |
+| `0x10/0x14` | `m_size/m_depth` | 元素字节数 / 深度 |
+| `0x18` | `m_buffer` u64 BE | 环形缓冲 EA（bit0 是 ANY2ANY 标志） |
+| `0x24` | `m_direction` | PPU2SPU = 2 |
+| `0x30/0x50` | `push2/pop2` | 位打包的占用位图（**最麻烦的部分**） |
+
+容量判定：`(s16)push1.h8 - (s16)pop1.h1`，负数加 `2*depth`，`< depth` 才有空位；
+取位置后 `h8` 前进一格（到 `2*depth-1` 回 0）；元素写进 `buffer + size*(pos>=depth? pos-depth : pos)`；
+最后 `CompletePushPointer` 推进 `h5` 并更新位图。
+
+**注意**：`_cellSpursLFQueueInitialize()` 现在把 `depth` 写进 `+0x0C`（作者的
+"ring 模数"），而 RPCS3 的 `h7` 在 PPU2SPU 方向是 0。两者只差 `h6/h7` 共 4 字节，
+但那段正是作者发现"被 SPU 整体移位"的 `0x20..0x2F` 之外的区域 —— 落地时要以
+SPU 消费者的实测为准，不要盲抄一侧。
+
+### 另外两个独立的仪表问题（这轮踩过，记下来）
+
+1. **`printf` 行在 taskkill 时会丢**（stdout 重定向时是块缓冲）。
+   `[live-draw] frame N`、`[cellResc] ...`、`[cellAudio] ...` 都是 `printf`，
+   所以"最后一行"可能是 4 KB 之前的旧值 —— 我曾据此误判过帧号。
+   **只有 `fprintf(stderr, ...)` 的行在 kill 之后是可信的。**
+2. **`LD_FRAME_DUMP` 的 GPU 回读会严重拖慢整局**（每次 `CreateCommittedResource` +
+   全子资源 barrier + `CopyTextureRegion` + 等待）。带 `_EVERY=120` 跑 245 s 只到 960 帧
+   （≈4 fps），去掉回读同样时间能到 1100+ 帧。要观测后期画面请用
+   `LD_FRAME_DUMP_FROM=<帧号>` 让它只在后期触发。

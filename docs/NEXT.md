@@ -23,42 +23,52 @@ set LD_SURF_DUMP=D:\GitHub\InitialD\work\outs\surf
 set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出来
 ```
 
-## G2：菜单可交互
+## G2 现状：卡在序章影片（Sofdec）解码，不在输入
 
-已知的现象与要查的点：
+已验证（FINDINGS 第四十八轮）：
 
-1. **翻页速度偏慢**：100 秒只到 900 帧（≈9 帧/秒），而窗口标题报 60 FPS。
-   大概率是过场动画/加载在等某个 fence，或 `cellPamf`（影片解码）还没通 ——
-   `movie.sfd` 会 `open` 但不读。先用 `PS3_HLE_TOP=10` 看主线程在等哪个导入。
-2. **输入**：`cellPadGetInfo` 每 10 秒约 1.3 万次（一直在轮询），说明输入路径在跑。
-   要确认的是菜单的按键响应：开 `PS3_HLE_TRACE` 或直接在 `port/stubs.cpp` 里
-   给 `cellPadGetInfo` 加"注入按键"的调试开关，先验证**按下 X 会不会推进画面**。
-3. **影片**：`cellPamf` 若是空实现，序章动画会卡住。`work/game/PS3_GAME/USRDIR/media/`
-   下的 `.sfd` 是 MPEG-2 PS；先看 `libs/` 里 `cellPamf` 的实现程度再决定是补解析
-   还是先跳过（参考 Tourline 的 `GT5P_NATIVE_OPENING`：把片头用宿主播放器放掉）。
+- **输入链路是通的**：`PAD_DBG=1` 能看到 guest 收到的掩码
+  （`buttons=0x4000`=CROSS，`0x0008`=START），键盘 → `PAD_AUTOPRESS`/`PAD_SCRIPT`/`PAD_FILE`
+  → `cellPadGetInfo` 全通。所以「菜单不动」不是因为我们没按键。
+- **卡点是 `movie.sfd` 只读 3 MB 就不读了**，三次运行读数逐字节相同（`total=8075338`）。
+  420 MB 的 CRI Sofdec 流，`magic=000001BA`（MPEG-PS pack header）。
+  本作没有导入 `cellPamf/cellVdec/cellDmux`，所以解码器是游戏自带的（PPU+SPU）。
 
-## 别再做这些（已证否，别再花时间）
+## 下一步（按顺序）
 
-`LD_FORCE_GREEN` / `LD_FORCE_VA` / `LD_FORCE_COL0` / `LD_FORCE_A1_OPAQUE` /
-`LD_NO_DEPTH` / `CLEAR_RGB` / `RENDER_OFFSCREEN_FLIPS` / `ID_DISPLAY` /
-`ID_PRESENT_RT` / `GCM_DEFAULT_CTX_REPOINT` / `YDKJ_SPURS_READY` /
-`GCM_GET_EQ_PUT` / `GCM_FIFO_SEGMENT` —— 全部无效。
-G1 的真正三个盖子是 `patches/0007`（cellResc ABI + src 布局）、`0008`（顶点下标）、
-以及 `0006`（put/get，正确但不是瓶颈）。
+### 1. 落地 `_cellSpursLFQueuePushBody`（最高优先）
 
-## 测量纪律（血的教训）
+被 `faking CELL_OK` 的 6 个导入里，只有这一个会**卡住整条 PPU→SPU 工作队列**：
 
-**任何来自日志的计数，先确认没有 `PS3_LOG_FIRST` 上限。**
-`semaphore_post=40` / `timer_usleep=60` / `[fs] read=53` / `SetConvertAndFlip=4` 全是上限值，
-用它们推出来的「0.5 Hz」结论错了六轮。可信的只有：
-`PS3_HLE_TOP=<秒>`、`GCM_RATE=1`、`LD_SURF_DUMP`、`LD_FRAME_DUMP`、`ID_DUMP_VRAM`、
-`RSX_DRAW_CSV`、`LD_VTX_TRACE`。
+```
+0x8A85674D  r3=pQueue  r4=pData  r5=isBlocking=3   r7=1280  r8=720   <- 一帧视频的描述符
+```
 
-## 三个取证器的用法（都是这轮加/找到的）
+现在它只回 `CELL_OK`、什么都不写：生产者以为推成功，SPU 消费者永远饿死。
+`libs/spurs/cellSpurs.c` 的 `_cellSpursLFQueueInitialize()` 已经把 guest 侧队列头
+反出来了（`+0x00 pop1 / +0x08 push1 / +0x0C ring 模数 / +0x10 size / +0x14 depth / +0x18 buffer / +0x70 eaSignal`），
+缺的就是 push 本体。完整的 `CellSyncLFQueue` 布局与 push/pop 语义在 RPCS3 的
+`rpscs3/Emu/Cell/Modules/cellSync.cpp`（`_cellSyncLFQueuePushBody` / `GetPushPointer` /
+`CompletePushPointer`）与 `cellSync.h`（`struct CellSyncLFQueue`）。要点已抄进 FINDINGS 第四十八轮。
 
-| 开关 | 回答什么问题 |
-|---|---|
-| `LD_FRAME_DUMP=<dir>` + `_EVERY=n` | 真正上屏的那一面长什么样（PPM + `nonblack`） |
-| `LD_SURF_DUMP=<dir>` + `_FRAME=n` | 引擎里**每一面**的 `nonblack` / draw 代际 / clear 代际 |
-| `RSX_DRAW_CSV=<file>` | 逐 draw 的 CSV：目标面、prim、顶点数、视口、剔除/深度/混合、属性 mask |
-| `LD_VTX_TRACE=<面 offset>` | 逐顶点打印**取到的坐标** + fetch plan + 源字节 hexdump |
+先只实现 **PPU2SPU（direction=2）** 一条路：容量判定 → 写环形缓冲 → 推进 `h5`。
+`h5` 一旦推进，SPU 侧的 `(W1-W0) mod 2*W3` 就能看到新元素。
+验证判据：`grep -c "fd=150"` 应明显超过 3，`total=` 继续增长，画面从黑变出影片。
+
+### 2. 顺手补 `cellRescVideoOutResolutionId2RescBufferMode`（`0xD1CA0503`）
+
+它必须**写出**一个 buffer mode；现在 faked OK 留了个未初始化的输出。参考 RPCS3
+`cellResc.cpp:72`（`cellRescVideoOutResolutionId2RescBufferMode`）。
+
+### 3. 之后才是菜单
+
+影片过了才会出现标题画面。那时用 `PAD_FILE` 做闭环导航（写入掩码即可按键，
+菜单会自动重复长按，`echo 0x0040 4 > pad.txt` 表示 DOWN 按 4 次报告）。
+
+## 别再做的事
+
+- 不要再用 `LD_FRAME_DUMP` 观测进度（GPU 回读会把整局拖到 ~4 fps），
+  要观测后期请用 `LD_FRAME_DUMP_FROM=<帧号>`。
+- 不要相信 `printf` 写的日志行（taskkill 时 stdout 缓冲会丢）；
+  只信 `fprintf(stderr, ...)`。
+- `LD_FORCE_GREEN` / `LD_NO_DEPTH` / `PAD_AUTOPRESS` 之类的开关在 G1 阶段已排查干净。
