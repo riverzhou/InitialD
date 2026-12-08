@@ -381,3 +381,39 @@ if (s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
 - 用 live draw 的 `LD_FRAME_DUMP` / `LD_BLIT_DUMP` 直接看它"呈现的那一帧"是什么；
 - 确认 2D blit 的目标是否真的是 0xA50000（`LD_BLIT_DUMP` 会打出每次 blit 的源/目标）；
 - 若 blit 目标不是 0xA50000，就按实际目标注册 display buffer 或改 present 源。
+
+### G1 第十一轮：live draw 的逐面取证（每块面有没有像素）
+
+`LD_SURF_DUMP`（frame 200，全部 live surface 各导一张 + 非黑计数）：
+
+```
+[surf-dump] slot=0  0:0x00000000 1280x720 nonblack=0      draw_gen=0    clear_gen=0
+[surf-dump] slot=1  0:0x00A50000 1280x720 nonblack=0      draw_gen=3618 clear_gen=55
+[surf-dump] slot=2  0:0x02590000 512x512  nonblack=262144 draw_gen=0    clear_gen=3593
+[surf-dump] slot=3  0:0x02390000 512x512  nonblack=262144 draw_gen=0    clear_gen=3594
+[surf-dump] slot=4  0:0x02810000 512x256  nonblack=0      draw_gen=0    clear_gen=0
+[surf-dump] slot=5  0:0x02890000 512x256  nonblack=0      draw_gen=3596 clear_gen=0
+[surf-dump] slot=6  0:0x02250000 256x256  nonblack=0      draw_gen=0    clear_gen=0
+[surf-dump] slot=7  0:0x01E70000 1280x720 nonblack=0      draw_gen=3603 clear_gen=3571
+[surf-dump] slot=8  0:0x036A0100 64x64    nonblack=0      draw_gen=0    clear_gen=3598
+[surf-dump] slot=9  0:0x02AF0000 400x300  nonblack=0      draw_gen=3601 clear_gen=0
+[surf-dump] slot=10 0:0x02B65300 400x300  nonblack=0      draw_gen=3602 clear_gen=0
+[surf-dump] slot=11 0:0x01730000 1280x720 nonblack=0      draw_gen=3577 clear_gen=3597
+```
+
+读法：
+
+- **主面 0xA50000 收到 3618 次绘制，但整张仍是黑的**（nonblack=0）——
+  说明这些 draw 的输出是黑的（或全透明），不是"没画"；
+- 唯一有像素的是两块 512×512（`0x2590000`/`0x2390000`），**整张非黑**
+  （262144 = 512×512，即全屏被清成某个颜色，draw_gen=0 说明只有 clear）；
+- 其余面要么只被 clear（`0x1730000`、`0x1E70000`），要么只被 draw 过但是黑的。
+
+**所以现在的问题不是"内容在哪"，而是"draw 的输出就是黑的"。**
+下一步只剩三个方向：
+1. FP（fragment program）反编译输出全零 —— 查 `[FP]`/PSO 的编译结果；
+2. 顶点数据退化（viewport 变换后面积为 0）—— 打印顶点值；
+3. 混合/alpha 测试把像素全丢弃 —— 查 blend/alpha 状态。
+
+`LD_FORCE_GREEN=1` 试过，帧 dump 仍全零，说明这个开关没有覆盖到真正执行的 PS，
+或者光栅阶段本身没产出像素（方向 2/3 更可疑）。
