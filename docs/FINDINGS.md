@@ -2803,3 +2803,34 @@ f22800..f24800 全部 0                                             <- 又回到
 - 连续重试 20 次；一旦分类从 `title` 变成 `menu` 就停。
 
 这比"按住"更接近真人的操作，也解释了为什么第 13/20 轮能成功。
+
+---
+
+## 第七十七轮：查了 pad HLE 的数据面 —— 只有**电平**，没有按键历史
+
+### 现状
+
+`libs/input/cellPad.h` 里 `CellPadData` 是 `{ s32 len; u16 button[CELL_PAD_MAX_CODES]; }`，
+常量只有 `DIGITAL1/2`、四个轴、八个压感 —— **没有按键历史字段**
+（真机 SDK 的 `CellPadData` 在末尾还有 "pressed / released / turned-on" 的历史位）。
+
+grep 整个 `cellPad.c/.h`：`history` / `PRESSED` / `TURNED` 全部 0 命中。
+
+### 这意味着什么
+
+如果 Initial D 的标题画面读的是**历史位**（"这一帧刚按下"）而不是电平，
+那它永远看不到我们的按键 —— 这与第七十六轮的观测**完全吻合**：
+
+- 按住 START → attract 循环暂停（说明它看到了**电平**，用于"暂停 attract"）；
+- 但**进不了菜单**（如果进菜单用的是"刚按下"的历史位，那我们从来没提供过）。
+
+### 下一轮要做的（有明确判据）
+
+1. 在 `cellPadGetInfo` / `cellPadGetInfo2` 里按真机布局补历史位
+   （每个按键三位：pressed / released / turned-on，或 SDK 的 packed 形式），
+   由 HLE 自己维护上一帧的掩码来算；
+2. 判据：补上之后，短按 START 能否从标题进 New Game/Load。
+3. 若仍不能，再上 IDA 看标题的输入检查到底读了 `button[]` 的哪些下标 ——
+   那是唯一能终结猜测的证据。
+
+（本轮没有改代码：补历史位需要先确认真机布局，盲写会引入新的错误语义。）

@@ -81,7 +81,24 @@ present 一直在跑；标题本来就是静态图。所以 0013 是否真的有
 差别是 handler 触发时机：0013 之后即使 pace=0，下一次 `GetFlipStatus` 就会触发
 flip/vblank handler，顺序变了，可能影响菜单状态机。已改成 `pace ? 1 : 0`。
 
-### 5. START 是被看见的；改用「短按 + 高频重试」（FINDINGS 第七十六轮）
+### 5. 下一步：给 pad HLE 补「按键历史位」（FINDINGS 第七十七轮）
+
+查过 `libs/input/cellPad.{c,h}`：`CellPadData` 只有**电平**
+（`DIGITAL1/2`、四轴、八压感），**没有按键历史字段**（真机 SDK 在末尾有
+pressed / released / turned-on 位）。grep `history|PRESSED|TURNED` 全无命中。
+
+这与第七十六轮的观测吻合：按住 START 能**暂停 attract**（电平被看到），
+但**进不了菜单**（如果进菜单用的是"刚按下"的历史位，我们从来没提供过）。
+
+**下一步**：
+1. 按真机布局在 `cellPadGetInfo`/`cellPadGetInfo2` 里补历史位，
+   由 HLE 维护"上一帧掩码"来算 pressed/released；
+2. 判据：短按 START 能否从标题进 New Game/Load；
+3. 仍不行 → 上 IDA 看标题的输入检查读了 `button[]` 的哪些下标（唯一能终结猜测的证据）。
+
+**本轮没改代码**：补历史位必须先确认真机布局，盲写会引入新的错误语义。
+
+### 6. 菜单闪白 —— 历史分析改用「短按 + 高频重试」（FINDINGS 第七十六轮）
 
 对照组实测定案：**完全不输入时，游戏自己把 attract 循环跑下去**
 （内容 → 免责声明 → 黑 → 再一轮）；而**按住 START 时画面钉在标题**，
