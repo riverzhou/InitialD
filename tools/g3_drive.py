@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """G3 反应式驱动器：看画面 -> 判断在哪一屏 -> 写按键 -> 再看。
 
-为什么不能用墙钟排按键：片头黑段长度随机器负载浮动（实测 891 帧 / 5000+ 帧），
-固定时间表会整段落空（第六十八轮：8 连按全落在黑里）。
+已经确立的事实（见 docs/FINDINGS.md 第 78/80 轮，不要再推翻）：
 
-为什么不能用整屏 nonblack 当判据：标题和菜单都约 72 万像素，
-第六十九轮实测驱动器在两种状态下都只会按 CROSS，结果回到 attract 循环。
-所以这里用**局部颜色**：菜单顶栏是红色横条，标题顶部是夜景（暗），
-免责声明是黑底白字（nonblack 很小）。
+* **○ 決定 / ✕ 戻る** —— 本作是日式键位。CIRCLE(0x2000) 确认，CROSS(0x4000) 返回。
+  第 68~80 轮一直按 CROSS，等于一直在按「返回」。
+* 标题 -> 菜单要**短按 START**；按住 START 只会暂停 attract。
+* 按键要生效，`CellPadData.len` 必须非零（第 78 轮修的就是这个）。
+* 判据：红条在 y≈60..100；标题是黄色 logo；免责声明 nonblack 很小。
 
 用法：
-    python tools/g3_drive.py [--seconds 480]
+    python tools/g3_drive.py [--seconds 520]
 """
 import argparse
 import glob
@@ -26,7 +26,13 @@ OUT = os.path.join(ROOT, 'work', 'outs', 'frames_drive')
 PAD = os.path.join(ROOT, 'work', 'pad.txt')
 LOG = os.path.join(ROOT, 'work', 'run_drive.log')
 
-START, CROSS, CIRCLE, DOWN = 0x0008, 0x4000, 0x2000, 0x0040
+START = 0x0008
+CIRCLE = 0x2000
+CROSS = 0x4000
+DOWN = 0x0040
+UP = 0x0010
+LEFT = 0x0080
+RIGHT = 0x0020
 
 
 def newest_frame():
@@ -35,10 +41,11 @@ def newest_frame():
 
 
 def classify(path):
-    """-> (kind, nonblack, top_rgb). kind in {black, disclaimer, menu, title}."""
+    """-> (kind, nonblack, top_rgb). kind in {black, disclaimer, title, menu, nameentry}."""
     im = Image.open(path).convert('RGB')
     px = im.load()
     w, h = im.size
+
     nb = 0
     for y in range(0, h, 8):
         for x in range(0, w, 8):
@@ -46,18 +53,26 @@ def classify(path):
             if r > 12 or g > 12 or b > 12:
                 nb += 1
     nb *= 64
-    # Title-screen test: the logo is a large saturated YELLOW mass around
-    # (250..950, 200..430). Mid-movie frames are dark or white and never have
-    # thousands of saturated-yellow pixels, which is what made the earlier
-    # classifier spam START during the movie.
+
+    # 名字输入界面的六个字符格：y≈355..465 有一圈亮边框，而菜单同一区域是纯深蓝。
+    slots = 0
+    for y in range(355, 465, 3):
+        for x in range(200, 1080, 6):
+            r, g, b = px[x, y]
+            if r > 150 and g > 150 and b > 150:
+                slots += 1
+
+    # 标题的黄色 logo
     yellow = 0
     for y in range(200, 430, 6):
         for x in range(250, 950, 6):
             r, g, b = px[x, y]
             if r > 170 and g > 140 and b < 110:
                 yellow += 1
+
+    # 红顶栏（y≈60..100）
     tr = tg = tb = n = 0
-    for y in range(55, 105, 4):   # the red title bar sits at y~60..100, not at the very top
+    for y in range(55, 105, 4):
         for x in range(0, w, 8):
             r, g, b = px[x, y]
             tr += r
@@ -67,34 +82,35 @@ def classify(path):
     tr //= n
     tg //= n
     tb //= n
-    # The RED TOP BAR must be tested BEFORE the yellow logo: the menu's gold
-    # "新規作成" box and white text also pass the yellow test, so testing yellow
-    # first labelled the menu as the title and the driver pressed START there
-    # forever (measured: 30960 frames, nonblack=921600, still "title").
-    if nb > 200000 and tr >= 50 and tr * 3 >= tg * 4 and tr * 3 >= tb * 4:
-        kind = 'menu'
-        return kind, nb, (tr // max(n, 1), tg // max(n, 1), tb // max(n, 1))
+    top = (tr, tg, tb)
+
+    redbar = nb > 200000 and tr >= 50 and tr * 3 >= tg * 4 and tr * 3 >= tb * 4
+    # 名字输入必须比 menu 先判：它也有红顶栏。
+    if redbar and slots > 200:
+        return 'nameentry', nb, top
+    if redbar:
+        return 'menu', nb, top
     if yellow > 300 and nb > 300000:
-        kind = 'title'
-        return kind, nb, (tr // max(n, 1), tg // max(n, 1), tb // max(n, 1))
+        return 'title', nb, top
     if nb < 2000:
-        kind = 'black'
-    elif nb < 200000:
-        kind = 'disclaimer'
-    else:
-        kind = 'title'
-    return kind, nb, (tr, tg, tb)
+        return 'black', nb, top
+    if nb < 200000:
+        return 'disclaimer', nb, top
+    return 'other', nb, top
 
 
-def press_hold(mask):
-    """Hold the mask for a long, explicit number of guest reports."""
+def press(mask, hold_reports=40, release=True):
+    """一次干净的短按：写掩码 -> 让游戏采到 -> 写 0 制造抬起边沿。
+
+    `len` 的坑（第 78 轮）已经修好，短按现在真的能生效；按住会让菜单一直
+    处于「按下」状态，反而没有第二次边沿。
+    """
     with open(PAD, 'w') as f:
-        f.write('0x%04X 4000\n' % mask)
-
-
-def press(mask):
-    with open(PAD, 'w') as f:
-        f.write('0x%04X\n' % mask)
+        f.write('0x%04X %d\n' % (mask, hold_reports))
+    if release:
+        time.sleep(0.35)
+        with open(PAD, 'w') as f:
+            f.write('0x0000\n')
 
 
 def start_game():
@@ -108,6 +124,8 @@ def start_game():
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
         'set LD_FRAME_DUMP=' + OUT,
+        # 120: every dump allocates a fresh readback resource and waits on a
+        # fence, so 8 put the game at 2.6 fps (round 79). 120 keeps ~58 fps.
         'set LD_FRAME_DUMP_EVERY=120',
         'start /b "" "' + exe + '" work' + os.sep + 'eboot' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
@@ -119,7 +137,7 @@ def start_game():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--seconds', type=int, default=480)
+    ap.add_argument('--seconds', type=int, default=520)
     args = ap.parse_args()
 
     os.makedirs(OUT, exist_ok=True)
@@ -132,15 +150,13 @@ def main():
     t0 = time.time()
     last_kind = None
     t_print = time.time()
-    cross_n = 0
+    name_step = 0
     try:
         while time.time() - t0 < args.seconds:
-            time.sleep(4)
+            time.sleep(3)
             f = newest_frame()
             if not f:
                 continue
-            # Keep only the newest few: at EVERY=8 a long run would otherwise
-            # leave tens of thousands of 2.7 MB PPMs behind.
             for old in sorted(glob.glob(os.path.join(OUT, 'frame_*.ppm')))[:-3]:
                 try:
                     os.remove(old)
@@ -150,34 +166,28 @@ def main():
                 kind, nb, top = classify(f)
             except Exception:
                 continue
-            # Print on change AND every 15 s: a title that never changes kind
-            # looks identical to a hang when only changes are printed, which cost
-            # one round of not knowing whether the screen was frozen.
             if kind != last_kind or (time.time() - t_print) >= 15:
                 print('[drive] t=%3ds %-10s nonblack=%-7d top=%s'
                       % (time.time() - t0, kind, nb, top), flush=True)
                 last_kind = kind
                 t_print = time.time()
+
             if kind == 'title':
-                # HOLD rather than tap: run speed varies so much between runs
-                # (frame 16200 vs 30112 at the same wall clock) that a timed tap
-                # lands before the title as often as after it. "4000" guest
-                # reports is roughly 9 s of continuous hold, and PAD_FILE re-reads
-                # the file every poll, so rewriting it keeps the button down.
-                press_hold(START)
+                press(START)
             elif kind == 'menu':
-                # CROSS only: "新規作成" is already highlighted, and a DOWN here
-                # would move the cursor onto "ロード" and load a non-existent slot.
-                # CIRCLE, not CROSS: the on-screen hint reads "○ 決定 / ✕ 戻る",
-                # i.e. the Japanese convention where CIRCLE confirms and CROSS
-                # backs out. Pressing CROSS on this menu opened "return to the
-                # title screen?" and cancelled every choice -- which is exactly
-                # what the recorder saw for the last thirty rounds.
-                cross_n += 1
                 press(CIRCLE)
-            # disclaimer: press NOTHING. Round 79 sat on it for 400+ s while the
-            # driver pressed CROSS every 4 s -- it looks like "press any key
-            # restarts the timer", so waiting it out is the only safe action.
+            elif kind == 'nameentry':
+                # 序列：○ 打开键盘 -> 方向键选字 -> ○ 确认 -> ○ 次へ。
+                # 不知道键盘布局，所以用固定节奏轮转，每步都让游戏吃到一个边沿。
+                seq = [CIRCLE, RIGHT, CIRCLE, CIRCLE, DOWN, CIRCLE, CIRCLE]
+                press(seq[name_step % len(seq)])
+                name_step += 1
+                print('[drive]   name entry step %d -> 0x%04X'
+                      % (name_step, seq[(name_step - 1) % len(seq)]), flush=True)
+            elif kind == 'other':
+                # 未知画面（可能是选车/赛道）：○ 是通用的「決定」。
+                press(CIRCLE)
+            # black / disclaimer: 什么都不按（按了会把它们重新计时）
     finally:
         subprocess.run(['taskkill', '/IM', 'InitialD.exe', '/F'],
                        capture_output=True, check=False)
