@@ -2293,3 +2293,32 @@ backbuffer"。修法就是让这次拷贝在 present 前**同步完成**（fence
 `LD_SURF_DUMP_FRAME=<帧号>` 这种按帧号触发的探针**越来越不可靠**：同一份代码，
 这一次 210 秒只跑到 `frame 1344`（之前同样时间能到 3000+），因为构建/机器负载不同。
 **按帧号设的闸门要留足余量，或者改成按墙钟触发。**
+
+### 第六十三轮补 2：present 路径的实地勘察（为下一轮定位）
+
+这轮把"菜单闪白"要改的那条路径摸清了，但**没有动代码**（剩下时间不够做"改+验"，宁可不改）：
+
+1. **我们的 present 不走 `id_present_rt_copy`** —— 那个函数只在设了 `ID_PRESENT_RT` 时才跑，
+   我们默认不设。所以它和闪白无关。
+2. 真正的上屏在 `rsx_d3d12_backend.c` 末尾：
+   ```c
+   if (s_present_this_frame) {
+       if (!d3d12_vsync_off())
+           s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 1, 0);   /* 带 vsync */
+       else
+           s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0, ...);
+   }
+   rdoc_frame_end();
+   move_to_next_frame();          /* <- 换 backbuffer 在 Present 之后 */
+   ```
+   vsync 默认开（`D3D12_VSYNC=0` 才关），所以**不是"没开 vsync"**。
+3. live-draw 的内容是用 `rsx_live_draw_present(buffer_id)`（`backend_present` 调）拷进
+   当前 backbuffer 的。
+
+**下一轮要加的判断**（最省事、最可能是对症的那一刀）：
+在 Present 之前记一个「本帧有没有真的往这块 backbuffer 拷过东西」的标记，
+**没拷过就跳过这一帧的 Present**（保持上一帧在屏上），而不是把一块没写过的
+backbuffer 推上去 —— 白闪就是"推了一块没写过的 backbuffer"。
+
+这个改法即使猜错也无害（跳过一帧 Present 只是保持上一帧），
+比"先加 fence 再猜"更安全，且同样能证伪。

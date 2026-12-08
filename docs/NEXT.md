@@ -32,7 +32,21 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 
 ## 当前优先级
 
-### 0. 菜单静止时闪白 —— 优先修这个（用户反馈三条）
+### 0. 菜单静止时闪白 —— 改法已定，下一轮执行
+
+勘察结果（FINDINGS 第六十三轮补 2）：
+- 我们的 present **不走** `id_present_rt_copy`（那只在 `ID_PRESENT_RT` 下跑）；
+- 真正上屏在 `rsx_d3d12_backend.c` 末尾的 `Present(swap_chain, 1, 0)`，vsync 默认开，
+  `move_to_next_frame()` 在 Present 之后；
+- live-draw 的内容由 `rsx_live_draw_present(buffer_id)` 拷进当前 backbuffer。
+
+**要加的一刀**：Present 之前记一个「本帧有没有真的往这块 backbuffer 拷过东西」的标记，
+**没拷过就跳过这一帧的 Present**（保持上一帧），而不是把没写过的 backbuffer 推上去。
+白闪 = 推了一块没写过的 backbuffer。猜错也无害（跳过一帧只是保持上一帧）。
+
+验证：改完看菜单是否还闪白；同时 `GCM_FLIPCOUNT=1` 确认 flip 间隔仍在 15/16 ms。
+
+### 1. 菜单静止时闪白 —— 历史分析 —— 优先修这个（用户反馈三条）
 
 用户实测：片头不闪、**进菜单之后闪**、**插进来的是白帧**、**静止时也闪**。
 
