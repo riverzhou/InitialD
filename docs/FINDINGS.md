@@ -1895,3 +1895,44 @@ IDA 解析不出目标才退化成 `JUMPOUT`。也就是说"完成检查"不是"
 plumbing 已经全部就位（job 能入队、signal 已发、队列初始为空），
 下一步要用 `SPU_SIG_STATS=1` + `[spu_workload] WAIT_SIGNAL` 的时间戳，
 确认那次 signal **到底有没有让 task 离开 `WAIT_SIGNAL`**（而不是只看它后来又回去了）。
+
+---
+
+## 第五十五轮：推翻"消费者从不运行" —— 它被唤醒后真的跑了 32 ms
+
+带 `SPU_SIG_STATS=1` + `GCM_LFQDBG=1` 跑一次，抓这个 taskset 的 `WAIT_SIGNAL` 序列：
+
+```
+[spu_workload] WAIT_SIGNAL#1  enter task=0 taskset=0x1147C380 ran=0ms     <- 创建后直接进等待
+[lfq] push#1 ... h5=0 h8=0 h1=0 blocking=3                                <- job 入队（h8=0，有位置）
+[lfq] signalled taskset 0x1147C380 task 0 after push (h5=1)               <- 唤醒已发
+[spu_workload] WAIT_SIGNAL#14 enter task=0 taskset=0x1147C380 ran=32ms    <- 它醒了，跑了 32 ms，又回到等待
+```
+
+两条结论：
+
+1. **唤醒链路是通的** —— signal 之后 task 确实离开了 `WAIT_SIGNAL`，并且**真的执行了 32 ms**。
+   前几轮"consumer 从来没跑过（`ran=0ms`）"的判断只对**第一次**成立；
+   `ran=` 是"上一轮等待退出后跑了多久"，第二次进入时的 32 ms 就是它这次被唤醒后的实际工作量。
+2. **但它跑完之后又回到等待，而 `h1` 从头到尾是 0** —— 它这 32 ms 的工作**并不包含
+   "从 `0x100D4D00` 这条队列里 `POP`"**。
+
+### 这把方向又改了一次（而且是往好的方向）
+
+之前认为"SPU 侧任务根本没被调度"，所以要修调度；现在看得很清楚：
+**任务能跑、能干活、会自己回到等待，它只是没读我们认为它该读的那条队列。**
+
+也就是说：**`0x100D4D00` 这条 depth=1 的 LF 队列很可能不是 job 的主要投递通道。**
+guest 侧的提交路径（`sub_470830 -> sub_3C0A08 -> sub_3C0558`）是它自己实现的状态机，
+真正让任务干活的很可能是**任务槽 + taskset 信号**（我们现在恰好把信号接通了，
+所以它才跑了起来），而队列只是一个附带的小握手。
+
+### 下一轮
+
+盯住那 32 ms：`[lfq]` 那条队列的 `h1` 不动，说明活不在这里。
+下一步应该在 signal 之后 dump **taskset 0x1147C380 的 `SpursTasksetContext`**
+（task 表、pending/enabled 位、每个 task 的 entry/arg）和 **job 槽区域 `0x100D4C80`**，
+看那个任务被唤醒后读到的是什么、它把完成标志写到了哪里。
+
+（本轮 `fd=150` = 0，即这次配置下影片文件根本没被打开过 —— 又一次印证第五十三轮补的
+"跨配置不比读数"。所以本轮结论只用 `WAIT_SIGNAL`/`h1` 这类**结构性**证据，不用读数。）

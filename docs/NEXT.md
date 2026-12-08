@@ -77,12 +77,27 @@ fd=150 读数 4，total 8,679,498（原始基线 3 / 8,075,338）
 这套 job 系统是 guest 自己的 C++ 线程池（槽位状态机用 `lwarx/stwcx.`，
 状态 0/1/4），没有 HLE 接口可插手。只能让 SPU 侧真的把 job 处理完。
 
-### 4. 只剩最后一环：那次 signal 有没有让 task 离开 WAIT_SIGNAL
+### 4. 方向又修正一次：consumer **会跑**，只是不读那条队列（FINDINGS 第五十五轮）
 
-管道已全部就位（job 入队成功、signal 已发、队列初始为空）。
-下一步用 `SPU_SIG_STATS=1` 加上 `[spu_workload] WAIT_SIGNAL` 的时间戳，
-确认 signal 之后 task **是离开了等待、还是原地又睡了** —— 后者说明它认为"没活"，
-那"活"就在别处（另一个事件标志/任务槽），而不是这条队列。
+```
+WAIT_SIGNAL#1  enter task=0 taskset=0x1147C380 ran=0ms
+[lfq] push#1 ... h8=0        +  signalled taskset 0x1147C380 task 0 (h5=1)
+WAIT_SIGNAL#14 enter task=0 taskset=0x1147C380 ran=32ms     <- 醒了、跑了 32 ms、又回去等
+h1 全程 0
+```
 
-**基线（同配置可复现）**：`fd=150`=4、`total`=8,679,498、`h1`=0、`[lfq] signalled` 1 次。
-**注意**：跨配置不比读数（第五十三轮补）。
+即：**唤醒链路通、任务能干活**，只是它这 32 ms 里没有从 `0x100D4D00` 这条 depth=1 的
+LF 队列 `POP`。所以**这条队列很可能不是 job 的主要投递通道** —— guest 自己的提交路径
+（`sub_470830 -> sub_3C0A08 -> sub_3C0558`）才是，真正让任务干活的是**任务槽 + taskset 信号**。
+
+下一步（不再盯队列）：
+1. signal 之后 dump **taskset 0x1147C380 的 SpursTasksetContext**：task 表、
+   pending/enabled 位、每个 task 的 entry/arg；
+2. dump **job 槽区域 `0x100D4C80`**（`0x100D4D00 - 0x80`，128 字节步长、状态 0/1/4），
+   看任务把完成标志写到哪；
+3. 用 `ID_WATCHDOG=10` 在 stall 之后连续采样这两块，看哪几个字在动。
+
+### 5. 别再用读数做判据（跨配置）
+
+本轮 `fd=150`=0（影片文件根本没打开）而上一轮是 4 —— 同一份代码、不同 env。
+**结论只用结构性证据**（`WAIT_SIGNAL ran=`、`h1`、槽位状态），不要用 `fd=150`/`total`。
