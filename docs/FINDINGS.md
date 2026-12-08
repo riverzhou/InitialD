@@ -2521,3 +2521,47 @@ f21600          「Presented by SEGA」  <- attract 循环又跑回去了
   算平均颜色，红/黄/白三种状态互不相同。
 
 有了这个判据，驱动器就能"看到标题才按 START、确认进菜单才按 CROSS"。
+
+---
+
+## 第七十轮：驱动器改成局部颜色判据了，但**反应过来太慢**
+
+### 改了什么
+
+`tools/g3_drive.py`（Python 版，替换掉上一轮的 bash 版）：读最新落盘帧，按
+**局部颜色**分类再决定按键 ——
+
+| 判据 | 含义 |
+|---|---|
+| `nonblack < 2000` | black（片头/加载，什么都不按） |
+| `nonblack < 200000` | disclaimer（黑底白字，按 CROSS） |
+| 顶栏 `(0..1280, 6..46)` 平均色 R 明显偏高 | **menu**（红色横条，按 CROSS / 每 4 次 DOWN） |
+| 其余 | title（按 START） |
+
+顺带修掉一个真 bug：上一版用 `f.write('...\work\game...')` 拼 .bat，
+`\b` 被 Python 解释成**退格符**，路径被写坏、游戏根本没启动（所以那轮一个帧都没落到）。
+现在全部用 `os.path.join` + 拼接，不用 `\` 转义。
+
+### 实测（460 秒）
+
+```
+t=  4s black       nonblack=0        top=(0,0,0)
+t=  8s title       nonblack=921600   top=(255,251,255)   <- 其实是 SEGA 白底 logo
+t= 12s disclaimer  nonblack=58624    top=(0,0,0)
+t= 20s black       nonblack=0        <- 片头，一直到 152s
+t=152s title       nonblack=274496   top=(15,17,30)
+t=160s title       nonblack=889344   top=(8,12,17)
+```
+
+分类器工作了（`top` 的颜色确实能把黑/白/夜景区分开），**但这次 460 秒都没走到菜单**。
+
+### 真正的问题：**反应延迟被落帧节奏卡住**
+
+`LD_FRAME_DUMP_EVERY=250`，而这一局只有 ~15 fps，于是**大约每 17 秒才有一张新帧**。
+驱动器每 4 秒轮询一次，但看到的永远是 17 秒前的画面 ——
+按下去的时候游戏早就换了屏。上一轮"START 按了却回到 attract 循环"多半就是这么来的。
+
+**下一轮必须先解决这个**：把 `LD_FRAME_DUMP_EVERY` 降到 **1~5**（只看最近几十帧，
+反正每次覆盖），或者干脆用**日志里的状态行**当判据（例如
+`[cellResc] SetConvertAndFlip` 之后有没有 `[RSX] set_render_target(... 1280x720)`），
+而不是等 GPU 回读。
