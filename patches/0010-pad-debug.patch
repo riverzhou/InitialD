@@ -1,5 +1,5 @@
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index ab241cf..01a2e91 100644
+index ab241cf..4894c6b 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
 @@ -1096,6 +1096,31 @@ skip_inject: ;
@@ -34,3 +34,27 @@ index ab241cf..01a2e91 100644
      /* PAD_STICK="lx,ly,rx,ry" (0-255, 128 = centred): hold the analog sticks at
       * fixed positions. Rubber Ducky drives its camera from the sticks and never
       * moves on its own, so with no host pad the view is frozen wherever it
+@@ -1221,6 +1246,23 @@ emit:
+      * attack firing once.
+      *
+      * PAD_ALWAYS_CHANGE=1 restores the old always-a-packet behaviour. */
++    /* A packet whose button mask CHANGED must not carry len == 0.
++     *
++     * len is the SDK's "what is in this packet" contract: 0 means "no change",
++     * and a title that sees 0 does not look at button[] at all. The freshness
++     * check above sets len = 0 as soon as the host state has been reported once,
++     * and PAD_FILE / PAD_AUTOPRESS / PAD_SCRIPT OR their bits into button[]
++     * AFTER that check -- so an injected press shipped in a len == 0 packet and
++     * was discarded by the title. That is why holding START paused Initial D's
++     * attract loop (the one packet where len was non-zero carried the press) but
++     * could never confirm a menu choice. */
++    { static u16 last_mask[CELL_PAD_MAX_PORT_NUM];
++      const u16 now_mask = (u16)(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                                 (data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8));
++      const unsigned p = (port_no < CELL_PAD_MAX_PORT_NUM) ? (unsigned)port_no : 0u;
++      if (now_mask != last_mask[p] && data->len == 0)
++          data->len = CELL_PAD_LEN_CHANGE_DEFAULT;
++      last_mask[p] = now_mask; }
+     {
+         unsigned int ea = (unsigned int)(uintptr_t)data_guest;
+         vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */

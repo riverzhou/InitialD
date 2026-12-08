@@ -2834,3 +2834,50 @@ grep 整个 `cellPad.c/.h`：`history` / `PRESSED` / `TURNED` 全部 0 命中。
    那是唯一能终结猜测的证据。
 
 （本轮没有改代码：补历史位需要先确认真机布局，盲写会引入新的错误语义。）
+
+---
+
+## 第七十八轮（突破）：`len == 0` 的包被游戏整包丢弃 —— 这就是"按键被看见却进不了菜单"的真因
+
+### 根因
+
+`cellPadGetInfo` 里有这么一段（`libs/input/cellPad.c`）：
+
+```c
+s32 len = CELL_PAD_LEN_CHANGE_DEFAULT;      /* 8，或 20/24（press/sensor 开了） */
+data->len = len;
+if (!always && port_no < PAD_MAX_HOST_PORTS && data->len) {
+    if (!s_data_fresh[port_no]) data->len = 0;   /* 没新数据 → len = 0 */
+    else                        s_data_fresh[port_no] = 0;
+}
+...
+data->button[DIGITAL1] = ...;   /* 注入的按键在这里 OR 进去 */
+```
+
+而 `PAD_FILE` / `PAD_AUTOPRESS` / `PAD_SCRIPT` 都是**在这个检查之后**才把按键 OR 进
+`data->button[]` 的。于是：
+
+> **注入的按键被装进一个 `len == 0` 的包里，而 `len == 0` 是 SDK 的"本包没有新数据"约定 ——
+> 游戏看到 0 就根本不读 `button[]`。**
+
+这完美解释了全部观测：
+
+| 观测 | 解释 |
+|---|---|
+| 按住 START 能暂停 attract | 主机状态**刚变化**的那一个包 `len != 0`，按键被读到 |
+| 但永远进不了菜单 | 之后的包 `len == 0`，按键全部被丢弃，没有第二次确认 |
+| 短按/按住/边沿全无效 | 与按法无关，是**包被丢弃** |
+
+### 修法
+
+在写进 guest 之前，若**本帧按键掩码与上一次不同**且 `data->len == 0`，
+强制 `data->len = CELL_PAD_LEN_CHANGE_DEFAULT`。这样"有变化"就一定有非零 len。
+
+### 结果（`work/shots/g2_menu_verified.png`）
+
+标题 → **「新規作成／ロード New Game / Load」菜单**，`新規作成` 已高亮，
+红顶栏、说明文字、按键提示（選択/決定/戻る）全部正确渲染。
+
+之前九轮（68–77）在 G3 上原地打转，全部是这个 bug 造成的：
+不是按键没到（第七十四轮已证到达）、不是时序、不是历史位（第七十七轮的猜测也错了），
+而是**游戏根本没看那个包**。
