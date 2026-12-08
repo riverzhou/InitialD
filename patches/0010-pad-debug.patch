@@ -1,5 +1,5 @@
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index ab241cf..6c5bfde 100644
+index ab241cf..0f010ce 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
 @@ -1096,6 +1096,31 @@ skip_inject: ;
@@ -63,13 +63,13 @@ index ab241cf..6c5bfde 100644
          vm_write16(gaddr + 0x00C + i * 2, on ? 0x054C : 0);   /* vendor: Sony  */
          vm_write16(gaddr + 0x10A + i * 2, on ? 0x0268 : 0);   /* product: DS3  */
 -        vm_write8(gaddr + 0x208 + i, (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
-+        /* A real pad reports CONNECTED | CUSTOM_CONTROLLER (1|4 = 5), and
-+         * Initial D's own pad wrapper tests `status == 5` before it will look at
-+         * the buttons at all -- with our 1 it skips every port and the game sees
-+         * no input on the screens that go through that wrapper (docs/FINDINGS.md
-+         * round 85). CUSTOM_CONTROLLER is documented in RPCS3's pad_types.h. */
-+        u32 st = (on ? (CELL_PAD_STATUS_CONNECTED | 4u) : 0u) | pad_status_take(i);
-+        vm_write8(gaddr + 0x208 + i, (u8)st);
++        /* CONNECTED only. Initial D's pad wrapper does test `status == 5`, but
++         * that routine turns out to be a plug/unplug detector that compares
++         * vendor_id/product_id and never looks at buttons (docs/FINDINGS.md
++         * round 85), so reporting CONNECTED|CUSTOM_CONTROLLER bought nothing and
++         * would disagree with RPCS3 for every other title. Kept as CONNECTED. */
++        vm_write8(gaddr + 0x208 + i,
++                  (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
      }
      return CELL_OK;
  }

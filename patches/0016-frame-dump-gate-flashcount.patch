@@ -1,0 +1,341 @@
+diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
+index 3f20747..39ea9d3 100644
+--- a/libs/video/rsx_live_draw.c
++++ b/libs/video/rsx_live_draw.c
+@@ -442,6 +442,9 @@ static const char* ld_fp_constant_mode_name(void)
+ 
+ static int g_ld_dred_dumped = 0;
+ static u32 g_ld_frames = 0;
++static ID3D12Resource* g_present_snap = NULL;   /* LD_PRESENT_SNAP: last frame   */
++static int g_present_snap_ready = 0;
++static int g_ld_snap_handled = 0;
+ static ID3D12InfoQueue* g_ld_info_queue = NULL;
+ static int g_ld_debug_layer_enabled = 0;
+ 
+@@ -6741,6 +6744,162 @@ static void live_draw_csv_emit(u32 prim, u32 n_tri, const char* outcome)
+  * this exact tuple in the live stream.  Keeping the tuple exact makes the gate
+  * quiet outside a010 while allowing capture/playback only after known-good
+  * world geometry has actually reached the backend. */
++/* LD_VTX_TRACE=<surface offset, hex>: log the object-space POSITION attribute
++ * for the first draws that target that surface.
++ *
++ * The question is narrow and cannot be answered from outside the renderer. The
++ * main surface takes thousands of 6-vertex quads through a correct 1280x720
++ * ortho viewport, the engine reports no dropped group at any level (fetch,
++ * degen, prim, pso, surface all zero), the readback is a real GPU copy -- and
++ * the surface is still solid black even with LD_FORCE_GREEN. That leaves the
++ * input to the transform: if the fetched positions are constant, or all zero,
++ * or NaN, every triangle is degenerate before it can be rasterised, and no
++ * amount of viewport/blend/depth work would change a pixel. Bucket the numbers
++ * here into "fetch is wrong" vs "transform is wrong" before touching either. */
++static void live_vtx_trace(u32 prim, u32 n_tri)
++{
++    static int enabled = -1;
++    static u32 want = 0, logged = 0;
++    if (enabled < 0) {
++        const char* e = getenv("LD_VTX_TRACE");
++        enabled = (e && e[0]) ? 1 : 0;
++        if (enabled) want = (u32)strtoul(e, NULL, 16);
++    }
++    if (!enabled || logged >= 12 || !dc.n_verts) return;
++    const u32 t = current_surface();
++    const u32 surf = t < g.n_surfaces ? g.surfaces[t].offset : 0;
++    if (want && surf != want) return;
++    logged++;
++
++    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
++    u32 nan = 0;
++    for (u32 vi = 0; vi < dc.n_verts; vi++) {
++        float fb[4];
++        const float* p = dc_vertex_attr(vi, 0, fb);
++        for (u32 k = 0; k < 3; k++) {
++            if (p[k] != p[k]) { nan++; continue; }
++            if (p[k] < mn[k]) mn[k] = p[k];
++            if (p[k] > mx[k]) mx[k] = p[k];
++        }
++    }
++
++    rsx_dsp_vertex_attr v0;
++    rsx_dsp_get_vertex_attr(&g.rsx, 0, &v0);
++    rsx_dsp_index_array ia;
++    rsx_dsp_get_index_array(&g.rsx, &ia);
++
++    fprintf(stderr,
++            "[vtx-trace] frame=%u surf=0x%X prim=%u tris=%u verts=%u src=%u nan=%u "
++            "pos=[%.4g %.4g %.4g]-[%.4g %.4g %.4g] "
++            "a0{type=%u size=%u stride=%u loc=%u off=0x%X freq=%u} "
++            "base=0x%X base_index=%u idx{loc=%u off=0x%X u32=%u }\n",
++            g_ld_frames, surf, prim, n_tri, dc.n_verts, dc.n_source_refs, nan,
++            mn[0], mn[1], mn[2], mx[0], mx[1], mx[2],
++            v0.type, v0.size, v0.stride, v0.location, v0.offset, v0.frequency,
++            rsx_dsp_vertex_data_base_offset(&g.rsx),
++            rsx_dsp_vertex_data_base_index(&g.rsx),
++            ia.location, ia.offset, ia.is_u32);
++    for (u32 vi = 0; vi < dc.n_verts && vi < 4; vi++) {
++        float fb[4];
++        const float* p = dc_vertex_attr(vi, 0, fb);
++        fprintf(stderr, "[vtx-trace]   v%u = (%.5g, %.5g, %.5g, %.5g)\n",
++                vi, p[0], p[1], p[2], p[3]);
++    }
++    /* What the fetch is actually pointed at, next to what it returned: a
++     * constant result with plausible-looking fields means either the element
++     * decode is wrong or the source bytes are. Print both, plus the default the
++     * layout plan substitutes when the attribute has no slot -- "all four
++     * vertices identical" is exactly what a default value looks like. */
++    {
++        const rsx_vertex_fetch_attr* fetch = &dc.fetch_plan.attr[0];
++        fprintf(stderr,
++                "[vtx-trace]   plan{slot=%d stride=%u elem=%u type=%u size=%u "
++                "loc=%u off=0x%X freq=%u divider=0x%X base_off=0x%X} "
++                "default=(%.4g,%.4g,%.4g,%.4g)\n",
++                (int)dc.layout.slot_by_attr[0], fetch->stride, fetch->elem_size,
++                fetch->desc.type, fetch->desc.size, fetch->desc.location,
++                fetch->desc.offset, fetch->desc.frequency,
++                dc.fetch_plan.divider_mask, dc.fetch_plan.base_offset,
++                fetch->default_value[0], fetch->default_value[1],
++                fetch->default_value[2], fetch->default_value[3]);
++        if (fetch->desc.type && fetch->elem_size && dc.n_verts) {
++            const rsx_vertex_ref* ref = &dc.refs[0];
++            const u32 element = rsx_vertex_element_index(
++                ref->vertex_id, ref->base_index, fetch->desc.frequency,
++                dc.fetch_plan.divider_mask & 1u);
++            const u64 off = (u64)rsx_dsp_resolve_vertex_offset(
++                                dc.fetch_plan.base_offset, fetch->desc.offset) +
++                            (u64)element * fetch->stride;
++            if (off <= UINT32_MAX) {
++                const u8* src = guest_ptr(fetch->desc.location,
++                                          (u32)off, fetch->elem_size);
++                if (src) {
++                    const u32* w = (const u32*)src;
++                    fprintf(stderr,
++                            "[vtx-trace]   raw off=0x%X elem=%u bytes:"
++                            " %08X %08X %08X %08X %08X\n",
++                            (u32)off, element, w[0], w[1], w[2], w[3],
++                            fetch->elem_size >= 24u ? w[4] : 0u);
++                } else {
++                    fprintf(stderr,
++                            "[vtx-trace]   raw off=0x%X elem=%u loc=%u:"
++                            " guest_ptr returned NULL\n",
++                            (u32)off, element, fetch->desc.location);
++                }
++            }
++        }
++    }
++    fflush(stderr);
++
++    /* One hexdump of the ring the fetch is pointed at. The pattern is the
++     * whole answer to "is the source data real": a full-screen quad written
++     * correctly is four DIFFERENT corners, so four identical (-1,-1,0) words
++     * mean the producer, not the consumer, is wrong. */
++    { static int dumped = 0;
++      if (!dumped && logged == 1) {
++          dumped = 1;
++          const u8* base = guest_ptr(0, 0x400u, 0x100u);
++          if (base) {
++              const u32* w = (const u32*)base;
++              fprintf(stderr, "[vtx-trace]   VRAM[0xC0000400..+0x100) dwords:\n");
++              for (u32 r = 0; r < 16; r++)
++                  fprintf(stderr, "[vtx-trace]     +0x%03X: %08X %08X %08X %08X\n",
++                          r * 16u, w[r * 4 + 0], w[r * 4 + 1],
++                          w[r * 4 + 2], w[r * 4 + 3]);
++              fflush(stderr);
++          }
++      } }
++    /* The reference/element chain: with the source ring holding a correct
++     * full-screen quad, "every vertex resolved to the same point" can only come
++     * from the ELEMENT index, not from the bytes. Print the ref ids, the
++     * divider/base_index inputs and the raw index words side by side. */
++    { static int dumped2 = 0;
++      if (!dumped2 && logged == 1) {
++          dumped2 = 1;
++          const rsx_vertex_fetch_attr* fetch = &dc.fetch_plan.attr[0];
++          fprintf(stderr, "[vtx-trace]   refs: n_verts=%u n_refs=%u n_idx=%u "
++                          "n_arr=%u indexed_plan=%d divider=0x%X base_index=%u\n",
++                  dc.n_verts, dc.n_refs, dc.n_idx, dc.n_arr,
++                  (int)(dc.fetch_plan.divider_mask != 0xFFFFu),
++                  dc.fetch_plan.divider_mask,
++                  rsx_dsp_vertex_data_base_index(&g.rsx));
++          for (u32 vi = 0; vi < dc.n_verts && vi < 4; vi++) {
++              const rsx_vertex_ref* ref = &dc.refs[vi];
++              const u32 element = rsx_vertex_element_index(
++                  ref->vertex_id, ref->base_index, fetch->desc.frequency,
++                  dc.fetch_plan.divider_mask & 1u);
++              fprintf(stderr, "[vtx-trace]     ref%u vertex_id=%u base_index=%u "
++                              "-> element=%u\n",
++                      vi, ref->vertex_id, ref->base_index, element);
++          }
++          { const u8* b = guest_ptr(0, 0x0u, 0x40u);
++            if (b) { const u32* w = (const u32*)b;
++              fprintf(stderr, "[vtx-trace]   VRAM[0xC0000000..+0x40) dwords:"
++                              " %08X %08X %08X %08X %08X %08X %08X %08X\n",
++                      w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]); } }
++          fflush(stderr);
++      } }
++}
+ static void live_a010_geom_trace(u32 prim, u32 n_tri)
+ {
+     static int enabled = -1;
+@@ -7289,6 +7448,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+     }
+ 
+     live_a010_geom_trace(prim, n_tri);
++    live_vtx_trace(prim, n_tri);
+ 
+     const u32 vertex_stride =
+         ld_vertex_compact_payload() ? used_layout.stride : VERT_STRIDE;
+@@ -9403,8 +9563,27 @@ void rsx_live_draw_present(u32 buffer_id)
+      * late scene, e.g. frames for a GIF, without thousands of early files). */
+     static long dump_from = -1;
+     if (dump_from < 0) { const char* e = getenv("LD_FRAME_DUMP_FROM"); dump_from = e ? atol(e) : 0; }
++    /* LD_FRAME_DUMP_GATE=<file>: only dump while that file exists.
++     *
++     * Measuring the menu's white flash needs CONSECUTIVE frames, but a dense
++     * LD_FRAME_DUMP_EVERY=1 capture also drops the game to ~3 fps and takes
++     * hundreds of them to reach the menu. With a gate an outside driver can
++     * leave the file alone until the screen of interest is up, then create it
++     * for a few seconds and delete it again. */
++    static const char* dump_gate = (const char*) -1;
++    if (dump_gate == (const char*) -1) dump_gate = getenv("LD_FRAME_DUMP_GATE");
++    int gate_open = 1;
++    if (dump_gate && dump_gate[0]) {
++        FILE* gf = fopen(dump_gate, "rb");
++        gate_open = gf != NULL;
++        if (gf) fclose(gf);
++    }
++    /* While the gate file exists, capture EVERY frame: that is the "dense burst"
++     * mode used to catch a flicker. Closed, fall back to the configured cadence
++     * so the outside driver can still see where the title is. */
++    const unsigned dump_period = gate_open ? 1u : (unsigned)(dump_every > 0 ? dump_every : 300);
+     const int dump_now = dump_every > 0 && (long)g_ld_frames >= dump_from &&
+-                         (dump_n++ % (unsigned)dump_every) == 0;
++                         (dump_n++ % dump_period) == 0;
+     /* A flip names a registered display buffer. The current color target may
+      * be an offscreen shadow/postprocess surface at that instant; copying it
+      * caused a010 to present black despite executing the scene's draws. */
+@@ -9557,7 +9736,89 @@ void rsx_live_draw_present(u32 buffer_id)
+     bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+     g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
+ 
+-    g.list->lpVtbl->CopyResource(g.list, bb, srcimg);
++    /* LD_PRESENT_SNAP=1: show the PREVIOUS frame, not this one.
++     *
++     * On hardware a RESC flip retires at the next vblank, so what the player
++     * sees is always a frame that was fully composed before the flip was
++     * requested. Presenting at the request can land between the title's "clear
++     * the surface" and its UI composition, which shows as a WHITE frame between
++     * good ones -- the reported menu flicker (docs/FINDINGS.md rounds 63-66).
++     *
++     * Implemented as a real one-frame delay: each present copies the current
++     * surface into a persistent snapshot texture and shows the snapshot from
++     * the previous call. Delaying by SKIPPING presents instead halves the frame
++     * rate (round 66 measured 30 fps), because present here is a copy of the
++     * current surface, not a buffer swap.
++     *
++     * Off by default: it costs one frame of latency and one full-screen copy.
++     * The first frame has nothing to show, so it falls back to the normal copy. */
++    { static int snap_on = -1;
++      g_ld_snap_handled = 0;
++      if (snap_on < 0) snap_on = getenv("LD_PRESENT_SNAP") ? 1 : 0;
++      if (snap_on) {
++          const u32 sw = g.width, sh = g.height;
++          if (!g_present_snap && sw && sh) {
++              D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++              D3D12_RESOURCE_DESC rd = {0};
++              rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++              rd.Width = sw; rd.Height = sh; rd.DepthOrArraySize = 1;
++              rd.MipLevels = 1; rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++              rd.SampleDesc.Count = 1;
++              rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++              rd.Flags = D3D12_RESOURCE_FLAG_NONE;
++              if (FAILED(g.dev->lpVtbl->CreateCommittedResource(g.dev, &hp,
++                      D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST,
++                      NULL, &IID_ID3D12Resource, (void**)&g_present_snap))) {
++                  g_present_snap = NULL;
++                  fprintf(stderr, "[snap] present snapshot allocation failed%c", 10);
++              } else {
++                  g_present_snap_ready = 0;
++                  fprintf(stderr, "[snap] present snapshot %ux%u, one frame behind%c", sw, sh, 10);
++              }
++          }
++          if (g_present_snap && sw && sh &&
++              presented_surface->w == sw && presented_surface->h == sh) {
++              D3D12_RESOURCE_BARRIER sb[2] = {0};
++              if (g_present_snap_ready) {
++                  /* backbuffer <- snapshot (the previous frame) */
++                  sb[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++                  sb[0].Transition.pResource = g_present_snap;
++                  sb[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++                  sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++                  sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++                  g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++                  g.list->lpVtbl->CopyResource(g.list, bb, g_present_snap);
++                  sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++                  sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
++                  g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++              } else {
++                  /* first frame: nothing to show yet, use the live surface */
++                  g.list->lpVtbl->CopyResource(g.list, bb, srcimg);
++                  g_ld_snap_handled = 1;
++              }
++              /* snapshot <- this frame, for the NEXT present */
++              sb[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++              sb[0].Transition.pResource = srcimg;
++              sb[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++              sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++              sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++              sb[1] = sb[0];
++              sb[1].Transition.pResource = g_present_snap;
++              sb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++              sb[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
++              g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++              g.list->lpVtbl->CopyResource(g.list, g_present_snap, srcimg);
++              sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++              sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
++              g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++              g_present_snap_ready = 1;
++              g_ld_snap_handled = 1;
++          } else {
++              g_ld_snap_handled = 0;
++          }
++      }
++      if (!g_ld_snap_handled) g.list->lpVtbl->CopyResource(g.list, bb, srcimg);
++    }
+ 
+     bar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+     bar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+@@ -9565,6 +9826,35 @@ void rsx_live_draw_present(u32 buffer_id)
+     bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+     g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
+ 
++    /* ID_FLASHCOUNT=1: count presented frames whose surface was CLEARED more
++     * recently than it was DRAWN -- i.e. we are about to show a surface that
++     * only ever got its clear colour. That is exactly what a "white flash
++     * between good frames" looks like from the inside, and counting it costs
++     * nothing, so it can be measured at FULL frame rate. Dumping frames to see
++     * the flash cannot: the readback drops the title to ~3 fps and the flash
++     * stops reproducing (measured: 17 consecutive identical menu frames).
++     *
++     * One line every 60 presents: "flash=<n>/<m> target=<surface>". */
++    if (getenv("ID_FLASHCOUNT")) {
++        static unsigned n_present = 0, n_flash = 0;
++        static u32 last_report = 0;
++        n_present++;
++        if (target < g.n_surfaces) {
++            const surface_t* sf = &g.surfaces[target];
++            const u32 newer = sf->last_clear_generation > sf->last_draw_generation
++                                  ? sf->last_clear_generation
++                                  : sf->last_draw_generation;
++            if (sf->last_clear_generation > sf->last_draw_generation &&
++                newer > 0) {
++                n_flash++;
++            }
++        }
++        if (g_ld_frames - last_report >= 60u) {
++            last_report = g_ld_frames;
++            fprintf(stderr, "[flash] %u/%u presents cleared-but-not-drawn "
++                    "target=%u%c", n_flash, n_present, target, 10);
++        }
++    }
+     ld_flush(LD_FLUSH_PRESENT);
+     {
+         const HRESULT present_hr = g.swap->lpVtbl->Present(g.swap, 1, 0);

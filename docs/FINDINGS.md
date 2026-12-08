@@ -3231,3 +3231,13 @@ EVERY=1 只剩 3 fps、现在是抓帧改时序。）
 用同样的"零成本计数"思路再加一道：统计**上屏面里最后写入类型**的分布
 （`last_write_kind`：DRAW / CLEAR / COPY / BLIT）。
 如果菜单期间存在大量 `COPY`/`BLIT` 收尾的帧，就说明合成路径在跟 2D 引擎抢时序。
+
+### 第八十六轮补：把 `status = 5` 改回去了
+
+上一轮根据 `sub_D37E4` 里 `status == 5` 的判据，把 `cellPadGetInfo` 的 status 改成
+`CONNECTED | CUSTOM_CONTROLLER`。第八十五轮补的反编译已经证明**那个函数只比
+`vendor_id`/`product_id`，不看按键**，所以这一改对输入没有任何作用；
+而且与 RPCS3 的语义（普通手柄只报 `CONNECTED`）不一致，可能影响别的标题。
+
+**已改回只报 `CONNECTED`**，并在注释里写清"这个 5 是插拔检测器的判据，不是按键判据"。
+（教训：改共享 HLE 语义之前，先确认那个判据所在的函数到底在做什么。）
