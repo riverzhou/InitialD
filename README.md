@@ -23,7 +23,7 @@
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
 | 菜单（G2） | ✅ **可交互** | 修掉 `len==0` 时整包被丢弃的 bug 后，标题 → 「新規作成／ロード」菜单，`新規作成` 高亮（`work/shots/g2_menu_verified.png`），按键稳定生效（FINDINGS 第七十八轮） |
-| 比赛（G3） | ⏳ 需要反应式驱动 | 片头黑段长度随负载浮动（891~5000+ 帧），**按墙钟排按键会全落空**；需要"看画面→按键→再看"的闭环驱动器 |
+| 比赛（G3） | ⏳ 流程已推进到角色名输入 | 键位是 **○ 決定 / ✕ 戻る**（之前一直按错成 CROSS=返回）。改用 CIRCLE 后：标题 → 新規作成／ロード → **角色名输入**（`work/shots/g3_name_entry.png`）。下一步是按"选字→确认→次へ"的序列操作（FINDINGS 第八十轮） |
 | 画面闪烁 | ⚠️ 菜单仍闪白；配平已默认关闭 | `patches/0013` 的 vblank 配平能消掉双 flip，但**会让游戏冻在标题画面**（148 s 画面不变、START 无效），已改成 opt-in（`RESC_FLIP_PACE=1`）。白帧成因见 FINDINGS 第六十五轮 |
 
 ## 片头与主界面之间那段长黑屏

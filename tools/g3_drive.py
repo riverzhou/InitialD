@@ -26,7 +26,7 @@ OUT = os.path.join(ROOT, 'work', 'outs', 'frames_drive')
 PAD = os.path.join(ROOT, 'work', 'pad.txt')
 LOG = os.path.join(ROOT, 'work', 'run_drive.log')
 
-START, CROSS, DOWN = 0x0008, 0x4000, 0x0040
+START, CROSS, CIRCLE, DOWN = 0x0008, 0x4000, 0x2000, 0x0040
 
 
 def newest_frame():
@@ -71,7 +71,7 @@ def classify(path):
     # "新規作成" box and white text also pass the yellow test, so testing yellow
     # first labelled the menu as the title and the driver pressed START there
     # forever (measured: 30960 frames, nonblack=921600, still "title").
-    if nb > 200000 and tr > 90 and tr > tg + 40 and tr > tb + 40:
+    if nb > 200000 and tr >= 50 and tr * 3 >= tg * 4 and tr * 3 >= tb * 4:
         kind = 'menu'
         return kind, nb, (tr // max(n, 1), tg // max(n, 1), tb // max(n, 1))
     if yellow > 300 and nb > 300000:
@@ -166,10 +166,18 @@ def main():
                 # the file every poll, so rewriting it keeps the button down.
                 press_hold(START)
             elif kind == 'menu':
+                # CROSS only: "新規作成" is already highlighted, and a DOWN here
+                # would move the cursor onto "ロード" and load a non-existent slot.
+                # CIRCLE, not CROSS: the on-screen hint reads "○ 決定 / ✕ 戻る",
+                # i.e. the Japanese convention where CIRCLE confirms and CROSS
+                # backs out. Pressing CROSS on this menu opened "return to the
+                # title screen?" and cancelled every choice -- which is exactly
+                # what the recorder saw for the last thirty rounds.
                 cross_n += 1
-                press(DOWN if cross_n % 4 == 0 else CROSS)
-            elif kind == 'disclaimer':
-                press(CROSS)
+                press(CIRCLE)
+            # disclaimer: press NOTHING. Round 79 sat on it for 400+ s while the
+            # driver pressed CROSS every 4 s -- it looks like "press any key
+            # restarts the timer", so waiting it out is the only safe action.
     finally:
         subprocess.run(['taskkill', '/IM', 'InitialD.exe', '/F'],
                        capture_output=True, check=False)
