@@ -1,11 +1,12 @@
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index ab241cf..b6843bd 100644
+index ab241cf..01a2e91 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
-@@ -1055,6 +1055,31 @@ skip_inject: ;
-           }
+@@ -1096,6 +1096,31 @@ skip_inject: ;
        } }
  
+     /* Analog sticks */
++
 +    /* PAD_DBG=1: report the mask the GUEST actually receives, on change and
 +     * once a second. Without this the whole input chain -- keyboard -> host
 +     * state -> PAD_AUTOPRESS/PAD_SCRIPT/PAD_FILE -> guest struct -- is only
@@ -30,7 +31,6 @@ index ab241cf..b6843bd 100644
 +                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL2], 10);
 +          }
 +      } }
-+
-     /* PAD_FILE=<path> -- closed-loop input. Each poll, if the file holds a
-      * button mask (same encoding as PAD_SCRIPT), press it for a fixed number
-      * of positive guest reports and empty the file on admission. A driver
+     /* PAD_STICK="lx,ly,rx,ry" (0-255, 128 = centred): hold the analog sticks at
+      * fixed positions. Rubber Ducky drives its camera from the sticks and never
+      * moves on its own, so with no host pad the view is frozen wherever it
