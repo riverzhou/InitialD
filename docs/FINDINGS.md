@@ -2195,3 +2195,37 @@ present **没有**周期性回落到错误的面（100 秒里只有 2 次，而�
    要证：`GCM_FLIPCOUNT=1` 看 flip 的实际节奏是否稳定在 60 Hz。
 
 （回归检查：加了 boot mask 之后 `SetConvertAndFlip` 正常、`frame 5856`、未新增 HLE 缺口。）
+
+---
+
+## 第六十二轮：闪烁定位到**双 flip**，已修（RESC flip 按 vblank 配平）
+
+### 证据：60 次连续 flip 的间隔分布
+
+`GCM_FLIPCOUNT=1` 打出每次 flip 的时间戳，70 秒 4060 次 flip（58/s）。取前 60 个间隔：
+
+```
+修前：  8×0ms   8×15   19×16   7×31   1×32   2×62   2×63   5×78 ...
+修后：  —       15×15  21×16  3×31   4×32   2×62   3×63  4×78 ...
+```
+
+**`0 ms` 出现 8 次** —— 也就是有 8 次「两次 flip 落在同一个 vblank 里」。
+第二次 flip 上屏的是**画了一半的面**，这正是"轻微闪烁"的形状。
+
+### 根因
+
+`cellRescSetConvertAndFlip` 里把 `s_flip_status` 直接置 0（"已完成"），
+于是 `cellRescGetFlipStatus` 立刻返回"完成"，游戏可以**在同一帧里再 flip 一次**。
+hardware 上 RESC 的 flip 要等下一个 vblank 才 retire。
+
+### 改动（`patches/0013-resc-flip-pacing.patch`）
+
+- `SetConvertAndFlip` 改成置 **1（pending）** 并记时间戳；
+- `GetFlipStatus` 只有距请求 **≥ 16 ms（一个 vblank）** 才 retire 成 0 并触发 handler。
+
+### 结果
+
+- `0 ms` 间隔 **消失**（0 次），主峰落在 15/16 ms；
+- flip 总量不变（4060 次 / 70 秒 = 58/s），`SetConvertAndFlip` 正常，`[live-draw] frame 4064` —— **没有牺牲吞吐**。
+
+剩下的 31/32 ms、62/63 ms 是加载/转场时的正常跳帧，不是闪烁。

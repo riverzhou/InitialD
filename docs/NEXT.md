@@ -36,7 +36,18 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 `patches/0012-boot-mask.patch` 在这段时间把窗口清成炭灰 + 标题写 `loading`。
 **加速没有空间**：那几秒是游戏逻辑，除非把 `work/game` 放到更快的盘上（值得一试）。
 
-### 1. 修闪烁：候选一已排除（FINDINGS 第六十一轮补）
+### 1. 闪烁已修（FINDINGS 第六十二轮）
+
+根因是**双 flip**：`SetConvertAndFlip` 把状态直接置"完成"，游戏能在同一帧里再 flip 一次，
+第二次上屏的是半更新帧。改成按 vblank（≥16 ms）retire 后，`GCM_FLIPCOUNT` 的间隔分布里
+`0 ms` 从 8 次降到 0 次，flip 总量不变（4060/70s = 58 fps）。
+
+### 1b. 下一步：G3（进一场比赛）
+
+菜单已可交互、画面已配平。接下来用 `PAD_FILE` 走：新規作成 → 角色名 → 选车 → 选赛道，
+每一步先落一帧确认画面再按下一个键。
+
+：候选一已排除（FINDINGS 第六十一轮补）
 
 数日志（不用回读）：100 秒里 `no registered/rendered scanout` 只出现 **2 次**（都在启动早期），
 `frame present skipped` **0 次** —— present 没有周期性取错面，候选一排除。
