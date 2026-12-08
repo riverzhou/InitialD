@@ -123,6 +123,7 @@ def start_game():
         'set GCM_CTX_PUTGET=1',
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
+        'set ID_KB_TYPE=ID',          # 名字输入走 USB 键盘（见 FINDINGS 82）
         'set LD_FRAME_DUMP=' + OUT,
         # 120: every dump allocates a fresh readback resource and waits on a
         # fence, so 8 put the game at 2.6 fps (round 79). 120 keeps ~58 fps.
@@ -177,13 +178,12 @@ def main():
             elif kind == 'menu':
                 press(CIRCLE)
             elif kind == 'nameentry':
-                # 序列：○ 打开键盘 -> 方向键选字 -> ○ 确认 -> ○ 次へ。
-                # 不知道键盘布局，所以用固定节奏轮转，每步都让游戏吃到一个边沿。
-                seq = [CIRCLE, RIGHT, CIRCLE, CIRCLE, DOWN, CIRCLE, CIRCLE]
-                press(seq[name_step % len(seq)])
+                # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
-                print('[drive]   name entry step %d -> 0x%04X'
-                      % (name_step, seq[(name_step - 1) % len(seq)]), flush=True)
+                press(CIRCLE)
+                if name_step % 5 == 1:
+                    print('[drive]   name entry: pressed CIRCLE x%d' % name_step,
+                          flush=True)
             elif kind == 'other':
                 # 未知画面（可能是选车/赛道）：○ 是通用的「決定」。
                 press(CIRCLE)

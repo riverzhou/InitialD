@@ -3015,3 +3015,40 @@ total=2695242                     <- 但电影仍然不读
 
 不再猜。用 `ID_WATCHDOG` 在**卡住的那一刻**对比"驱动器运行"和"裸跑"两种情况的线程栈，
 找出差在哪一个线程、哪一行 —— 这是唯一能把"时序敏感"变成"具体条件"的办法。
+
+---
+
+## 第八十二轮：角色名界面既不读键盘、也不开软键盘 —— 它在等别的东西
+
+### 加了 `ID_KB_TYPE`（可复用工具）
+
+`libs/input/cellKb.c` 里原来的事件缓冲 `kb->event_buf` **从来没有人填**，所以即使游戏
+去读键盘也读不到任何字符。新增 `ID_KB_TYPE=<text>`：在 `cellKbGetData` 里按约 8 字符/秒
+把字符（USB HID 扫描码）塞进缓冲。这是和 `PAD_FILE` 同等级别的输入模拟。
+
+### 但名字界面根本不读键盘
+
+带 `ID_KB_TYPE=ID` 跑 620 秒，驱逐器一路按 ○，画面**始终停在名字界面**
+（`nonblack=915904` 不变，六个格子仍然是空的）。日志只有三条键盘调用：
+
+```
+[cellKb] Init(max_connect=1)
+[cellKb] SetReadMode(port=0, rmode=1)
+[cellKb] SetCodeType(port=0, codetype=0)
+```
+
+**没有一次 `cellKbGetData`**；`cellOskDialog` 也只有启动时那一条 `SetLayoutMode(5120)`，
+**从未 `LoadAsync`**。
+
+### 所以这一屏在等什么？
+
+三条证据合起来：不读键盘、不开软键盘、任何手柄键都不改变画面。
+它更像是在等**某个内部状态**（线程/回调），而不是等输入。
+
+存档系统也排除了：`cellSaveData` 的 `AutoLoad2` 只在进屏幕前后各出现一次，
+没有重试循环（`stat callback returned error -4` 是"没有存档"，正常）。
+
+### 下一轮方法
+
+用 `ID_WATCHDOG` 在**停在名字界面的那一刻**抓所有 guest 线程的栈，
+看哪个线程停在哪里 —— 这是第八十一轮之后唯一能把"它在等"变成"它在等谁"的办法。
