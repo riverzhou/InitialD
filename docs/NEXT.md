@@ -68,14 +68,21 @@ no room after : 0                          <- 落进去了
 fd=150 读数 4，total 8,679,498（原始基线 3 / 8,075,338）
 ```
 
-### 3. 只剩一个环节：被唤醒的 consumer 为什么不 POP
+### 3. 「假装完成」这条路已封（FINDINGS 第五十四轮）
 
-1. `spu_signalled_update()` 写的 signalled 位集 EA，与 `WAIT_SIGNAL` 等待条件
-   读的那个字是不是同一个；
-2. `[taskset] built SpursTasksetContext **image=3**` 与一直在跑的 `image=4`
-   是否用两套等待对象；
-3. 该 task 被唤醒后是否立刻又进 `WAIT_SIGNAL`（若是，说明它认为"没有活"，
-   而"活"要么在队列里、要么在另一个事件标志上）。
+上一轮想的"找到完成字段、主动写它"**不成立**：`sub_47084C` 的 `JUMPOUT(0x3C0CE8)`
+且 IDA 不认为 `0x3C0CE8` 是函数（它正好是 `sub_3C0A18` 的结束地址）——
+这是**间接跳转/C++ 虚调用**，不是读标志位。所以没有字段可写。
 
-**基线（可复现，改动前先记它）**：`fd=150`=4、`total=8,679,498`、`h1`=0、
-`[lfq] signalled` 出现 1 次。
+这套 job 系统是 guest 自己的 C++ 线程池（槽位状态机用 `lwarx/stwcx.`，
+状态 0/1/4），没有 HLE 接口可插手。只能让 SPU 侧真的把 job 处理完。
+
+### 4. 只剩最后一环：那次 signal 有没有让 task 离开 WAIT_SIGNAL
+
+管道已全部就位（job 入队成功、signal 已发、队列初始为空）。
+下一步用 `SPU_SIG_STATS=1` 加上 `[spu_workload] WAIT_SIGNAL` 的时间戳，
+确认 signal 之后 task **是离开了等待、还是原地又睡了** —— 后者说明它认为"没活"，
+那"活"就在别处（另一个事件标志/任务槽），而不是这条队列。
+
+**基线（同配置可复现）**：`fd=150`=4、`total`=8,679,498、`h1`=0、`[lfq] signalled` 1 次。
+**注意**：跨配置不比读数（第五十三轮补）。
