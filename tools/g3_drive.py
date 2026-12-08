@@ -67,6 +67,13 @@ def classify(path):
     tr //= n
     tg //= n
     tb //= n
+    # The RED TOP BAR must be tested BEFORE the yellow logo: the menu's gold
+    # "新規作成" box and white text also pass the yellow test, so testing yellow
+    # first labelled the menu as the title and the driver pressed START there
+    # forever (measured: 30960 frames, nonblack=921600, still "title").
+    if nb > 200000 and tr > 90 and tr > tg + 40 and tr > tb + 40:
+        kind = 'menu'
+        return kind, nb, (tr // max(n, 1), tg // max(n, 1), tb // max(n, 1))
     if yellow > 300 and nb > 300000:
         kind = 'title'
         return kind, nb, (tr // max(n, 1), tg // max(n, 1), tb // max(n, 1))
@@ -74,8 +81,6 @@ def classify(path):
         kind = 'black'
     elif nb < 200000:
         kind = 'disclaimer'
-    elif tr > 90 and tr > tg + 40 and tr > tb + 40:
-        kind = 'menu'
     else:
         kind = 'title'
     return kind, nb, (tr, tg, tb)
@@ -103,7 +108,7 @@ def start_game():
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
         'set LD_FRAME_DUMP=' + OUT,
-        'set LD_FRAME_DUMP_EVERY=8',
+        'set LD_FRAME_DUMP_EVERY=120',
         'start /b "" "' + exe + '" work' + os.sep + 'eboot' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
     ]
