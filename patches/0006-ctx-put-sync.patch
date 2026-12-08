@@ -1,0 +1,85 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -2441,6 +2441,73 @@
+     return 0;
+ }
+ 
++/* GCM_CTX_PUTGET=1: take the submitted range from the title's own
++ * CellGcmContextData instead of the control register.
++ *
++ * On hardware libgcm's inline flush copies `current` into ctrl->put, so a title
++ * whose flush is an HLE import always has its range published for it. A title
++ * whose libgcm was statically linked makes that copy itself -- except Initial D
++ * (BLAS50053), which appends commands at ctx->current with an inlined reserve
++ * (EBOOT sub_404E70), appends an NV406E_SET_REFERENCE of the value it is about
++ * to wait for, and then polls ctrl->ref until it matches (sub_410CB8). It never
++ * stores ctrl->put:
++ *
++ *     sub_404E70(ctx, want)                     current += 8; *current_old = SET_REFERENCE(want)
++ *     sub_410CB8: while (ctrl->ref != want)     sys_timer_usleep(30)
++ *
++ * With ctrl->put stuck at 0 the walker drains nothing, so the SET_REFERENCE is
++ * never executed, ctrl->ref never becomes `want`, and the title sleeps the full
++ * 30us backoff on every single flush -- measured at ~0.5 Hz, which is why the
++ * movie never got past its open() and the frame count stayed flat.
++ *
++ * GCM_CTX_PUTGET=2 publishes `current` unconverted, for a title whose control
++ * register is fed EAs rather than IO offsets. Both are opt-in: a title that
++ * publishes `put` itself needs no help, and interleaving the two views would
++ * make `get` run backwards. */
++static int gcm_ctx_put_sync_mode(void)
++{
++    static int mode = -1;
++    if (mode < 0) { const char* e = getenv("GCM_CTX_PUTGET"); mode = e ? atoi(e) : 0; }
++    return mode;
++}
++
++/* The title's write head as a guest EA, or 0 when it has not repointed the
++ * context cell or the pointer is not readable. */
++static u32 gcm_ctx_current_ea(void)
++{
++    u32 ctx;
++    if (!s_gcm_ctx_out_ea) return 0;
++    ctx = vm_read32(s_gcm_ctx_out_ea);
++    if (!ctx) return 0;
++    return vm_read32(ctx + 0x8);
++}
++
++/* Publish the title's `current` as the control register's `put` and return the
++ * `put` the drain should use. With the knob off this is the old read. */
++static u32 gcm_ctx_publish_put(void)
++{
++    const int mode = gcm_ctx_put_sync_mode();
++    u32 cur, io;
++    if (!mode) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    /* The wrap callback runs a handshake on `put` that deliberately moves it
++     * BACKWARDS: it drops a JUMP-to-begin at the write head and points `put`
++     * at begin, so the walker keeps decoding forward and executes that jump
++     * (a `put` sitting on the jump would stop the walk before it). Publishing
++     * the title's `current` -- still at the old head, the title is blocked
++     * inside the callback -- undid that and the walker parked on the tail
++     * instead: 2004 ms of `idle` per wrap, "fifo recycle: drain stalled", and
++     * the title never got its ring back. Leave `put` alone while that
++     * handshake is in flight; the title resets `current` when it returns. */
++    if (s_fifo_recycle_waiting) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    cur = gcm_ctx_current_ea();
++    if (!cur) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    io = (mode == 2) ? cur : gcm_ea2io(cur);
++    if (io == 0xFFFFFFFFu) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    if (io != vm_read32(GCM_CONTROL_GUEST_ADDR + 0))
++        vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io);
++    return io;
++}
++
+ /* The diagnostic switches below are tested on every drain pass, and GCM_RECDBG
+  * on every semaphore method. getenv walks the whole environment and showed in
+  * RSX-thread profiles, so each is read once and cached, like the other knobs. */
+@@ -2489,7 +2556,7 @@
+      * one flat ring (cellmark), but PSL1GHT/Tiny3D immediately JUMPs into its
+      * own command ring, so everything after the jump (including the reference
+      * writes its waits spin on) silently never executed. */
+-    u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    u32 put = gcm_ctx_publish_put();
+     /* The words behind `put` were stored by another thread (the title, or the
+      * recycle below) before it stored `put`. On x86 the hardware keeps loads
+      * in order; on arm64 it does not, so without an acquire here the ring

@@ -1072,3 +1072,166 @@ walker 的 get 永远不动 → `sub_410CB8` 永远等不到。
 
 下一轮：在 `cellGcmSys.c` 里给 `_cellGcmInitBody` 保存 `ctx_out`，
 并让 `cellGcm_rsx_process_fifo()` 优先用该结构的 put/get。
+
+---
+
+## 第四十二轮（纠错）：之前的"0.5 Hz / put-get 根因"是**被日志上限骗了**
+
+前面第三十六～四十一轮把根因定成「控制寄存器 put/get 恒 0 → 主线程 `sub_410CB8` 自旋 →
+帧率 0.5 Hz」。**这个结论是错的**，依据是几条被 `PS3_LOG_FIRST` 截断的计数：
+
+- `semaphore_post(sem=4) = 40` 实际是**日志上限 40 条**，不是真只 post 了 40 次；
+- `timer_usleep = 60`、`SetConvertAndFlip = 4`、`[fs] read = 53` 全是上限；
+- 主线程 2.2 万次 `GetControlRegister` 才是真数（来自 `PS3_HLE_TOP` 的窗口统计）。
+
+改用**不受限的测量**：`PS3_HLE_TOP=<秒>`（每窗口 top-10 HLE 调用 + tid + lr）、
+`GCM_RATE=1`（drains/sec）、`LD_FRAME_DUMP`（把**真正上屏**的那一面读回落盘）、
+`LD_SURF_DUMP`（把引擎里**每一面**的 `nonblack` 读回落盘）。基线（不带任何补丁）：
+
+```
+[RATE] drains/sec=286
+--- HLE calls (last 10s) ---
+ 159247  cellGcmAddressToOffset      tid=1  lr=0x0040E30C
+ 133866  cellGcmGetControlRegister   tid=1  lr=0x0040E2F4
+  1551   cellRescSetConvertAndFlip   tid=1  lr=0x0067C214
+```
+
+即：**主循环一直在跑 ~150 次/秒**，不是 0.5 Hz。放进 `patches/0006` 的 ctx-put 同步
+（`GCM_CTX_PUTGET=1`）确实按设计工作了 ——
+
+```
+[REC<] put=000FEFF8 get=000FEFF8 drained=101FEFF8 spins=2004   ← 补丁前：回收握手 2004 ms 卡死
+[REC<] put=00000000 get=00000000 drained=10100000 spins=4      ← 加了 s_fifo_recycle_waiting 门控后
+```
+
+—— 但 **A/B 两跑（开/关补丁）的 HLE 计数逐位相同**，说明它不是瓶颈。结论：
+**补丁 0006 是正确的通用修复（保留，opt-in），但不是本作卡点。**
+
+教训写进规矩：**任何来自日志的计数，先确认它没有 `PS3_LOG_FIRST` 上限**。
+
+## 第四十三轮：cellResc 的 ABI 与 Src 布局（真 bug，已修，`patches/0007`）
+
+三处独立错误，全部对上 RPCS3 的 `cellResc.cpp` / `cellResc.h`：
+
+**1. `cellRescSetConvertAndFlip` 是「上下文优先」的。** guest 侧（`sub_67C14C`）：
+```c
+result = sub_6CEBA0(*v11, *(int *)(a1 + 460));   // (CellGcmContextData*, idx)
+```
+而运行时声明的是 `s32 cellRescSetConvertAndFlip(s32 index)` —— 于是把**上下文指针**
+当成了 `index`：日志里 `SetConvertAndFlip(src=260046848)`（`0x0F800000`）就是这个指针。
+RPCS3：`cellRescSetConvertAndFlip(vm::ptr<CellGcmContextData> con, s32 idx)`。
+
+**2. `cellRescGcmSurface2RescSrc` 一直是空实现**，guest 拿到的 `CellRescSrc` 是未初始化栈：
+`SetSrc(0): offset=0x2 pitch=11797136 0x0`。guest 每帧传的 `CellGcmSurface` 已被运行时 dump 出来
+（四帧完全一致），由此**实测钉住布局**：
+
+| 偏移 | 字段 | 实测值 |
+|---|---|---|
+| `+0x00` | u8 type, antialias, **colorFormat**, colorTarget | `01000801` → colorFormat=**8** |
+| `+0x08` | u32 colorOffset[4] | `00A50000` … |
+| `+0x18` | u32 colorPitch[4] | `00001400`(=5120) `40` `40` `40` |
+| `+0x2C` | u32 depthOffset | `00DF0000` |
+| `+0x30` | u32 depthPitch | `00001400` |
+| `+0x34` | u16 width, u16 height | `0500 02D0` = **1280x720** |
+| `+0x38` | u8 x, y, pad[2] | `00000000` |
+
+`0xA50000` 正是本作渲染主面、`5120 = 1280*4` 正是它的 pitch、`1280x720` 自洽 ——
+所以这不是猜的。且 `CELL_RESC_SURFACE_A8R8G8B8 == CELL_GCM_SURFACE_A8R8G8B8 == 8`，
+`format` 不需要换算。
+
+**3. 本作从不调 `cellGcmSetDisplayBuffer`**（NID `0xA53D12AE` 不在它的 15 个 GCM 导入里）——
+RESC 的 Src/Dsts **就是**它的显示目标。所以 `cellGcm_display_buffer_count()==0`、
+一次 flip 都不提交。修法：`SetConvertAndFlip` 发现没有 display buffer 时，
+把 RESC 的 src 收编成 display buffer 0。
+
+修完的日志：
+```
+[cellResc] -> RescSrc fmt=8 pitch=5120 1280x720 off=0xA50000
+[cellResc] adopted RESC src[0] (off=0xA50000 pitch=5120 1280x720) as display buffer 0 -> 1 buffer(s)
+[cellResc] SetConvertAndFlip(src=0) -> flip, 1 display buffer(s)
+```
+**present 这条链现在是通的**（之前恒 `0 display buffer(s)`）。
+
+## 第四十四轮：present 通了，但主面「有绘制、零像素」——新的明确卡点
+
+`LD_SURF_DUMP`（引擎里每一面，帧 300）：
+
+```
+[surf-dump] slot=0 0:0x00000000 1280x720 nonblack=0     draw_gen=0
+[surf-dump] slot=1 0:0x00A50000 1280x720 nonblack=0     draw_gen=6192  clear_gen=55   ← 主面
+[surf-dump] slot=2 0:0x02590000 512x512  nonblack=262144 draw_gen=0    clear_gen=6167
+[surf-dump] slot=3 0:0x02390000 512x512  nonblack=262144 draw_gen=0    clear_gen=6168
+[surf-dump] slot=4 0:0x02810000 512x256  nonblack=0     draw_gen=0
+[surf-dump] slot=5 0:0x02890000 512x256  nonblack=0     draw_gen=6170
+[surf-dump] slot=7 0:0x01E70000 1280x720 nonblack=0     draw_gen=6151  clear_gen=6171
+[surf-dump] slot=9 0:0x02AF0000 400x300  nonblack=0     draw_gen=6175
+```
+
+读法：主面 `0xA50000` **被提交了 6192 代绘制**（`draw_gen`），但落盘 **nonblack=0**，
+guest 内存里的同一面在 120 秒时也是全黑（`ID_DUMP_VRAM` 直读）。
+
+所以问题已经不在 present、不在 put/get、不在 FIFO：
+**draw 被执行了，但一个像素都没光栅化出来。** 下一步该查的是「这一代 draw 为什么出不了像素」：
+顶点是否为空/被裁剪（viewbox/scissor）、VP/FP 是否为常数输出、alpha 测试/混合、深度测试方向。
+现成开关：`LD_DRAW_DUMP`、`VP_DUMP`、`FP_DUMP`、`LD_BLIT_DUMP`、`RT_STATS`。
+
+另：`[live-draw] flip 0 has no registered/rendered scanout; falling back to current surface 0`
+—— present 时 `display_buffers[0]` 的 `location` 与 surface 的 `location` 没对上，
+落到了回落面。这是**第二条**要修的（`cellGcmSetDisplayBuffer` 存 location=1，而主面是 location=0）。
+
+## 第四十五轮：`RSX_DRAW_CSV` 逐 draw 取证 —— 几何对、视口对、就是不出像素
+
+`RSX_DRAW_CSV=<file>` 把每一代 draw 落成 CSV（40+ 字段：目标面、prim、顶点数、
+视口、视口缩放/平移、裁剪、混合/深度、属性 mask、每属性的顶点哈希）。
+跑 40 秒得 26,743 行，其中**打到主面 `0xA50000` 的 6,152 代**：
+
+```
+outcome=execute  surf=0xA50000
+prim: 5(TRIANGLES)=4357  8=1084  6=711        verts=6  source_verts=4
+viewport  0,0 1280x720        scale 640.0000 -360.0000 0.5000
+translate 640.0000 360.0000 0.5000            <- 标准 1280x720 正交，正确
+cull=0 (关闭)  dtest=0  dwrite=0  blend=0  dfunc=0x203
+cmask=0x00010101/0x01010101（全通道放开）
+active_attr_mask=0x0101  used_attr_mask=0x0101
+```
+
+也就是说：**视口、缩放、平移、裁剪、剔面、深度、混合、写掩码，全部正常**，
+几何是 6 顶点（2 个三角形）的四边形，一共 6152 个。
+
+三个单变量对照（都只改一个 env，其余相同）：
+
+| 变量 | `slot=1 (0xA50000)` 结果 |
+|---|---|
+| 基线 | `nonblack=0 draw_gen=6218 clear_gen=55` |
+| `LD_NO_DEPTH=1` | **完全相同** |
+| `LD_FORCE_GREEN=1` | **完全相同**（连 `draw_gen` 都逐位相同） |
+
+`LD_FORCE_GREEN` 是把片元输出强制成绿色 —— 它都改不出一个像素，
+说明**片元阶段根本没跑**：三角形在光栅化之前就被判成退化/整片裁剪了。
+配合属性统计看：`attr1_hash` 只有 **2** 个不同值（4357 / 1795），
+`attr0_hash` 6152 代里只有 **20** 个不同值 —— 位置属性几乎不变，
+这正是「顶点位置被解码成常数 → 三角形退化 → 零像素」的形状。
+下一个要查的点因此非常具体：**顶点取数（fetch plan / 属性偏移与 stride）**，
+而不是光栅化参数。
+
+## 第四十六轮：两个参考工程的结论（借来做，不重复踩）
+
+读了 [PrimeTimerer/Project-Grand-Tourer-Advanced](https://github.com/PrimeTimerer/Project-Grand-Tourer-Advanced)
+与 [mathewdouglas/Tourline-Prologue](https://github.com/mathewdouglas/Tourline-Prologue)：
+
+- 两家**都没有**实现 `cellResc`（`cellResc` 在 repo1 里 0 命中；repo2 只有 NID 表，
+  而且同样**缺** `cellRescGcmSurface2RescSrc` 的 NID 0x01220224）→ 我们第四十三轮的实现没有先例可抄，是自证。
+- Tourline 的 [`src/gt5p_present.cpp`](https://github.com/mathewdouglas/Tourline-Prologue/blob/main/src/gt5p_present.cpp)
+  把我们这条症状写得最清楚：*「标题在离屏面渲染完、最后一次 2D 引擎 blit 进 display buffer，
+  于是没有任何 draw 以 display buffer 为目标；那个 blit 在 guest 内存里是 CPU 拷贝，
+  而源面只存在于 GPU 上。每一帧都被渲染、都被计进标题栏 FPS，却一帧都没上屏。」*
+  他们的两条对策：`RSX_LIVE_DRAW=1` + `live_guest_ptr()` 做 location 0/1 的地址翻译；
+  `backend_present()` 用 **`cellGcmGetCurrentDisplayBufferId()`**（而不是固定 0）去 present。
+- GT6 那份的关键是 **`patches/0038` 的 `libs/video/rsx_present_copy.h`**：
+  `rsx_present_plan_copy()` / `rsx_present_record_copy()` —— 扫描尺寸与 RT 分配尺寸**不必相同**，
+  所以 `CopyResource` 不够，要用 `CopyTextureRegion` + `D3D12_BOX`；以及 `patches/0129` 的
+  `surface_containing_bpp()`：**按 bpp/format 找源面**，而不是只按 offset/pitch
+  （否则 4bpp 与 2bpp 的别名会读错面 → 读到零）。
+
+对我们当前这一步的直接结论：present 与 blit 侧的手段我们（上游）大多已有；
+卡点已经移到**顶点取数**，所以这三条先记着，等几何出像素之后再回来用。

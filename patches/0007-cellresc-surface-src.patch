@@ -1,0 +1,148 @@
+diff --git a/libs/video/cellResc.c b/libs/video/cellResc.c
+index 14e50ea..66d6acf 100644
+--- a/libs/video/cellResc.c
++++ b/libs/video/cellResc.c
+@@ -175,10 +175,20 @@ s32 cellRescSetDsts(u32 displayMode, const CellRescDsts* dsts)
+     return CELL_OK;
+ }
+ 
+-s32 cellRescSetConvertAndFlip(s32 index)
++s32 cellRescSetConvertAndFlip(void* con, s32 index)
+ {
++    (void)con;   /* CellGcmContextData*: RESC writes its convert commands through
++                  * it. The host backend presents at the output resolution, so
++                  * there is nothing to emit -- but the argument is REAL. The
++                  * old one-parameter prototype took the title's context pointer
++                  * as `index`, which is why this port logged
++                  * `SetConvertAndFlip(src=260046848)` (0x0F800000). RPCS3's
++                  * signature is cellRescSetConvertAndFlip(con, idx). */
++    extern s32 cellGcmSetDisplayBuffer(u32 bufferId, u32 offset, u32 pitch, u32 width, u32 height);
+     if (!s_initialized)
+         return (s32)CELL_RESC_ERROR_NOT_INITIALIZED;
++    if (index < 0 || index >= 8)
++        return (s32)CELL_RESC_ERROR_BAD_ARGUMENT;
+ 
+     /* This is a real flip, not bookkeeping. A title that presents through RESC
+      * -- Virtua Fighter 5 does -- renders into an off-screen surface and asks
+@@ -195,7 +205,26 @@ s32 cellRescSetConvertAndFlip(s32 index)
+      * rather than a plain scale. */
+     extern s32 cellGcmSetFlipCommand(u32 bufferId);
+     extern u32 cellGcm_display_buffer_count(void);
++    extern void cellGcm_replay_display_buffers_to_engine(void);
+     u32 nbuf = cellGcm_display_buffer_count();
++    /* A title that presents through RESC never calls cellGcmSetDisplayBuffer --
++     * RESC's own Src/Dsts *are* its display targets, and on hardware the
++     * convert-and-flip pass writes the scaled image into a colour buffer the
++     * RESC manager owns. Nothing told this runtime that, so it had no display
++     * buffer at all and the flip below never fired: exactly the
++     * `flip, 0 display buffer(s)` this port has been stuck on. Adopt the RESC
++     * source as display buffer 0 the first time a valid one is set. */
++    if (nbuf == 0) {
++        const CellRescSrc* s = &s_src[index];
++        if (s->width && s->height && s->pitch) {
++            cellGcmSetDisplayBuffer(0, s->offset, s->pitch, s->width, s->height);
++            cellGcm_replay_display_buffers_to_engine();
++            nbuf = cellGcm_display_buffer_count();
++            printf("[cellResc] adopted RESC src[%d] (off=0x%06X pitch=%u %ux%u) "
++                   "as display buffer 0 -> %u buffer(s)%c",
++                   index, s->offset, s->pitch, s->width, s->height, nbuf, 10);
++        }
++    }
+     if (nbuf) {
+         cellGcmSetFlipCommand(s_flip_target % nbuf);
+         s_flip_target = (u32)((s_flip_target + 1) % nbuf);
+@@ -303,3 +332,80 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
+     s_aspect_v = vertical;
+     return CELL_OK;
+ }
++
++/* ---------------------------------------------------------------------------
++ * cellRescGcmSurface2RescSrc  (NID 0x01220224)
++ *
++ * The SDK's bridge from the way a title configured its colour surface
++ * (CellGcmSurface) to the descriptor the rescale scanout reads (CellRescSrc).
++ * Neither this toolkit nor RPCS3 implements it, so a title that calls it -- this
++ * Initial D port does, once per frame -- gets a literal CELL_OK and keeps the
++ * uninitialised stack struct: the first port logged
++ *   SetSrc(0): offset=0x2 pitch=11797136 0x0 fmt=84260
++ * i.e. width and height zero and a pitch that is not a pitch.
++ *
++ * No public header in this tree carries CellGcmSurface's layout, so this first
++ * version does what the porting guide asks of an unknown guest struct: it prints
++ * the words, so the offsets can be read off real data instead of guessed, and
++ * fills the descriptor from where the SDK documents the fields (format, pitch,
++ * width, height, offset).
++ * -----------------------------------------------------------------------*/
++s32 cellRescGcmSurface2RescSrc(const void* gcmSurface, CellRescSrc* rescSrc)
++{
++    if (!gcmSurface || !rescSrc)
++        return (s32)CELL_RESC_ERROR_BAD_ARGUMENT;
++
++    const u32 in = (u32)(uintptr_t)gcmSurface;
++    { static int n = 0;
++      if (PS3_LOG_FIRST(n, 2)) {
++          printf("[cellResc] GcmSurface2RescSrc(0x%08X) words:", in);
++          for (int i = 0; i < 16; i++) printf(" %08X", vm_read32(in + (u32)i * 4u));
++          printf("%c", 10);
++      } }
++
++    /* CellGcmSurface layout, pinned against this title's own dumps (four
++     * identical frames, 2026-12-08):
++     *
++     *   +0x00  u8 type, antialias, colorFormat, colorTarget    01000801
++     *   +0x04  u8 colorLocation[4]                             00000000
++     *   +0x08  u32 colorOffset[4]                              00A50000 ...
++     *   +0x18  u32 colorPitch[4]                               00001400 40 40 40
++     *   +0x28  u8 depthFormat, depthTarget, depthLocation, pad 02000000
++     *   +0x2C  u32 depthOffset                                 00DF0000
++     *   +0x30  u32 depthPitch                                  00001400
++     *   +0x34  u16 width, u16 height                           0500 02D0 = 1280x720
++     *   +0x38  u8 x, y, pad[2]                                 00000000
++     *
++     * Real data, not a guess: `00A50000` is exactly the surface this port
++     * renders into, `0x1400` = 5120 = 1280*4 is its pitch, and 0x0500/0x02D0
++     * read 1280x720. CELL_RESC_SURFACE_A8R8G8B8 == CELL_GCM_SURFACE_A8R8G8B8
++     * == 8 (RPCS3 cellResc.h), so `format` needs no translation -- only the
++     * field order does. The identity field order is what makes `null src`
++     * possible: without this fill the guest hands cellRescSetSrc an
++     * uninitialised stack struct (`offset=0x2 pitch=11797136 0x0`, width and
++     * height zero) and the scanout has no source at all. */
++    const u32 hdr    = vm_read32(in + 0x00);   /* u8 type, antialias, colorFormat, colorTarget */
++    const u32 fmt    = (hdr >> 8) & 0xFFu;     /* bits 15:8 = colorFormat (0x01000801 -> 8) */
++    const u32 off0   = vm_read32(in + 0x08);
++    const u32 pitch0 = vm_read32(in + 0x18);
++    const u32 wh     = vm_read32(in + 0x34);
++    const u32 w = wh >> 16, h = wh & 0xFFFFu;
++    if (w && h && pitch0) {
++        const u32 out = (u32)(uintptr_t)rescSrc;
++        vm_write32(out + 0x0, fmt);           /* colorFormat == RESC surface format */
++        vm_write32(out + 0x4, pitch0);
++        vm_write16(out + 0x8, (u16)w);
++        vm_write16(out + 0xA, (u16)h);
++        vm_write32(out + 0xC, off0);
++        { static int n = 0;
++          if (PS3_LOG_FIRST(n, 4))
++              printf("[cellResc] -> RescSrc fmt=%u pitch=%u %ux%u off=0x%06X%c",
++                     fmt, pitch0, w, h, off0, 10); }
++    } else {
++        { static int n = 0;
++          if (PS3_LOG_FIRST(n, 4))
++              printf("[cellResc] GcmSurface2RescSrc: surface has no colour plane "
++                     "(w=%u h=%u pitch=%u) -- src left as the guest had it%c", w, h, pitch0, 10); }
++    }
++    return CELL_OK;
++}
+diff --git a/libs/video/cellResc.h b/libs/video/cellResc.h
+index 1fcd485..9fc4a6d 100644
+--- a/libs/video/cellResc.h
++++ b/libs/video/cellResc.h
+@@ -99,7 +99,8 @@ s32 cellRescSetBufferAddress(void* colorBuf, void* vertexBuf, void* fragmentBuf)
+ 
+ s32 cellRescSetSrc(s32 index, const CellRescSrc* src);
+ s32 cellRescSetDsts(u32 displayMode, const CellRescDsts* dsts);
+-s32 cellRescSetConvertAndFlip(s32 index);
++/* CellGcmContextData* first, as the SDK and RPCS3 both declare it. */
++s32 cellRescSetConvertAndFlip(void* con, s32 index);
+ 
+ s32 cellRescSetFlipHandler(void (*handler)(u32));
+ s32 cellRescSetVBlankHandler(void (*handler)(u32));

@@ -25,8 +25,15 @@ G1 现状（2026-12-08 第二轮已定位到这一段）：
 主 surface 是 `0xA50000`（1280x720, pitch 5120），UI 先画进 512x256 离屏 RT，
 再由 RSX **2D 引擎 blit** 合进主 surface。
 
-**卡点**：该 blit 在本运行时是 CPU 拷 guest 内存，而源 RT 在 GPU 上 → 拷到零。
-→ 下一步是把 2D blit 改 GPU 侧（或 blit 前回读源 RT）。详见 `docs/FINDINGS.md`。
+**G1 现状（第四十四轮，已收窄）**：present 链**已通**（`patches/0007` 修好 cellResc 的
+上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 →
+`flip, 1 display buffer(s)`）。主面 `0xA50000` 被提交 **6192 代 draw**，但 `nonblack=0`。
+→ 卡点是**光栅化出像素**，不是 present / put-get / FIFO。
+
+> **测量纪律**：任何来自日志的计数，先确认没有 `PS3_LOG_FIRST` 上限。
+> `semaphore_post=40` / `timer_usleep=60` / `[fs] read=53` 都是上限值，
+> 用它们推出的「0.5 Hz」结论错了六轮。可信的只有 `PS3_HLE_TOP=<秒>`、`GCM_RATE=1`、
+> `LD_SURF_DUMP`、`LD_FRAME_DUMP`、`ID_DUMP_VRAM`。详见 `docs/NEXT.md`、`docs/FINDINGS.md` 第四十二～四十四轮。
 
 已排除：cellResc 的 SetSrc 垃圾参数不是白屏主因（flip 不依赖它），但它确实缺
 `cellRescGcmSurface2RescSrc`（NID 0x01220224）实现，迟早要补。
