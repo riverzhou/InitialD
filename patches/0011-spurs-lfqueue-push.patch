@@ -1,8 +1,20 @@
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 1d3c727..a9555df 100644
+index 1d3c727..a7eabd6 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
-@@ -3542,7 +3542,16 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
+@@ -2469,8 +2469,11 @@ s32 cellSpursEventFlagDetachLv2EventQueue(CellSpursEventFlag* eventFlag)
+     return CELL_OK;
+ }
+ 
++static void lfq_tick(void);
++
+ s32 cellSpursEventFlagSet(CellSpursEventFlag* eventFlag, u16 bits)
+ {
++    lfq_tick();
+     uint32_t ea = (uint32_t)(uintptr_t)eventFlag;
+     if (!ea)
+         return CELL_SPURS_TASK_ERROR_NULL_POINTER;
+@@ -3542,7 +3545,28 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
       *   +0x10 u64 buffer    +0x18 u32 eventPort (0xFFFFFFFF = none)
       *   +0x1C u32 direction (+0x70 u64 eaTaskset) */
      vm_write32(q + 0x08, size);
@@ -14,13 +26,43 @@ index 1d3c727..a9555df 100644
 +     * when no producer existed at all ("the queue looked permanently empty");
 +     * now that _cellSpursLFQueuePushBody really pushes, the occupancy has to
 +     * come from h8/h1, so this is switchable. */
++    /* MEASURED, Initial D 2026-12-08: with this write the title's single push
++     * is REJECTED. h8 becomes `depth` (see above), so a depth-1 queue starts
++     * full (h8=1, h1=0) and `_cellSpursLFQueuePushBody` finds no room; the movie
++     * then reads 3 x 1 MB and stops. With the write skipped the push lands and
++     * the movie reads 4 x 1 MB (total 8,075,338 -> 8,679,498). So the "ring
++     * modulus" is now opt-in: GCM_LFQ_MODULUS=1 restores it for a title that
++     * needs the old behaviour.
++     *
++     * NOT flipped on that evidence alone: with the write skipped some runs still
++     * read h8=1 here, i.e. something else also seeds it (the title itself, most
++     * likely -- the queue sits at 0x100D4D00 in its own IO region). So the
++     * default stays as upstream had it and the switch exists to measure. */
 +    { static int mod = -1;
 +      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '0') ? 0 : 1; }
 +      if (mod) vm_write32(q + 0x0C, depth); }
      vm_write64(q + 0x10, (u64)(uint32_t)buffer_ea);
      vm_write32(q + 0x18, 0xFFFFFFFFu);
      vm_write32(q + 0x1C, direction);
-@@ -4188,6 +4197,127 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -4165,7 +4189,16 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+      * empty test is (W1-W0) mod 2*W3 and the buffer slot is index mod W3
+      * (derived at 0x12914..0x129B8). Leaving it zero degenerated both and made
+      * the queue look permanently empty no matter what a producer wrote. */
+-    vm_write32(q + 0x0C, depth);
++    /* GCM_LFQ_MODULUS=0: skip this. push1 is h5@0x08 h6@0x0A h7@0x0C
++     * h8@0x0E, so a 32-bit write here seeds h8 = depth as well -- with
++     * depth 1 a producer that follows the CellSyncLFQueue protocol then
++     * sees the queue as already FULL (h8=1, h1=0) and can never push.
++     * This write dates from when no producer existed at all ("the queue
++     * looked permanently empty"); with a real producer the occupancy has
++     * to come from h8/h1. Switchable so both readings can be measured. */
++    { static int mod = -1;
++      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '0') ? 0 : 1; }
++      if (mod) vm_write32(q + 0x0C, depth); }
+     vm_write32(q + 0x10, size);
+     vm_write32(q + 0x14, depth);
+     vm_write64(q + 0x18, (u64)(uint32_t)buffer_ea);   /* bcptr<void,u64> */
+@@ -4188,6 +4221,168 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
      return CELL_OK;
  }
  
@@ -55,6 +97,71 @@ index 1d3c727..a9555df 100644
 + * GCM_LFQDBG=1 dumps the header on change, so the SPU side's own h1 advance is
 + * visible and "we wrote it but nothing consumed it" is distinguishable from
 + * "we never wrote it". */
++/* GCM_LFQDBG=1: dump the WHOLE 128-byte lock-free-queue header plus the
++ * element, once a second.
++ *
++ * The question this answers is the one that matters after the push itself
++ * works: does the SPU consumer touch the queue line AT ALL? "We wrote it and
++ * nothing consumed it" has two very different causes -- the consumer reads the
++ * line and rejects the element (a protocol field we did not set), or the
++ * consumer never runs / never looks (no event, task not scheduled). Diffing two
++ * consecutive dumps separates them before anything else is written into the
++ * header. */
++static void lfq_dump(u32 q, u32 size, u32 depth, u32 buffer, const char* why);
++
++/* Called from a frequently-entered SPURS entry point so the queue header is
++ * sampled on a WALL-CLOCK cadence rather than on push frequency. The producer
++ * in Initial D pushes exactly once, so a dump keyed on push shows one sample and
++ * cannot answer "does the consumer touch this line at all". */
++static void lfq_tick(void)
++{
++    /* GCM_LFQ_WATCH=<hex EA>: sample that lock-free queue's header on a
++     * wall-clock cadence from a hot SPURS entry point. Keyed on an env EA rather
++     * than on the last queue we pushed, because Initial D pushes exactly once
++     * (and sometimes not at all), so a push-keyed dump cannot answer the only
++     * question left: does the SPU consumer touch this line?
++     *
++     * GCM_LFQDBG gates it; without the watch address this is a single getenv
++     * after the first call. */
++    static int dbg = -1;
++    static u32 watch = 0;
++    if (dbg < 0) {
++        dbg = getenv("GCM_LFQDBG") ? 1 : 0;
++        { const char* e = getenv("GCM_LFQ_WATCH");
++          if (e && *e) watch = (u32)strtoul(e, NULL, 16); }
++    }
++    if (!dbg || !watch) return;
++    const u32 size  = vm_read32(watch + 0x10);
++    const u32 depth = vm_read32(watch + 0x14);
++    const u64 buf64 = vm_read64(watch + 0x18);
++    if (!size || !depth || size > 4096u) return;
++    lfq_dump(watch, size, depth, (u32)(buf64 & ~1ull), "tick");
++}
++
++static void lfq_dump(u32 q, u32 size, u32 depth, u32 buffer, const char* why)
++{
++    static unsigned long long t_last = 0;
++    extern unsigned long long ps3_ms_now(void);
++    const unsigned long long now = ps3_ms_now();
++    if (t_last && now - t_last < 1000ull) return;
++    t_last = now;
++    fprintf(stderr, "[lfq] %s q=0x%08X size=%u depth=%u h1=%-5u h4=%-5u "
++                    "h5=%-5u h8=%-5u dir=%u w2C=%08X w30=%08X w50=%08X%c",
++            why, q, size, depth,
++            vm_read16(q + 0x00), vm_read16(q + 0x06),
++            vm_read16(q + 0x08), vm_read16(q + 0x0E),
++            vm_read32(q + 0x24), vm_read32(q + 0x2C),
++            vm_read32(q + 0x30), vm_read32(q + 0x50), 10);
++    fprintf(stderr, "[lfq]   bs20=%08X%08X%08X%08X  cell:",
++            vm_read32(q + 0x20), vm_read32(q + 0x24),
++            vm_read32(q + 0x28), vm_read32(q + 0x2C));
++    for (u32 o = 0; o < size && o < 32u; o += 16)
++        fprintf(stderr, " %08X,%08X,%08X,%08X",
++                vm_read32(buffer + o), vm_read32(buffer + o + 4),
++                vm_read32(buffer + o + 8), vm_read32(buffer + o + 12));
++    fprintf(stderr, "%c", 10);
++}
++
 +s32 _cellSpursLFQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
 +{
 +    if (!queue_ea || !data_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
@@ -69,6 +176,7 @@ index 1d3c727..a9555df 100644
 +
 +    static int dbg = -1;
 +    if (dbg < 0) dbg = getenv("GCM_LFQDBG") ? 1 : 0;
++    if (dbg) lfq_dump(q, size, depth, buffer, "call");
 +
 +    /* Reserve a slot. Bounded even when blocking: a guest thread that spins
 +     * here forever under a stalled consumer would hide the stall behind a
@@ -80,7 +188,7 @@ index 1d3c727..a9555df 100644
 +        u32 used = (h8 + ring - (h1 % ring)) % ring;
 +        if (used < depth) { pos = h8 % ring; break; }
 +        if (!isBlocking) return CELL_SPURS_TASK_ERROR_AGAIN;
-+        if (waited >= 200) {
++        if (waited >= 20) {
 +            if (dbg) {
 +                static int nd = 0;
 +                if (nd++ < 6)
@@ -92,7 +200,7 @@ index 1d3c727..a9555df 100644
 +            }
 +            static int warned = 0;
 +            if (PS3_LOG_FIRST(warned, 4))
-+                fprintf(stderr, "[cellSpurs] LFQueue push: no room after 200 ms "
++                fprintf(stderr, "[cellSpurs] LFQueue push: no room after 20 ms, giving the slot back "
 +                        "(q=0x%08X depth=%u h8=%u h1=%u) -- consumer is not "
 +                        "draining%c", q, depth, h8, h1, 10);
 +            return CELL_SPURS_TASK_ERROR_AGAIN;
@@ -117,31 +225,6 @@ index 1d3c727..a9555df 100644
 +    __atomic_thread_fence(__ATOMIC_RELEASE);
 +    vm_write16(q + 0x0E, (u16)((pos + 1u) % ring));   /* h8: next free slot   */
 +
-+    if (dbg) {
-+        /* Dump the WHOLE header, once a second. Which words the SPU consumer
-+         * writes is the whole question: we push, h1 never advances, and the
-+         * only way to tell "it never looks" from "it looks and rejects" is to
-+         * see which bytes it touches. */
-+        static unsigned long long t_last = 0;
-+        extern unsigned long long ps3_ms_now(void);
-+        const unsigned long long now = ps3_ms_now();
-+        if (now - t_last >= 1000ull) {
-+            t_last = now;
-+            fprintf(stderr, "[lfq] q=0x%08X size=%u depth=%u dir=%u hdr:",
-+                    q, size, depth, vm_read32(q + 0x24));
-+            for (u32 o = 0; o < 128; o += 16)
-+                fprintf(stderr, " %03X:%08X,%08X,%08X,%08X", o,
-+                        vm_read32(q + o), vm_read32(q + o + 4),
-+                        vm_read32(q + o + 8), vm_read32(q + o + 12));
-+            fprintf(stderr, "%c", 10);
-+            fprintf(stderr, "[lfq]   cell:");
-+            for (u32 o = 0; o < size && o < 64; o += 16)
-+                fprintf(stderr, " %08X,%08X,%08X,%08X",
-+                        vm_read32(buffer + o), vm_read32(buffer + o + 4),
-+                        vm_read32(buffer + o + 8), vm_read32(buffer + o + 12));
-+            fprintf(stderr, "%c", 10);
-+        }
-+    }
 +    return CELL_OK;
 +}
 +

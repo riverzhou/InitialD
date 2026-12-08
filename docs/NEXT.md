@@ -47,8 +47,9 @@ set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出�
 1. **查 `h8` 为什么是 1**：`GCM_LFQDBG=1` 的每秒 dump 里看 `h8` 从哪一刻变 1。
    `_cellSpursLFQueueInitialize()` 的 `vm_write32(q+0x0C, depth)` 会把它写成 `depth`，
    但 `GCM_LFQ_MODULUS=0` 关掉之后 `w0C` 仍是 1 —— 所以还有第二个写入点。
-2. **补 `push2` 占用位图**（+0x30）：按 RPCS3 `_cellSyncLFQueueCompletePushPointer`
-   的 step==1 情形写一次，看 `h1` 是否开始前进。这是最小可判的一步。
+2. ~~补 `push2` 占用位图~~ **先别做**：墙钟采样显示整个队列头两次采样逐字节相同、
+   `h1` 全程 0 —— 消费者连"看一眼再拒绝"都没有，补位图字段很可能白费。
+   先回答"消费这条队列的 SPU 任务有没有被调度"（FINDINGS 第四十九轮补）。
 3. **`cellSpursLFQueueAttachLv2EventQueue` 现在是空壳**：它该把 `m_eq_id`（+0x7C）
    记下来，出队时唤醒对应的事件队列。如果 SPU 侧靠事件而不是轮询，这里必须补。
 
