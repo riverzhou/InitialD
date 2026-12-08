@@ -1235,3 +1235,23 @@ active_attr_mask=0x0101  used_attr_mask=0x0101
 
 对我们当前这一步的直接结论：present 与 blit 侧的手段我们（上游）大多已有；
 卡点已经移到**顶点取数**，所以这三条先记着，等几何出像素之后再回来用。
+
+### 第四十五轮补：live-draw 自己的累计统计说「什么都没丢」
+
+```
+groups[seen=13525 exec=13525 empty=0 drop{fetch=0 degen=0 prim=0 alloc=0 pso=0 ring=0 surface=0}]
+textures[cached=11/1024 full=0 decodefail=0 depthSRV=0 rejectZ=0]
+vtex[cached=0 enabled=0 binds=0 uploads=0 refresh=0 unsupported=0 missingTXL=0]
+clears[guest=12797 badsurf=0 implicitZ=0]
+binds[white=0 real=8215 surf=12744]
+```
+
+顶点取数失败（`fetch`）、退化（`degen`）、图元不合法（`prim`）、PSO 失败（`pso`）、
+面分配失败（`surface`）**全部为 0**，13,525 组全部 `exec`。
+所以不是「被丢弃」，而是「执行了但没产生像素」。
+
+且 `ld_dump_surface_ppm()` 走的是 **GPU 回读**（`CopyTextureRegion` 到 READBACK heap），
+不是读 guest 内存 —— 所以 `nonblack=0` 是**真的 GPU RT 全黑**，不是读错了地方。
+这一条排除了「非黑只是没回写 guest」的解释。
+
+现成的下一步开关：`RSX_VERTEX_DIAG_DIR=<dir>`（`ld_vertex_diag_emit`）。

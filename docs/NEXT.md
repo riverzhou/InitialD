@@ -42,6 +42,20 @@ port\build_rel\InitialD.exe work\eboot\EBOOT.elf > work\run_J.log 2>&1
 
 **假设**：位置属性被解码成近似常数 → 三角形退化 → 光栅化前就被丢弃。
 
+0. **先开现成的顶点诊断**（不用改代码）：
+   ```bat
+   set RSX_VERTEX_DIAG_DIR=D:\GitHub\InitialD\work\outstx
+   ```
+   `rsx_live_draw.c:9240 ld_vertex_diag_emit()` 会把当帧 PSO 的 `input_mask`（用到的属性号）、
+   当前面、present 面一起落盘，`movie-begin` / `movie-end` 边界也会自动打一次。
+   同时 live-draw 每帧的 cumulative 统计已经给出**全零的 drop 计数**，可以直接引用：
+   ```
+   groups[seen=13525 exec=13525 empty=0 drop{fetch=0 degen=0 prim=0 alloc=0 pso=0 ring=0 surface=0}]
+   textures[cached=11/1024 full=0 decodefail=0]   vtex[cached=0 enabled=0 binds=0 uploads=0 refresh=0]
+   clears[guest=12797 badsurf=0]                  binds[white=0 real=8215 surf=12744]
+   ```
+   即**没有任何一级在丢东西**，所以不是被 drop 掉的，是「执行了但没画出来」。
+
 1. 找 `prime`/`fetch_plan` 的实现（`rsx_live_draw.c` 里 `decode_fetch_plan` /
    `dc.fetch_plan.attr[]`），把某一代主面 draw 的 **属性偏移、stride、format、buffer 地址**
    打出来，和 `attr0_hash` 只有 20 个值这一事实对照。
