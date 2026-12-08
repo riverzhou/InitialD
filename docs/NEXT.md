@@ -77,27 +77,29 @@ fd=150 读数 4，total 8,679,498（原始基线 3 / 8,075,338）
 这套 job 系统是 guest 自己的 C++ 线程池（槽位状态机用 `lwarx/stwcx.`，
 状态 0/1/4），没有 HLE 接口可插手。只能让 SPU 侧真的把 job 处理完。
 
-### 4. 方向又修正一次：consumer **会跑**，只是不读那条队列（FINDINGS 第五十五轮）
+### 4. 队列握手能完成（FINDINGS 第五十六轮），但还没和"影片前进"对上
 
+新增 `ID_WATCHDOG_TS=<taskset EA>`：每 tick dump 该 taskset 前 128 字节 + 队列
+`h1/h4/h5/h8/w0C/w30`，两个视角同时刻对齐。
+
+观测到（110 秒 / 64 tick，尾部稳定）：
 ```
-WAIT_SIGNAL#1  enter task=0 taskset=0x1147C380 ran=0ms
-[lfq] push#1 ... h8=0        +  signalled taskset 0x1147C380 task 0 (h5=1)
-WAIT_SIGNAL#14 enter task=0 taskset=0x1147C380 ran=32ms     <- 醒了、跑了 32 ms、又回去等
-h1 全程 0
+[wd-q] h1=0001 h4=0001 h5=0001 h8=0001 w0C=00000001 w30=00220000
 ```
+**`h1=1`** —— push(h5/h8 0→1) 之后**消费者真的 POP 了**(h1/h4 0→1)。
+即 push → signal → POP 这条链**可以完整跑通一次**；之前"h1 恒 0"说明存在竞争。
 
-即：**唤醒链路通、任务能干活**，只是它这 32 ms 里没有从 `0x100D4D00` 这条 depth=1 的
-LF 队列 `POP`。所以**这条队列很可能不是 job 的主要投递通道** —— guest 自己的提交路径
-（`sub_470830 -> sub_3C0A08 -> sub_3C0558`）才是，真正让任务干活的是**任务槽 + taskset 信号**。
+但这次运行 `fd=150`=0（movie.sfd 根本没打开），因为叠加了每 tick 的 128 字节 dump，
+时序变了。**所以还不能说"握手完成 = 影片前进"。**
 
-下一步（不再盯队列）：
-1. signal 之后 dump **taskset 0x1147C380 的 SpursTasksetContext**：task 表、
-   pending/enabled 位、每个 task 的 entry/arg；
-2. dump **job 槽区域 `0x100D4C80`**（`0x100D4D00 - 0x80`，128 字节步长、状态 0/1/4），
-   看任务把完成标志写到哪；
-3. 用 `ID_WATCHDOG=10` 在 stall 之后连续采样这两块，看哪几个字在动。
+### 5. 下一轮第一件事
 
-### 5. 别再用读数做判据（跨配置）
+**关掉 taskset dump、只留队列 tick**（`ID_WATCHDOG=15` + `GCM_LFQ_WATCH=100D4D00`，
+不要 `ID_WATCHDOG_TS`），跑一次确认在**能跑到影片的配置下** `h1` 是否也前进：
+- 若 `h1` 前进而影片仍停在 3~4 MB → 队列不是瓶颈，去查 job 系统的完成标志；
+- 若 `h1` 不前进 → 竞争就在"signal 到 pop 之间"，去查 `spu_signalled_update` 的落点。
 
-本轮 `fd=150`=0（影片文件根本没打开）而上一轮是 4 —— 同一份代码、不同 env。
-**结论只用结构性证据**（`WAIT_SIGNAL ran=`、`h1`、槽位状态），不要用 `fd=150`/`total`。
+### 6. 别再用读数做判据（跨配置）
+
+同一份代码、不同 env，`fd=150` 在 0 / 3 / 4 之间变化。**结论只用结构性证据**
+（`WAIT_SIGNAL ran=`、`h1`、槽位状态），不要用 `fd=150`/`total` 跨配置比较。

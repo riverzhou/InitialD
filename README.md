@@ -22,7 +22,7 @@
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
-| 菜单（G2） | ⏳ 方向已修正 | 影片任务的 SPU 消费者**会被唤醒并真跑 32 ms**（`WAIT_SIGNAL#14 ... ran=32ms`），只是它不读 `0x100D4D00` 那条队列（`h1` 恒 0）→ 那条队列很可能不是 job 的投递通道，真通道是任务槽 + taskset 信号（FINDINGS 第五十五轮） |
+| 菜单（G2） | ⏳ 握手可完成，竞争待查 | 新增 `ID_WATCHDOG_TS` 后首次观测到队列出队计数前进（`h1=1`）——push→signal→POP 整条链**能跑通一次**；之前「`h1` 恒 0」说明存在竞争。但该配置没跑到影片，尚未证明「握手完成 = 影片前进」（FINDINGS 第五十六轮） |
 
 ## 目录结构
 

@@ -572,6 +572,48 @@ extern "C" const char* g_hle_inflight[64];
 static DWORD WINAPI watchdog_thread(void*)
 {
     for (;;) {
+        /* ID_WATCHDOG_TS=<hex EA>: dump the first 128 bytes of that SPURS
+         * taskset context each tick, big-endian. The question this answers is
+         * what the guest job system's own state machine looks like while the
+         * main thread waits: which task slots are pending/enabled, and which
+         * words move between ticks. The LF queue at 0x100D4D00 turned out not
+         * to be where the work is delivered (its h1 never advances even though
+         * the consumer task does wake and run ~32 ms), so the taskset context is
+         * the next place the work has to be visible.
+         *
+         * GCM_LFQ_WATCH=<hex EA> (same variable the SPURS queue dump uses) is
+         * re-read every tick so the two views line up in time. */
+        { static const char* ts_env = (const char*)-1;
+          if (ts_env == (const char*)-1) ts_env = getenv("ID_WATCHDOG_TS");
+          if (ts_env && *ts_env) {
+              const unsigned ts = (unsigned)strtoul(ts_env, NULL, 16);
+              if (ts) {
+                  static const char* q_env = (const char*)-1;
+                  if (q_env == (const char*)-1) q_env = getenv("GCM_LFQ_WATCH");
+                  const unsigned q = (q_env && *q_env) ? (unsigned)strtoul(q_env, NULL, 16) : 0;
+                  fprintf(stderr, "[wd-ts] taskset=0x%08X:", ts);
+                  for (unsigned o = 0; o < 128u; o += 4u) {
+                      const unsigned char* b = vm_base + ts + o;
+                      fprintf(stderr, " %08X",
+                              ((unsigned)b[0] << 24) | ((unsigned)b[1] << 16) |
+                              ((unsigned)b[2] << 8) | (unsigned)b[3]);
+                      if ((o & 15u) == 12u && o + 4u < 128u) fprintf(stderr, "%c[wd-ts]              ", 10);
+                  }
+                  fprintf(stderr, "%c", 10);
+                  if (q) {
+                      fprintf(stderr, "[wd-q ] h1=%04X h4=%04X h5=%04X h8=%04X w0C=%08X w30=%08X%c",
+                              ((unsigned)vm_base[q+0]<<8)|vm_base[q+1],
+                              ((unsigned)vm_base[q+6]<<8)|vm_base[q+7],
+                              ((unsigned)vm_base[q+8]<<8)|vm_base[q+9],
+                              ((unsigned)vm_base[q+14]<<8)|vm_base[q+15],
+                              ((unsigned)vm_base[q+12]<<24)|((unsigned)vm_base[q+13]<<16)|
+                              ((unsigned)vm_base[q+14]<<8)|vm_base[q+15],
+                              ((unsigned)vm_base[q+0x30]<<24)|((unsigned)vm_base[q+0x31]<<16)|
+                              ((unsigned)vm_base[q+0x32]<<8)|vm_base[q+0x33], 10);
+                  }
+                  fflush(stderr);
+              }
+          } }
         Sleep((DWORD)(wd_period * 1000));
         fprintf(stderr, "[watchdog] ---- guest threads by lr ----%c", 10);
         ppu_report_guest_lrs();
