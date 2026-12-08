@@ -881,3 +881,26 @@ if ((int)v4[11] > 0) {
 （搜 `0F819CC`/`0F819DC` 的引用），找到 `lgFF` 回调函数本体；
 若超出 IDA 能力，就直接在端口里加日志：给 `sys_semaphore_post/wait` 加 tid 打印，
 跑 60 秒就能看到 `lgFF`(tid=10) 在等什么。
+
+### G1 第三十二轮（关键）：lgFF 永久阻塞在事件队列 1 上
+
+日志里与 tid=10（`lgFF`）有关的只有两条：
+
+```
+[SYS] sys_ppu_thread_create tid=10 name="lgFF" entry=0x0085F5F0 ...
+[WAIT] event_queue_receive(q=1 timeout=0) tid=10 cia=0x0085F5F0 lr=0x00000000
+```
+
+- `timeout=0` → **无限等待**；
+- `q=1` 这个事件队列在整个日志里**只出现这一次**（没有别的线程在它上面收发）；
+- 对比：主线程等的是 `q=2`（11 次）与 `q=5`（timeout=16666，有界）。
+
+**所以 `lgFF` 处理完最初几批之后，就永远停在 `event_queue_receive(q=1)` 上了。**
+这就是 0.5 Hz 的真相：不是慢，是**头几次之后就再也不被唤醒**。
+
+谁该往 q=1 发事件？从调用链看只有两种可能：
+1. 某个 SPU/SPURS 任务（CriSr 解码器）完成后回调；
+2. 文件读取完成回调（`cellFsRead` 的异步完成）。
+
+下一轮：在端口里给 `sys_event_queue_send` 加一行带 tid/queue 的日志，
+60 秒运行即可确认"q=1 从来没有 send 过"还是"send 过但被谁吃掉了"。
