@@ -1792,3 +1792,52 @@ fd=150 仍是 3、total 仍是 8,075,338、open 仍是 163                      
 
 （本轮我尝试加这个 init dump，但 `str.replace` 的锚点没匹配上、静默失败，
 日志里没有 `[lfq] init` 行 —— 下一轮直接改，别再依赖字符串替换。）
+
+---
+
+## 第五十三轮：`h8=1` 的真凶找到了 —— 是我自己的门控写错了函数
+
+上一轮留下的问题"`h8=1` 是谁写的"，这一轮有了确定答案，而且很难看：
+
+`GCM_LFQ_MODULUS` 的默认值**有两处**：
+
+| 行 | 函数 | 旧默认 |
+|---|---|---|
+| 3568 | 另一处 LF 队列初始化 | 已被翻成"不写" |
+| **4200** | **`_cellSpursLFQueueInitialize`（真正在跑的那个）** | **仍是"写"** |
+
+我上一轮的 `str.replace` 只命中了 3568，**真正生效的 4200 一直没改**。所以
+`vm_write32(q + 0x0C, depth)` 一直在执行 → `h8 = depth = 1` → 队列一出生就是满的
+→ 影片那唯一一次 push 永远被拒。
+
+### 证据链（这次是同一次运行里首尾对齐的）
+
+```
+[lfq] init  t_abs=177032250ms q=0x100D4D00 size=16 depth=1 dir=2 h1=0 h4=0 h5=0 h8=0 w0C=00000000
+[lfq] push#1 t_abs=177052843ms q=0x100D4D00 depth=1 h5=0 h8=0 h1=0 blocking=3
+no room after : 0        <- 不再被拒
+```
+
+`w0C=00000000` 且 `h8=0` —— 说明**头部清零之后确实没人再写它**，
+之前那个 1 就是我们自己的 `+0x0C` 写。同为 `depth=1`，把默认翻过来之后
+队列初始为空，push 顺利落进去。
+
+### 结果：push 成功 + signal 已发，消费者仍不取
+
+```
+[lfq] push#1 ... h5=0 h8=0 h1=0 blocking=3
+[lfq] signalled taskset 0x1147C380 task 0 after push (h5=1)     <- 推送成功且已唤醒
+fd=150 读数 4，total 8,679,498（原始基线是 3 / 8,075,338）
+```
+
+**净进展**：从"job 被拒 + 从未发过信号"变成"job 落进队列 + 唤醒已发出"，
+影片多读了一个 1 MB 块。但 `h1` 仍未前进 —— 那个 consumer task 依然没取。
+
+### 下一轮
+
+review 只剩一个环节：`spu_taskset_signal_task(0x1147C380, 0)` 之后，
+被唤醒的 task 为什么没有执行 `POP`。具体查：
+1. `spu_signalled_update()` 写的 signalled 位集 EA，与 `WAIT_SIGNAL` 等待条件读的字是否同一个；
+2. `[taskset] built SpursTasksetContext **image=3**` 与一直在跑的 `image=4` 是否用两套等待对象；
+3. 该 task 被唤醒后是否直接又进了 `WAIT_SIGNAL`（若是，说明它认为"没有活"，
+   而"活"要么在队列里、要么在另一个事件标志上）。

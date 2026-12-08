@@ -54,20 +54,28 @@ set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出�
 **复现这一状态必须设 `GCM_LFQ_MODULUS=0`** —— 默认设置下 `+0x0C` 那一写让 `h8=depth`，
 队列一开始就"满"，推送直接被拒，连信号都到不了。
 
-### 2. 现在基点是确定性的（FINDINGS 第五十二轮）
+### 2. 已解决：`h8=1` 是我自己的门控写错了函数（FINDINGS 第五十三轮）
 
-两条相同命令各跑一次，结果完全一致：**每次运行恰好一次 push**，`fd=150` 读数 3，
-`total` 8,075,338。上一轮写的"发送侧间歇/随机"**是错的** —— 那是不同
-`GCM_LFQ_MODULUS` 配置造成的，不是随机性。
+`GCM_LFQ_MODULUS` 默认值有两处（3568 与 **4200**），上一轮的替换只命中 3568，
+真正生效的 4200 一直是"写"，于是 `vm_write32(q+0x0C, depth)` 把 `h8` 写成 `depth=1`，
+队列一出生就是满的，影片那唯一一次 push 永远被拒。两处都翻成默认"不写"之后：
 
-那唯一一次 push 到达时：`h8=1 h1=0` → 队列判定为满 → 被拒（`blocking=3`）。
-`h8=1` 不是 `_cellSpursLFQueueInitialize` 的 `+0x0C` 那一写造成的（默认已不写）。
+```
+[lfq] init  ... h8=0 w0C=00000000          <- 头部确实空的
+[lfq] push#1 ... h5=0 h8=0 h1=0 blocking=3 <- 有位置
+no room after : 0                          <- 落进去了
+[lfq] signalled taskset 0x1147C380 task 0 after push (h5=1)
+fd=150 读数 4，total 8,679,498（原始基线 3 / 8,075,338）
+```
 
-### 3. 下一轮第一件事：确认 `h8=1` 是谁写的
+### 3. 只剩一个环节：被唤醒的 consumer 为什么不 POP
 
-在 `_cellSpursLFQueueInitialize` **写完头部之后立刻 dump 一次**，和 push 那次对比：
-- init 时 `h8=0`、push 时 `h8=1` → 中间有人写，用 `GCM_LFQ_WATCH` + 时间窗去抓；
-- init 时就是 1 → 是我们自己写的，逐字节核对 `+0x10 / +0x14` 的 4 字节写会不会碰到 `+0x0E`。
+1. `spu_signalled_update()` 写的 signalled 位集 EA，与 `WAIT_SIGNAL` 等待条件
+   读的那个字是不是同一个；
+2. `[taskset] built SpursTasksetContext **image=3**` 与一直在跑的 `image=4`
+   是否用两套等待对象；
+3. 该 task 被唤醒后是否立刻又进 `WAIT_SIGNAL`（若是，说明它认为"没有活"，
+   而"活"要么在队列里、要么在另一个事件标志上）。
 
-（上一轮尝试加这个 dump 时 `str.replace` 锚点没匹配上、静默失败 —— 下次用 `assert` 或
-逐行插入，别依赖整段字符串替换。）
+**基线（可复现，改动前先记它）**：`fd=150`=4、`total=8,679,498`、`h1`=0、
+`[lfq] signalled` 出现 1 次。

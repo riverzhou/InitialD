@@ -1,5 +1,5 @@
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 1d3c727..691393a 100644
+index 1d3c727..974d4c3 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -2469,8 +2469,11 @@ s32 cellSpursEventFlagDetachLv2EventQueue(CellSpursEventFlag* eventFlag)
@@ -57,12 +57,33 @@ index 1d3c727..691393a 100644
 +     * looked permanently empty"); with a real producer the occupancy has
 +     * to come from h8/h1. Switchable so both readings can be measured. */
 +    { static int mod = -1;
-+      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '0') ? 0 : 1; }
++      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '1') ? 1 : 0; }
 +      if (mod) vm_write32(q + 0x0C, depth); }
      vm_write32(q + 0x10, size);
      vm_write32(q + 0x14, depth);
      vm_write64(q + 0x18, (u64)(uint32_t)buffer_ea);   /* bcptr<void,u64> */
-@@ -4188,6 +4221,219 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -4179,6 +4212,20 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+      * Whatever holds direction/init, it is not these offsets. */                          /* init: constructed */
+     vm_write64(q + 0x70, (u64)(uint32_t)owner_ea);    /* eaSignal <- taskset/spurs */
+ 
++
++    /* Dump the header the instant WE finished writing it. Anything that changes
++     * h8 afterwards is then attributable to someone else instead of to this
++     * function -- and "who wrote h8 = depth" is currently the one fact standing
++     * between the movie job submit and a working push (docs/FINDINGS.md round
++     * 52: the single push arrives to find h8=1 h1=0, i.e. a full queue). */
++    { extern unsigned long long ps3_ms_now(void);
++      fprintf(stderr, "[lfq] init t_abs=%llums q=0x%08X size=%u depth=%u dir=%u "
++                      "h1=%u h4=%u h5=%u h8=%u w0C=%08X w30=%08X watcher_q=%08X%c",
++              ps3_ms_now(), q, size, depth, direction,
++              vm_read16(q + 0x00), vm_read16(q + 0x06),
++              vm_read16(q + 0x08), vm_read16(q + 0x0E),
++              vm_read32(q + 0x0C), vm_read32(q + 0x30), (u32)queue_ea, 10);
++      fflush(stderr); }
+     memset(vm_base + (uint32_t)buffer_ea, 0, (size_t)size * depth);
+ 
+     static int _n = 0;
+@@ -4188,6 +4235,219 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
      return CELL_OK;
  }
  
