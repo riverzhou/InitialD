@@ -1,5 +1,5 @@
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 1d3c727..f45f595 100644
+index 1d3c727..691393a 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -2469,8 +2469,11 @@ s32 cellSpursEventFlagDetachLv2EventQueue(CellSpursEventFlag* eventFlag)
@@ -62,7 +62,7 @@ index 1d3c727..f45f595 100644
      vm_write32(q + 0x10, size);
      vm_write32(q + 0x14, depth);
      vm_write64(q + 0x18, (u64)(uint32_t)buffer_ea);   /* bcptr<void,u64> */
-@@ -4188,6 +4221,194 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -4188,6 +4221,219 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
      return CELL_OK;
  }
  
@@ -174,6 +174,31 @@ index 1d3c727..f45f595 100644
 +    if (!buffer) return CELL_SPURS_TASK_ERROR_INVAL;
 +    const u32 ring = 2u * depth;
 +
++    /* Baseline entry log, ALWAYS on (cheap, small): the number of times this
++     * call happens at all turned out to be the least reliable thing about the
++     * whole investigation -- some runs reached it once, some never -- so every
++     * A/B before this was comparing two different states without knowing it.
++     * First 12 calls in full, then one line every 200 calls or every 5 s,
++     * either of which answers "did this run push, and when". */
++    { static unsigned long long n = 0, t0 = 0, t_last = 0;
++      extern unsigned long long ps3_ms_now(void);
++      const unsigned long long t = ps3_ms_now();
++      if (!t0) { t0 = t; t_last = t; }
++      n++;
++      if (n <= 12ull || (n % 200ull) == 0ull || t - t_last >= 5000ull) {
++          if (t - t_last >= 5000ull) t_last = t;
++          fprintf(stderr, "[lfq] push#%llu tid=%lu t_abs=%llums q=0x%08X depth=%u "
++                          "h5=%u h8=%u h1=%u blocking=%u%c",
++                  n,
++#ifdef _WIN32
++                  (unsigned long)GetCurrentThreadId(),
++#else
++                  (unsigned long)(uintptr_t)pthread_self(),
++#endif
++                  t, q, depth,
++                  vm_read16(q + 0x08), vm_read16(q + 0x0E),
++                  vm_read16(q + 0x00), isBlocking, 10);
++      } }
 +    static int dbg = -1;
 +    if (dbg < 0) dbg = getenv("GCM_LFQDBG") ? 1 : 0;
 +    if (dbg) lfq_dump(q, size, depth, buffer, "call");
