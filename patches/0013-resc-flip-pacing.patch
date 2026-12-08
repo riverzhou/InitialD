@@ -1,5 +1,5 @@
 diff --git a/libs/video/cellResc.c b/libs/video/cellResc.c
-index 14e50ea..74d5400 100644
+index 14e50ea..30843ac 100644
 --- a/libs/video/cellResc.c
 +++ b/libs/video/cellResc.c
 @@ -13,6 +13,8 @@
@@ -41,7 +41,7 @@ index 14e50ea..74d5400 100644
  
      /* This is a real flip, not bookkeeping. A title that presents through RESC
       * -- Virtua Fighter 5 does -- renders into an off-screen surface and asks
-@@ -195,14 +208,39 @@ s32 cellRescSetConvertAndFlip(s32 index)
+@@ -195,14 +208,47 @@ s32 cellRescSetConvertAndFlip(s32 index)
       * rather than a plain scale. */
      extern s32 cellGcmSetFlipCommand(u32 bufferId);
      extern u32 cellGcm_display_buffer_count(void);
@@ -78,12 +78,20 @@ index 14e50ea..74d5400 100644
 +     * apart (two flips inside one vblank), followed by 31/62 ms gaps. Those
 +     * double flips present a half-updated surface, which is the mild flicker.
 +     * cellRescGetFlipStatus now retires it no earlier than one vblank later. */
-+    s_flip_status = 1;      /* pending until the next vblank */
-+    s_flip_stamp_us = ps3_qpc_us();
++    /* With pacing OFF this must be 0 (complete immediately), which is what the
++     * code did before patches/0013. Leaving it at 1 changes something subtle:
++     * the flip/vblank handlers then fire from GetFlipStatus on the very next
++     * poll instead of whenever the title next called ResetFlipStatus, and that
++     * re-ordering is the only thing about 0013 that was still in effect while
++     * the title refused to advance on START. */
++    { static int pace0 = -1;
++      if (pace0 < 0) { const char* e = getenv("RESC_FLIP_PACE"); pace0 = (e && *e == '1') ? 1 : 0; }
++      s_flip_status = pace0 ? 1 : 0;   /* pending only when pacing is on */
++      s_flip_stamp_us = ps3_qpc_us(); }
  
      { static int n = 0;
        if (PS3_LOG_FIRST(n, 4))
-@@ -256,14 +294,28 @@ s32 cellRescGetFlipStatus(void)
+@@ -256,14 +302,28 @@ s32 cellRescGetFlipStatus(void)
  {
      /* Auto-complete pending flips when polled, so games don't stall
       * waiting for events in the null renderer. */
@@ -114,7 +122,7 @@ index 14e50ea..74d5400 100644
      return s_flip_status;
  }
  
-@@ -303,3 +355,80 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
+@@ -303,3 +363,80 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
      s_aspect_v = vertical;
      return CELL_OK;
  }

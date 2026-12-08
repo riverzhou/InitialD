@@ -81,6 +81,12 @@ def classify(path):
     return kind, nb, (tr, tg, tb)
 
 
+def press_hold(mask):
+    """Hold the mask for a long, explicit number of guest reports."""
+    with open(PAD, 'w') as f:
+        f.write('0x%04X 4000\n' % mask)
+
+
 def press(mask):
     with open(PAD, 'w') as f:
         f.write('0x%04X\n' % mask)
@@ -148,7 +154,12 @@ def main():
                 last_kind = kind
                 t_print = time.time()
             if kind == 'title':
-                press(START)
+                # HOLD rather than tap: run speed varies so much between runs
+                # (frame 16200 vs 30112 at the same wall clock) that a timed tap
+                # lands before the title as often as after it. "4000" guest
+                # reports is roughly 9 s of continuous hold, and PAD_FILE re-reads
+                # the file every poll, so rewriting it keeps the button down.
+                press_hold(START)
             elif kind == 'menu':
                 cross_n += 1
                 press(DOWN if cross_n % 4 == 0 else CROSS)
