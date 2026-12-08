@@ -154,3 +154,40 @@
   `DXGI_ERROR_INVALID_CALL` 并**移除设备**（max-racer-7 §7.10 原样踩过）。
   已加 `cw/ch` clamp 与一次性日志，见 `patches/0001-scanout-clamp.patch`。
   当前本作 1280×720 恰好相等不触发，但做 4K/换分辨率时就是必炸项。
+
+### G1 第四轮：flip 修通了，但内容不在任何"屏幕目标"上
+
+**修通的部分**：`port/main.cpp` 新增 `ID_DISPLAY=<off>,<pitch>,<w>,<h>`，替游戏注册 display buffer。
+效果立竿见影：
+
+```
+[ID] display buffer 0 = off 0xA50000 1280x720 pitch 5120
+[cellResc] SetConvertAndFlip(src=260046848) -> flip, 1 display buffer(s)   ← 之前恒为 0
+```
+
+`cellGcm_display_buffer_count()` 从 0 变 1，RESC 的 flip 终于走到 `cellGcmSetFlipCommand`，
+present 路径被真正触发了（max-racer-7 §7.10/§7.12 同款问题，同款解法）。
+
+**但画面仍是黑的**，原因查清了：
+
+1. `PS3_HLE_TRACE=30000` 抓到关键一行：
+   `[hle] UNRESOLVED NID 0x01220224 -> faking CELL_OK (unregistered import; ...)`
+   → `cellRescGcmSurface2RescSrc` 未实现，运行时**假装成功返回 CELL_OK**，
+   于是游戏传出的 `CellRescSrc` 一直是未初始化栈数据（`SetSrc: pitch=11797136 width=0 height=0`）。
+   调用现场：`r3=0x00B403A8`（CellGcmSurface，主存）、`r4=0x0FEFF8F0`（输出的 CellRescSrc，栈上）。
+2. `RTT_DUMP=4` 显示每帧的操作全是**对一堆小 surface 的 CLR** 加少量 draw：
+   `rt=0x2590000 / 0x2390000 / 0x2890000 / 0x2810000 / 0x2250000`，
+   draw 落在 `rt=0x2890000`（512×256，纹理 0x2A10000），**没有任何 draw 落到 0xA50000**。
+   → 主显示 surface 上是空的；游戏靠 2D 引擎把这些小面拼过去，而那一步是 CPU 拷贝 guest 内存。
+3. 最热的 HLE 调用不是 GCM 而是 `sys_ppu_thread_get_id`：**29,791 次 / 10 秒**（约 3,000/s），
+   调用点 `lr=0x0044A544`，与 `cellGcmAddressToOffset`(1.4万/s)/`GetControlRegister`(1.2万/s) 同属
+   主线程的"等帧"自旋。
+
+**结论**：present 已经通了；现在缺的是"内容"。三条候选路径，按性价比排序：
+
+- **A. 实现 `cellRescGcmSurface2RescSrc`**（最便宜，1 个函数）：让 RESC 拿到真实的
+  src(offset/pitch/format)，就会知道游戏期望从哪里扫出画面；
+- **B. RT → guest 内存回写**（根治）：把每帧 GPU 画过的小 surface 刷回 guest 内存，
+  游戏自己的 2D 合成就能读到真实像素（Qilin/max-racer-7 都是这个模型）。
+  注意必须放在 `ExecuteCommandLists` 之后做 Map，否则读到的是上一帧；
+- **C. 继续追 `0x44A544` 的自旋**：用 IDA 反编译该函数，确认它到底在等哪个变量被写。

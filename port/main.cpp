@@ -129,6 +129,10 @@ unsigned cellGcm_flip_request_count(void);
  * 本作不用 cellGcmSetDisplayBuffer，最终合成走 RSX 2D 引擎，guest 内存里是空的，
  * 所以常规呈现只能看到 clear 色。见 docs/FINDINGS.md。 */
 extern "C" void rsx_d3d12_composite_from_offscreen(uint32_t raw_off);
+/* cellGcmSys 的两个入口：移植方替游戏注册显示缓冲用（见 ID_DISPLAY）。 */
+extern "C" int  cellGcmSetDisplayBuffer(uint32_t bufferId, uint32_t offset,
+                                        uint32_t pitch, uint32_t width, uint32_t height);
+extern "C" void cellGcm_replay_display_buffers_to_engine(void);
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
@@ -251,6 +255,27 @@ static DWORD WINAPI frame_clock(LPVOID)
     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
+
+    /* ID_DISPLAY=<offset>,<pitch>,<width>,<height>
+     *
+     * 本作从不调用 cellGcmSetDisplayBuffer：它用 cellGcmSetTile + cellResc 自己
+     * 管显示。运行时因此认为"没有任何屏幕目标"（cellGcm_offset_is_display 全假、
+     * cellGcm_display_buffer_count()==0），后果有两个：
+     *   1. 画到该 surface 的 draw 被当成离屏 pass，永远不进 backbuffer；
+     *   2. cellRescSetConvertAndFlip 因为没有 display buffer 而空转，present 从不发生。
+     * 由移植方按 RESC 的语义替它注册，两个症状一起消失。见 docs/FINDINGS.md。 */
+    { const char* e = getenv("ID_DISPLAY");
+      if (e && *e) {
+          unsigned off = 0, pitch = 0, w = 0, h = 0;
+          if (sscanf(e, "%i,%u,%u,%u", &off, &pitch, &w, &h) == 4 && pitch && w && h) {
+              cellGcmSetDisplayBuffer(0, off, pitch, w, h);
+              cellGcm_replay_display_buffers_to_engine();
+              fprintf(stderr, "[ID] display buffer 0 = off 0x%X %ux%u pitch %u%c",
+                      off, w, h, pitch, 10);
+          } else {
+              fprintf(stderr, "[ID] ID_DISPLAY parse failed: %s%c", e, 10);
+          }
+      } }
 
     unsigned  last_flip = 0;
     ULONGLONG next_tick = GetTickCount64();
