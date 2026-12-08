@@ -1,0 +1,166 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 9023815..e058ac5 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4317,6 +4317,78 @@ static u32 s_last_drawn_off  = 0;
+ 
+ void rsx_d3d12_composite_from_offscreen(u32 raw_off) { s_composite_src = raw_off; }
+ 
++/* ID_PRESENT_RT=<0|1|offset>: present the host-side render target that the
++ * title renders its picture into.
++ *
++ * 0xA50000/0xDF0000 are the guest's colour surfaces (decoded from the struct it
++ * hands cellRescGcmSurface2RescSrc: offset 0xA50000, pitch 5120, 1280x720). On
++ * the host those draws land in an offscreen RT, while the scanout path copies
++ * *guest VRAM*, which the GPU never writes -- so the window keeps the clear
++ * colour no matter how much the title draws. Copy the RT instead.
++ *
++ *   1        : whatever display buffer the current flip names
++ *   <offset> : that raw RSX offset, for a title that registers no display
++ *              buffer at all (this one: it flips through cellResc) */
++static void id_present_rt_copy(u32 fi, int slot, u32 off)
++{
++    OffRT* r = &s_d3d.off_rt[slot];
++    if (!r->res || r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) return;
++    const u32 cw = r->w < s_d3d.width  ? r->w : s_d3d.width;
++    const u32 ch = r->h < s_d3d.height ? r->h : s_d3d.height;
++    if (!cw || !ch) return;
++    { static int n = 0;
++      if (PS3_LOG_FIRST(n, 4))
++          fprintf(stderr, "[PRESENT-RT] off 0x%08X %ux%u -> backbuffer%c",
++                  off, cw, ch, 10); }
++    D3D12_RESOURCE_BARRIER b[2] = {0};
++    b[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++    b[0].Transition.pResource   = r->res;
++    b[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++    b[0].Transition.StateBefore = r->st;
++    b[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++    b[1] = b[0];
++    b[1].Transition.pResource   = s_d3d.render_targets[fi];
++    b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    b[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, b);
++    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
++    dl.pResource = s_d3d.render_targets[fi];
++    dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dl.SubresourceIndex = 0;
++    sl.pResource = r->res;
++    sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; sl.SubresourceIndex = 0;
++    D3D12_BOX box = {0};
++    box.left = 0; box.top = 0; box.front = 0;
++    box.right = cw; box.bottom = ch; box.back = 1;
++    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dl, 0, 0, 0, &sl, &box);
++    b[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++    b[0].Transition.StateAfter  = r->st;
++    b[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++    b[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 2, b);
++}
++
++static void id_present_scanout_rt(u32 fi)
++{
++    static long on = -1;
++    if (on < 0) { const char* e = getenv("ID_PRESENT_RT"); on = e ? strtol(e, NULL, 0) : 0; }
++    if (!on) return;
++    if (on > 1) {
++        const int slot = off_rt_find((u32)on);
++        if (slot >= 0) id_present_rt_copy(fi, slot, (u32)on);
++        return;
++    }
++    extern int cellGcm_current_scanout(u32*, u32*, u32*, u32*);
++    u32 off = 0, gpitch = 0, gw = 0, gh = 0;
++    const int got = cellGcm_current_scanout(&off, &gpitch, &gw, &gh);
++    const int slot = got ? off_rt_find(off) : -1;
++    { static int n = 0;
++      if (PS3_LOG_FIRST(n, 4))
++          fprintf(stderr, "[PRESENT-RT] got=%d off=0x%08X %ux%u pitch=%u rt=%d%c",
++                  got, off, gw, gh, gpitch, slot, 10); }
++    if (!got || slot < 0) return;
++    id_present_rt_copy(fi, slot, off);
++}
++
+ static void composite_present(u32 fi)
+ {
+     u32 want = s_composite_src;
+@@ -4480,15 +4552,30 @@ static void scanout_auto_present(u32 fi)
+         return;
+     extern u8* vm_base;
+     if (!vm_base) return;
+-    const u32 up_pitch = (gw * 4u + 255u) & ~255u;   /* 256-byte rows */
++    /* Clamp the copy to the backbuffer. A guest that scans out more than the
++     * window holds -- a 1920x1080 display buffer on a 1280x720 backbuffer --
++     * made CopyTextureRegion overrun the destination, which D3D12 answers with
++     * DXGI_ERROR_INVALID_CALL *and a removed device*: every later PSO then
++     * fails on a device that is already gone, so the visible symptom is the
++     * wrong one. Reported by the Ridge Racer 7 port (kensaiken/max-racer-7,
++     * INFORME_FASE4A section 7.10), fixed here the way composite_present
++     * already clips its own copy. */
++    const u32 cw = gw < s_d3d.width  ? gw : s_d3d.width;
++    const u32 ch = gh < s_d3d.height ? gh : s_d3d.height;
++    if (!cw || !ch) return;
++    { static int _n = 0;
++      if (PS3_LOG_FIRST(_n, 2) && (cw != gw || ch != gh))
++          fprintf(stderr, "[scanout-fb] clamped %ux%u -> %ux%u (backbuffer %ux%u)%c",
++                  gw, gh, cw, ch, s_d3d.width, s_d3d.height, 10); }
++    const u32 up_pitch = (cw * 4u + 255u) & ~255u;   /* 256-byte rows */
+     static ID3D12Resource* up = NULL;
+     static u32 up_w = 0, up_h = 0;
+-    if (!up || up_w != gw || up_h != gh) {
++    if (!up || up_w != cw || up_h != ch) {
+         if (up) { up->lpVtbl->Release(up); up = NULL; }
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0};
+         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+-        bd.Width  = (u64)up_pitch * gh; bd.Height = 1;
++        bd.Width  = (u64)up_pitch * ch; bd.Height = 1;
+         bd.DepthOrArraySize = 1; bd.MipLevels = 1;
+         bd.Format = DXGI_FORMAT_UNKNOWN; bd.SampleDesc.Count = 1;
+         bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+@@ -4497,7 +4584,7 @@ static void scanout_auto_present(u32 fi)
+                 D3D12_RESOURCE_STATE_GENERIC_READ, NULL,
+                 &IID_ID3D12Resource, (void**)&up)))
+             return;
+-        up_w = gw; up_h = gh;
++        up_w = cw; up_h = ch;
+     }
+     /* RSX local memory is mapped at guest 0xC0000000. The guest is a
+      * big-endian PPC title: its 32-bit pixels land as A,R,G,B bytes, so
+@@ -4507,17 +4594,17 @@ static void scanout_auto_present(u32 fi)
+     { const u8* srow = vm_base + 0xC0000000u + off;
+       void* m = NULL; D3D12_RANGE nr = {0, 0};
+       if (FAILED(up->lpVtbl->Map(up, 0, &nr, &m)) || !m) return;
+-      for (u32 y = 0; y < gh; y++) {
++      for (u32 y = 0; y < ch; y++) {
+           const u8* s = srow + (size_t)y * gpitch;
+           u8* dp = (u8*)m + (size_t)y * up_pitch;
+-          for (u32 x = 0; x < gw; x++) {
++          for (u32 x = 0; x < cw; x++) {
+               dp[x*4+0] = s[x*4+1];
+               dp[x*4+1] = s[x*4+2];
+               dp[x*4+2] = s[x*4+3];
+               dp[x*4+3] = 0xFF;
+           }
+       }
+-      D3D12_RANGE wr = {0, (SIZE_T)up_pitch * gh};
++      D3D12_RANGE wr = {0, (SIZE_T)up_pitch * ch};
+       up->lpVtbl->Unmap(up, 0, &wr); }
+ 
+     D3D12_RESOURCE_BARRIER gb = {0};
+@@ -4534,8 +4621,8 @@ static void scanout_auto_present(u32 fi)
+     sl.pResource = up; sl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+     sl.PlacedFootprint.Offset = 0;
+     sl.PlacedFootprint.Footprint.Format   = DXGI_FORMAT_R8G8B8A8_UNORM;
+-    sl.PlacedFootprint.Footprint.Width    = gw;
+-    sl.PlacedFootprint.Footprint.Height   = gh;
++    sl.PlacedFootprint.Footprint.Width    = cw;
++    sl.PlacedFootprint.Footprint.Height   = ch;
+     sl.PlacedFootprint.Footprint.Depth    = 1;
+     sl.PlacedFootprint.Footprint.RowPitch = up_pitch;
+     s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dl, 0, 0, 0, &sl, NULL);
+@@ -5811,6 +5898,7 @@ static void render_frame(void)
+       if (mind > 0 && s_dbg_last_draws < (u32)mind) goto skip_dump_consider; }
+     if (s_d3d.dump_skip_left > 0 && s_d3d.dump_frames_left > 0) s_d3d.dump_skip_left--;
+ skip_dump_consider: ;
++    id_present_scanout_rt(fi);
+     guest_fb_present(fi);
+     scanout_auto_present(fi);
+     composite_present(fi);

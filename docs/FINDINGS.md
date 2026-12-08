@@ -231,3 +231,25 @@ present 路径被真正触发了（max-racer-7 §7.10/§7.12 同款问题，同�
 下一步只有两条路，且都要做：
 1. **present 时按 RESC/display buffer 的 offset 取对应的 host RT 直接上屏**（推荐，零拷贝）；
 2. 或者把该 RT 每帧回写 guest VRAM（Qilin/max-racer-7 的 flush 模型，代价高）。
+
+### G1 第六轮：ID_PRESENT_RT（把 host RT 直接上屏）已通，但选错了面
+
+`patches/0003-present-rt.patch` 新增 `ID_PRESENT_RT`：
+
+| 值 | 含义 |
+|---|---|
+| `1` | 用 `cellGcm_current_scanout()` 报的 display buffer offset 找 RT |
+| `<offset>` | 显式指定 raw offset（本作没有 display buffer 时用） |
+
+实测：
+
+- `ID_DISPLAY=...` + `ID_PRESENT_RT=1` → `got=1 off=0x00A50000 1280x720 pitch=5120 **rt=-1**`
+  —— 因为一旦把 0xA50000 注册成 display buffer，`current_rt_off()` 就把它判成 backbuffer，
+  **根本不会给它建 off_rt**（两条路互斥，这是设计如此）。
+- `ID_PRESENT_RT=0xA50000`（不注册 display buffer）→ `[PRESENT-RT] off 0x00A50000 1280x720 -> backbuffer`
+  拷贝成功，**但 RT 内容是黑的**。
+- `RTT_SAVERT=0x2890000:400`（RTT_DUMP 里唯一的 draw 目标）→ `found_rt=-1`：
+  **draw 日志里打印的 rt 值，和 `off_rt[]` 的键对不上**，需要先搞清 `off_rt` 的键是怎么算的。
+
+推论：这台机器上"游戏画面在哪块面"还没确认。下一步必须先回答这个问题，
+再决定是 present 那块面、还是补 RESC 的 convert（把源面缩放进显示面）。
