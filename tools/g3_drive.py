@@ -57,7 +57,7 @@ def classify(path):
             if r > 170 and g > 140 and b < 110:
                 yellow += 1
     tr = tg = tb = n = 0
-    for y in range(6, 46, 4):
+    for y in range(55, 105, 4):   # the red title bar sits at y~60..100, not at the very top
         for x in range(0, w, 8):
             r, g, b = px[x, y]
             tr += r
