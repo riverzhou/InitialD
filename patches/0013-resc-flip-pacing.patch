@@ -1,5 +1,5 @@
 diff --git a/libs/video/cellResc.c b/libs/video/cellResc.c
-index 14e50ea..a0e8222 100644
+index 14e50ea..74d5400 100644
 --- a/libs/video/cellResc.c
 +++ b/libs/video/cellResc.c
 @@ -13,6 +13,8 @@
@@ -83,16 +83,38 @@ index 14e50ea..a0e8222 100644
  
      { static int n = 0;
        if (PS3_LOG_FIRST(n, 4))
-@@ -256,7 +294,7 @@ s32 cellRescGetFlipStatus(void)
+@@ -256,14 +294,28 @@ s32 cellRescGetFlipStatus(void)
  {
      /* Auto-complete pending flips when polled, so games don't stall
       * waiting for events in the null renderer. */
 -    if (s_flip_status == 1) {
-+    if (s_flip_status == 1 && ps3_qpc_us() - s_flip_stamp_us >= 16000ull) {
++    /* RESC_FLIP_PACE=0 turns the vblank pacing off (retire immediately, the
++     * behaviour before patches/0013). Kept as a switch because the pacing is
++     * the newest thing touching this path and a title that STOPS ANIMATING
++     * entirely is exactly what a lost flip retire would look like. */
++    { static int pace = -1;
++      /* DEFAULT OFF. Measured 2026-12-08: with pacing on, the game reaches the
++       * title screen and then STOPS ANIMATING for good -- the presented frame is
++       * byte-identical for 148 s (nonblack=918208, top=(17,24,35) unchanged) and
++       * pressing START does nothing. With pacing off the same build runs to
++       * frame 17440 in 300 s at ~58 fps. Pacing did remove the double flips
++       * (round 62), but a hard stall at the title is a far worse trade than the
++       * mild flicker, so it is opt-in until the freeze is understood.
++       * RESC_FLIP_PACE=1 re-enables it. */
++      if (pace < 0) { const char* e = getenv("RESC_FLIP_PACE"); pace = (e && *e == '1') ? 1 : 0; }
++      if (s_flip_status == 1 && (!pace || ps3_qpc_us() - s_flip_stamp_us >= 16000ull)) {
          s_flip_status = 0;
          s_last_flip_time++;
          if (s_flip_handler_opd)
-@@ -303,3 +341,80 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
+             ps3_invoke_guest(s_flip_handler_opd, 1, 0, 0, 0, 0, 0, 0, 0);
+         if (s_vblank_handler_opd)
+             ps3_invoke_guest(s_vblank_handler_opd, 1, 0, 0, 0, 0, 0, 0, 0);
+-    }
++    } }
+     return s_flip_status;
+ }
+ 
+@@ -303,3 +355,80 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
      s_aspect_v = vertical;
      return CELL_OK;
  }

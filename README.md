@@ -24,7 +24,7 @@
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
 | 菜单（G2） | ✅ **达成（画面已验收）** | 标题画面全质量渲染（`頭文字D EXTREME STAGE` logo / 立绘 / AE86 / `PRESS START BUTTON` / `© SEGA`，`nonblack=720736`，见 `work/shots/g2_title_screen.png`）；New Game/Load、角色名输入、YES/NO 均可用 `PAD_FILE` 推进（FINDINGS 第六十八轮） |
 | 比赛（G3） | ⏳ 需要反应式驱动 | 片头黑段长度随负载浮动（891~5000+ 帧），**按墙钟排按键会全落空**；需要"看画面→按键→再看"的闭环驱动器 |
-| 画面闪烁 | ⚠️ 菜单仍闪白（成因已收窄） | `patches/0013` 修掉「同一 vblank 内两次 flip」。白帧成因：present 拷贝**已同步**（`ld_flush` 等 fence），所以不是"没写完的 backbuffer"，而是 present 落在游戏「清成白 → 画 UI」两步之间（FINDINGS 第六十五轮） |
+| 画面闪烁 | ⚠️ 菜单仍闪白；配平已默认关闭 | `patches/0013` 的 vblank 配平能消掉双 flip，但**会让游戏冻在标题画面**（148 s 画面不变、START 无效），已改成 opt-in（`RESC_FLIP_PACE=1`）。白帧成因见 FINDINGS 第六十五轮 |
 
 ## 片头与主界面之间那段长黑屏
 
