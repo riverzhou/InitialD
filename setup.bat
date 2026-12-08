@@ -1,8 +1,8 @@
 @echo off
 rem ---------------------------------------------------------------------------
-rem recomplauncher çš„ prepare æ­¥éª¤ / ä¹Ÿå¯ä»¥å•ç‹¬è·‘ã€‚
-rem åè®®ï¼ˆè§ schemaï¼‰ï¼šæ‰“å° "progress <0-1> <text>"ï¼Œå¤±è´¥æ—¶æœ€åä¸€è¡Œæ‰“å°åŸå› å¹¶è¿”å›é 0ã€‚
-rem å‚æ•° %1 å¯é€‰ï¼šå®‰è£…ç›®å½•ï¼ˆé»˜è®¤å°±æ˜¯æœ¬ä»“åº“æ ¹ï¼‰ã€‚
+rem recomplauncher µÄ prepare ²½Öè / Ò²¿ÉÒÔµ¥¶ÀÅÜ¡£
+rem Ğ­Òé£¨¼û schema£©£º´òÓ¡ "progress <0-1> <text>"£¬Ê§°ÜÊ±×îºóÒ»ĞĞ´òÓ¡Ô­Òò²¢·µ»Ø·Ç 0¡£
+rem ²ÎÊı %1 ¿ÉÑ¡£º°²×°Ä¿Â¼£¨Ä¬ÈÏ¾ÍÊÇ±¾²Ö¿â¸ù£©¡£
 rem ---------------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
@@ -14,7 +14,7 @@ call env.cmd >nul || (echo [setup] env.cmd failed - vcvars64 path wrong & exit /
 
 if not exist "work\game\PS3_GAME" (
     echo progress 0.20 unpacking the disc image
-    rem recomplauncher å·²ç»æŠŠ ISO è§£åˆ° game\ ï¼›å•ç‹¬è·‘æ—¶æ‰éœ€è¦ tools\iso_extract.py
+    rem recomplauncher ÒÑ¾­°Ñ ISO ½âµ½ game\ £»µ¥¶ÀÅÜÊ±²ÅĞèÒª tools\iso_extract.py
     echo [setup] work\game\PS3_GAME is missing: unpack the ISO with tools\iso_extract.py
     exit /b 1
 )

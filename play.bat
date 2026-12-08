@@ -1,10 +1,12 @@
 @echo off
+rem ÎÄ¼şÊÇ GBK ±àÂë£ºÏÈÇĞµ½ 936£¬·ñÔòÖĞÎÄ»áÂÒÂë
+chcp 936 >nul
 rem ---------------------------------------------------------------------------
-rem Initial D EXTREME STAGE (BLAS50053) -- åŒå‡»å³ç©
+rem Initial D EXTREME STAGE (BLAS50053) -- Ë«»÷¼´Íæ
 rem
-rem è¿™æ˜¯"ä»Šå¤©å°±èƒ½ç”¨"çš„å¯åŠ¨å™¨ã€‚ä¸ä¾èµ–ä»»ä½•å¤–éƒ¨ launcherã€‚
-rem å‰æï¼šwork\game å·²ç»è§£åŒ…å¥½ï¼ˆtools\iso_extract.pyï¼‰ï¼Œport\build_rel å·²ç»ç¼–è¯‘è¿‡ã€‚
-rem å‡ºäº†é—®é¢˜å…ˆçœ‹ work\last_run.logã€‚
+rem ÕâÊÇ"½ñÌì¾ÍÄÜÓÃ"µÄÆô¶¯Æ÷¡£²»ÒÀÀµÈÎºÎÍâ²¿ launcher¡£
+rem Ç°Ìá£ºwork\game ÒÑ¾­½â°üºÃ£¨tools\iso_extract.py£©£¬port\build_rel ÒÑ¾­±àÒë¹ı¡£
+rem ³öÁËÎÊÌâÏÈ¿´ work\last_run.log¡£
 rem ---------------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
@@ -15,36 +17,36 @@ set "ELF=%~dp0work\eboot\EBOOT.elf"
 set "LOG=%~dp0work\last_run.log"
 
 if not exist "%GAME_DIR%\PS3_GAME" (
-    echo [play] æ‰¾ä¸åˆ°è§£åŒ…åçš„æ¸¸æˆï¼š%GAME_DIR%\PS3_GAME
-    echo [play] å…ˆè·‘ä¸€æ¬¡ï¼š python tools\iso_extract.py "E:\PS3\å¤´æ–‡å­—D æé™èˆå°[æ—¥æ–‡].iso" work\game
+    echo [play] ÕÒ²»µ½½â°üºóµÄÓÎÏ·£º%GAME_DIR%\PS3_GAME
+    echo [play] ÏÈÅÜÒ»´Î£º python tools\iso_extract.py "E:\PS3\Í·ÎÄ×ÖD ¼«ÏŞÎèÌ¨[ÈÕÎÄ].iso" work\game
     pause & exit /b 2
 )
 if not exist "%ELF%" (
-    echo [play] æ‰¾ä¸åˆ° %ELF%  ^(rpcs3 --decrypt äº§å‡º^)
+    echo [play] ÕÒ²»µ½ %ELF%  ^(rpcs3 --decrypt ²ú³ö^)
     pause & exit /b 2
 )
 if not exist "%EXE%" (
-    echo [play] è¿˜æ²¡ç¼–è¯‘ã€‚å…ˆè·‘ï¼š build.bat
+    echo [play] »¹Ã»±àÒë¡£ÏÈÅÜ£º build.bat
     pause & exit /b 2
 )
 
-rem --- è¿è¡Œé…ç½® ---------------------------------------------------------------
-rem GCM_CTX_PUTGET=1 : ä» title è‡ªå·±çš„ CellGcmContextData å‘å¸ƒ putï¼ˆps3recomp è¡¥ä¸ 0006ï¼‰
-rem ID_LIVE_DRAW=1   : ç”¨ live draw å¼•æ“æ¸²æŸ“ï¼ˆG1 ä¾èµ–å®ƒï¼‰
+rem --- ÔËĞĞÅäÖÃ ---------------------------------------------------------------
+rem GCM_CTX_PUTGET=1 : ´Ó title ×Ô¼ºµÄ CellGcmContextData ·¢²¼ put£¨ps3recomp ²¹¶¡ 0006£©
+rem ID_LIVE_DRAW=1   : ÓÃ live draw ÒıÇæäÖÈ¾£¨G1 ÒÀÀµËü£©
 set "PS3_VFS_ROOT=%GAME_DIR%"
 set "GCM_CTX_PUTGET=1"
 set "ID_LIVE_DRAW=1"
 
-rem æƒ³è¯•åˆ«çš„å¼€å…³ï¼Œå–æ¶ˆæ³¨é‡Šï¼š
-rem set "ID_WATCHDOG=15"        :: æ¯ 15 ç§’ dump æ‰€æœ‰ guest çº¿ç¨‹
-rem set "PAD_DBG=1"             :: æ‰“å° guest å®é™…æ”¶åˆ°çš„æŒ‰é”®æ©ç 
-rem set "LD_FRAME_DUMP=%~dp0work\outs\frames"   :: æŠŠä¸Šå±é¢å›è¯»æˆ PPM
-rem set "D3D12_VSYNC=0"        :: å…³å‚ç›´åŒæ­¥ï¼ˆé»˜è®¤æ˜¯å¼€ï¼‰
-rem set "LD_PRESENT_SNAP=1"    :: ä¸Šå±å»¶è¿Ÿä¸€å¸§ï¼ˆèœå•ç™½é—ªçš„å€™é€‰ä¿®æ³•ï¼Œ60fps ä¸æŸå¤±ï¼‰
+rem ÏëÊÔ±ğµÄ¿ª¹Ø£¬È¡Ïû×¢ÊÍ£º
+rem set "ID_WATCHDOG=15"        :: Ã¿ 15 Ãë dump ËùÓĞ guest Ïß³Ì
+rem set "PAD_DBG=1"             :: ´òÓ¡ guest Êµ¼ÊÊÕµ½µÄ°´¼üÑÚÂë
+rem set "LD_FRAME_DUMP=%~dp0work\outs\frames"   :: °ÑÉÏÆÁÃæ»Ø¶Á³É PPM
+rem set "D3D12_VSYNC=0"        :: ¹Ø´¹Ö±Í¬²½£¨Ä¬ÈÏÊÇ¿ª£©
+rem set "LD_PRESENT_SNAP=1"    :: ÉÏÆÁÑÓ³ÙÒ»Ö¡£¨²Ëµ¥°×ÉÁµÄºòÑ¡ĞŞ·¨£¬60fps ²»ËğÊ§£©
 
 echo [play] %EXE%
 echo [play] VFS=%PS3_VFS_ROOT%
 "%EXE%" "%ELF%" > "%LOG%" 2>&1
-echo [play] é€€å‡ºç  %errorlevel%ï¼Œæ—¥å¿—ï¼š%LOG%
+echo [play] ÍË³öÂë %errorlevel%£¬ÈÕÖ¾£º%LOG%
 pause
 endlocal

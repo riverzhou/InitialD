@@ -1,13 +1,13 @@
 @echo off
 rem ---------------------------------------------------------------------------
-rem ç¼–è¯‘ï¼ˆReleaseï¼‰ã€‚ç¬¬ä¸€æ¬¡ç”¨è¯·ç¡®è®¤ env.cmd é‡Œçš„ vcvars64 è·¯å¾„å¯¹ã€‚
+rem ±àÒë£¨Release£©¡£µÚÒ»´ÎÓÃÇëÈ·ÈÏ env.cmd ÀïµÄ vcvars64 Â·¾¶¶Ô¡£
 rem ---------------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
-call env.cmd >nul || (echo [build] env.cmd å¤±è´¥ & pause & exit /b 1)
+call env.cmd >nul || (echo [build] env.cmd Ê§°Ü & pause & exit /b 1)
 echo [build] Release ...
 cmake --build port\build_rel -j 8
-if errorlevel 1 (echo [build] å¤±è´¥ & pause & exit /b 1)
-echo [build] å®Œæˆï¼šport\build_rel\InitialD.exe
+if errorlevel 1 (echo [build] Ê§°Ü & pause & exit /b 1)
+echo [build] Íê³É£ºport\build_rel\InitialD.exe
 pause
 endlocal
