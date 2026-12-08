@@ -546,3 +546,25 @@ grep "fd=150" → 1 处（就是 open 本身）
 2. 用 `PS3_HLE_TOP` 按 tid 分组看它在等哪个 HLE 调用（目前只看到 tid=1 的热点，
    需要把其它 tid 也捞出来：把窗口调大或按 tid 过滤日志）；
 3. 很可能与 `sem=4` 那个帧循环 / `event_queue_receive(q=2)` 是同一个等待。
+
+### G1 第十六轮：线程清单里没有影片解码线程
+
+Release 跑到影片阶段后，把日志里所有 `sys_ppu_thread_create` 的线程名统计出来：
+
+```
+4  CriDelegatePs3ppu      1  PS3Player / candy / cNPScore / lgFF / sdu_sample_auto_load / np_gui_udpp2p
+2  cri_dlg                1  _cellsurMixerMain / _sys_mixerSurBusReq
+4  cri_adxm_{vv,vsync,idle,fs}_proc     5  无名线程（0x100xxxxx 地址名）
+```
+
+- **CRI ADX（音频）四个线程都在**，说明音频中间件启动完整；
+- **没有任何 Sofdec/SFD 专属的读取线程**；
+- 结合上一轮「`movie.sfd` 打开后一次 read 都没有」：
+  **影片解码管线根本没启动**，不是解码失败。
+
+`CriDelegatePs3ppu`（4 个）是 CRI 的跨模块委托线程，Sofdec 的解码请求本该由它派发到
+`CriSr` SPU 线程组；现在 SPU 线程组建了、任务也 dispatch 过，但没有数据流。
+
+下一步：用 `PS3_HLE_TOP` 把窗口放大到能看到**所有 tid**（现在只捞到 tid=1），
+重点是那 4 个 `CriDelegatePs3ppu` 和 `cri_adxm_fs_proc` 在等哪个 HLE 调用；
+若都停在 `sys_event_queue_receive` / 信号量上，说明是某个事件源没被触发。
