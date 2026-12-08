@@ -349,3 +349,35 @@ if (s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
 
 `rsx_live_draw_init()` 目前只有 `runtime/ppu/tests/boot_main.cpp` 在调，**本工程的 main.cpp 没有**。
 这就是最后一块缺口：要么接上 live draw，要么自己做 RT→guest 回写。
+
+### G1 第十轮：接上 live draw（RSX_LIVE_DRAW 那套渲染器）
+
+新增 `ID_LIVE_DRAW=1`（`port/main.cpp`）：窗口交给 null 后端创建（GDI present 压掉），
+由 `rsx_live_draw_init(hwnd, w, h, guest_ptr_fn)` 接管渲染；present 走
+`rsx_live_draw_present(cellGcmGetCurrentDisplayBufferId())`。
+
+实测（配合 `ID_DISPLAY` 注册 0xA50000）：
+
+```
+[rsx] live-draw up (D3D12); GDI present suppressed
+[live-draw] display buffer 0 = loc0:0x00A50000 pitch=5120 1280x720
+[live-draw] frame 928 packets[seen=11615 queued=11615]
+            groups[seen=11615 exec=11615 empty=0
+            drop{fetch=0 degen=0 prim=0 alloc=0 pso=0 ring=0 surface=0}]
+            clears[guest=10505] textures[cached=11] binds[real=7260 surf=10452]
+```
+
+**关键变化**：`drop{...}` 全零 —— 11615 个绘制包全部执行，没有丢弃；
+纹理缓存也真的在解码（cached=11）；窗口标题从 `draws: 0` 变成 **`FPS: 56.42 | draws: 10`**。
+
+**但画面仍然全黑。** 说明：
+1. 渲染管线本身已经跑通（包在跑、无丢弃、帧率 56）；
+2. 黑的原因是**最终扫描的那块面没有内容** —— live draw 呈现的是
+   `cellGcmGetCurrentDisplayBufferId()` 指向的 0xA50000，而游戏把可见内容画在
+   512×256 / 400×300 / 512×512 那些小面上，靠 2D 引擎合成（live draw 现在应该能做
+   GPU 侧 blit 了，但合成目标/时机还需要核对）。
+
+下一步（下一轮）：
+- 用 live draw 的 `LD_FRAME_DUMP` / `LD_BLIT_DUMP` 直接看它"呈现的那一帧"是什么；
+- 确认 2D blit 的目标是否真的是 0xA50000（`LD_BLIT_DUMP` 会打出每次 blit 的源/目标）；
+- 若 blit 目标不是 0xA50000，就按实际目标注册 display buffer 或改 present 源。

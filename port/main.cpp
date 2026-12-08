@@ -201,9 +201,51 @@ extern "C" unsigned ppu_boot_frames_presented(void)
     return (unsigned)g_frames_presented;
 }
 
+/* ID_LIVE_DRAW=1: 用 toolkit 里那套 live draw 渲染器接管画面。
+ *
+ * 它和默认的 D3D12 后端二选一：live draw 自己开 D3D12 交换链，所以窗口交给
+ * null 后端创建（GDI present 被压掉）。选它的理由只有一个，但足够：
+ * RSX 2D 引擎的 blit 只有在这套渲染器下才会在 GPU 侧镜像执行
+ * （cellGcmSys.c 的 nv3089 处理），否则就是一次 CPU 拷贝 guest 内存 ——
+ * 而本作的画面正是 2D 引擎拼出来的。 */
+extern "C" int   rsx_null_backend_init(uint32_t w, uint32_t h, const char* title);
+extern "C" void  rsx_null_backend_suppress_present(int on);
+extern "C" void* rsx_null_backend_get_hwnd(void);
+extern "C" int   rsx_live_draw_init(void* hwnd, uint32_t w, uint32_t h,
+                                    const uint8_t* (*guest_ptr)(void*, uint32_t, uint32_t, uint32_t),
+                                    void* user);
+extern "C" void  rsx_live_draw_present(uint32_t buffer_id);
+extern "C" uint32_t cellGcmResolveLocated(int local, uint32_t offset);
+extern "C" uint32_t cellGcmResolveIO(uint32_t offset);
+extern "C" void  rsx_d3d12_backend_present(void);
+extern "C" uint32_t cellGcmGetCurrentDisplayBufferId(void);
+extern "C" int  rsx_null_backend_pump_messages(void);
+
+static int s_live_draw = 0;
+
+static const uint8_t* id_live_guest_ptr(void* user, uint32_t location,
+                                        uint32_t offset, uint32_t min_bytes)
+{
+    (void)user;
+    if (!vm_base) return NULL;
+    uint32_t ea;
+    if (location == 0) {
+        ea = cellGcmResolveLocated(1, offset);          /* RSX 本机显存 */
+    } else {
+        ea = cellGcmResolveIO(offset);                  /* 主存，经 IO 表 */
+        if (!ea) ea = cellGcmResolveLocated(0, offset);
+    }
+    if (!ea || ea == 0xFFFFFFFFu ||
+        (uint64_t)ea + min_bytes > 0x100000000ull) return NULL;
+    return (const uint8_t*)vm_base + ea;
+}
+
 static void present_guest_frame(void)
 {
-    rsx_backend_present();
+    if (s_live_draw)
+        rsx_live_draw_present(cellGcmGetCurrentDisplayBufferId());
+    else
+        rsx_backend_present();
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */
     InterlockedIncrement(&g_frames_presented);
@@ -254,8 +296,27 @@ static DWORD WINAPI frame_clock(LPVOID)
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "ps3recomp";
 
-    int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
-    fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
+    int rsx_ok = 0;
+    { const char* ld = getenv("ID_LIVE_DRAW");
+      if (ld && *ld && ld[0] != '0') {
+          /* live draw 只在 RSX_LIVE_DRAW 说自己启用时才认账。 */
+          _putenv_s("RSX_LIVE_DRAW", "1");
+          rsx_ok = (rsx_null_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
+          if (rsx_ok && rsx_live_draw_init(rsx_null_backend_get_hwnd(),
+                                           WINDOW_WIDTH, WINDOW_HEIGHT,
+                                           id_live_guest_ptr, NULL) == 0) {
+              s_live_draw = 1;
+              rsx_null_backend_suppress_present(1);
+              fprintf(stderr, "[rsx] live-draw up (D3D12); GDI present suppressed%c", 10);
+          } else {
+              fprintf(stderr, "[rsx] live-draw init FAILED%c", 10);
+              rsx_ok = 0;
+          }
+      } else {
+          rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
+      } }
+    fprintf(stderr, "[rsx] %s backend init %s\n",
+            s_live_draw ? "live-draw" : RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
 
     /* ID_DISPLAY=<offset>,<pitch>,<width>,<height>
@@ -331,7 +392,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             }
             cellGcm_rsx_process_fifo();
 
-            if (rsx_backend_pump() != 0) {
+            if ((s_live_draw ? rsx_null_backend_pump_messages() : rsx_backend_pump()) != 0) {
                 rsx_ok = 0;              /* window closed */
                 /* ...so quit, as the console's Quit Game does, instead of
                  * leaving the game running with no window. */
