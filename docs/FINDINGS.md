@@ -3320,3 +3320,48 @@ EVERY=1 只剩 3 fps、现在是抓帧改时序。）
 2. 到名字界面时**按 ○ 之后**看 `[HLE]` 有没有任何调用变化 —— 如果有，
    说明 ○ 触发了一条走到一半就失败的路径。
 3. 反查"次へ"按钮的动作表，看它在名字为空时到底走哪条分支。
+
+---
+
+## 第八十九～九十轮（问题 3 的根因）：软键盘是**异步事件**驱动的，我们从不发事件
+
+### 两个叠在一起的 bug
+
+**bug A：`LoadAsync` 的早退在任何打印之前。**
+
+```c
+s32 cellOskDialogLoadAsync(...) {
+    (void)container; (void)dialogParam;
+    if (!s_osk_initialized)
+        return CELL_OSK_ERROR_NOT_INITIALIZED;   /* 静默！ */
+```
+
+游戏从不调 `cellOskDialogInit`，所以这里必然早退 —— **而且不打任何日志**。
+于是我从第八十二轮起一直在写"游戏从不调用 LoadAsync"，**这个观测本身是假的**。
+把早退改成隐式初始化之后，日志立刻出现：
+
+```
+[cellOskDialog] LoadAsync - Prompt: "???????"
+[cellOskDialog] Initial text: ""
+[cellOskDialog] no initial text -> fallback name "ID"
+```
+
+**bug B：不发 `CELL_SYSUTIL_OSKDIALOG_*` 事件，游戏永远不调 `UnloadAsync`。**
+
+PS3 的软键盘是异步的：`LoadAsync` 只是"打开"，系统随后向
+`cellSysutilRegisterCallback` 注册的回调发 `OSKDIALOG_LOADED` / `OSKDIALOG_FINISHED`，
+**应用收到事件才调 `cellOskDialogUnloadAsync` 取文本**。
+
+实测 `UnloadAsync` 出现次数 **0** —— 游戏开到对话框之后一直等，永远等不到。
+
+### 修法
+
+在 `LoadAsync` 返回之前，对 0..3 每个 slot 各发 `0x0501`(LOADED) 与 `0x0502`(FINISHED)
+（未注册的 slot 会被 sysutil 的 drain 丢掉，所以广播是安全的）。
+
+### 这一轮的教训（比修复本身更重要）
+
+**"日志里没有"不等于"没发生"** —— 我们的 HLE 在**打印之前**就有早退时，
+日志会安静得像什么都没调用。今晚我有三轮以上的结论建立在这个假象上。
+
+以后凡是"某函数从未被调用"的判断，先确认它**没有在打印之前早退的分支**。

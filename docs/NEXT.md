@@ -87,7 +87,20 @@ frame 3456、0 次 d3d-fail —— **不掉帧、不报错**。
 下一轮：统计上屏面 `last_write_kind` 的分布（DRAW/CLEAR/COPY/BLIT），
 看菜单期间是不是大量以 COPY/BLIT 收尾 —— 那是合成路径跟 2D 引擎抢时序的证据。
 
-## 名字界面（G3 的墙）：**它会响应输入**（FINDINGS 第八十八轮）
+## 名字界面：根因已修，待用户验证（FINDINGS 第八十九～九十轮）
+
+两个叠在一起的 bug：
+1. `cellOskDialogLoadAsync` 的 `!s_osk_initialized` 早退**在打印之前** ——
+   所以「游戏从不调 LoadAsync」是假观测，游戏一直在调；
+2. 从不发 `CELL_SYSUTIL_OSKDIALOG_LOADED/FINISHED` 事件 ——
+   软键盘是异步的，应用**收到事件才会调 `UnloadAsync` 取文本**，实测 UnloadAsync=0。
+
+已修：LoadAsync 隐式初始化 + 广播 `0x0501`/`0x0502` 事件。
+验证方法：跑 play.bat 走到名字界面（按 ○ 进新規作成），键盘**不会弹出**（我们直接返回 "ID"），
+但界面应自己往下走；`work\last_run.log` 里应出现
+`queued LOADED+FINISHED sysutil events` 与 `UnloadAsync()`。
+
+## 名字界面（旧记录）：**它会响应输入**（FINDINGS 第八十八轮）
 
 按 ✕（CROSS）能从名字界面**退回「新規作成／ロード」菜单**，再按 ○ 又进来 ——
 画面在两者之间来回切。所以这一屏不是死的，`cellPadGetData` 的掩码确实被用到了。

@@ -133,6 +133,11 @@ def start_game():
         'set ID_WATCHDOG=25',
         'set PS3_HLE_TOP=20',
         'set PAD_DBG=1',
+        # Left stick hard LEFT. The character grid may be driven by the stick
+        # rather than the D-pad: on the name screen the D-pad and CIRCLE do
+        # nothing while CROSS works, and with no host pad the sticks sit at
+        # centre (docs/FINDINGS.md round 89).
+        'set PAD_STICK=0,128,128,128',
         'set ID_FLASHCOUNT=1',          # 名字输入走 USB 键盘（见 FINDINGS 82）
         'set LD_FRAME_DUMP=' + OUT,
         # 120: every dump allocates a fresh readback resource and waits on a
@@ -208,8 +213,7 @@ def main():
                 # 所以 ○ 的「次へ」是被"名字为空"拒绝的。剩下的问题是把焦点
                 # 移到字符格上再按 ○（默认焦点可能在"次へ"按钮上）。
                 # 序列：↑ 把焦点移到字符行 -> ○ 打开输入 -> 再 ○ 确认。
-                up_then_circle = [UP, CIRCLE, UP, CIRCLE, LEFT, CIRCLE, CIRCLE]
-                press(up_then_circle[name_step % len(up_then_circle)])
+                press(CIRCLE)
                 name_step += 1
                 if name_step % 7 == 1:
                     print('[drive]   name entry: cycle %d' % name_step, flush=True)
