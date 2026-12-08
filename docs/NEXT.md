@@ -30,29 +30,30 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 
 ## 下一步优先级
 
-### 1. 修闪烁：RESC 的 convert + 双 display buffer（用户已提出）
+### 1. 修闪烁：先量，再改（FINDINGS 第六十轮）
 
-成因已定：只有一个 display buffer，游戏 `SetSrc(0)` 恒指 `0xA50000` 那一块面（24,822 次），
-我们把**渲染面直接当扫描面**上屏。hardware 上 RESC 是
-**src（渲染）→ convert → display buffer（扫描，双/三缓冲）**。vsync 默认就是开的，
-不是刷新率设置问题。
+连续帧回读已验证可行（一次 891 帧）。上一轮窗口选错（`frame_%06u` 是 **dump 序号**，
+不是 `g_ld_frames`；`LD_FRAME_DUMP_FROM` 比的是后者）。
 
-做法：
-1. `cellRescSetConvertAndFlip` 里维护 2 个 display buffer（`s_flip_target % 2`）；
-2. flip 之前把 src 那一面用 GPU 侧 blit 拷进当前 display buffer
-   （上游已有 `rsx_live_draw_blit` / `rsx_live_draw_resolve_blit` 可复用）；
-3. `cellRescGcmSurface2RescSrc` 已经能拿到 src 的 offset/pitch/格式。
+下一轮第一件事：在**静止菜单**（角色名输入，约 `g_ld_frames` 12400）上抓 40 帧连续回读，
+看帧间是否出现"偶发几帧大幅不同"：
 
-判据：`LD_FRAME_DUMP` 连续两帧内容一致、肉眼看不出闪。
+```bat
+set LD_FRAME_DUMP=...rames_flk
+set LD_FRAME_DUMP_EVERY=1
+set LD_FRAME_DUMP_FROM=12300
+```
 
-### 2. G3：进一场比赛
+判据：静止画面下连续帧的 `nonblack` 应几乎一致、帧间像素差≈0。
+出现跳变 → 去数 `[live-draw] flip ... falling back to current surface` 的次数，
+并对得上就是"present 取错了面"。
 
-菜单可操作之后，用 `PAD_FILE` 依次走：新規作成 → 角色名 → 选车 → 选赛道。
-每一步先落一帧确认画面，再按下一个键。
+候选修法（按风险从低到高）：
+1. present 的 GPU 拷贝后立刻 `ld_flush(LD_FLUSH_READBACK)` 等它完成，
+   保证每一帧上屏的是**一致的快照**而不是画到一半的面；
+2. 按 RESC 真实模型做 src → convert → 双 display buffer（要新的显存区，风险高）。
 
-## 测量纪律（血泪）
+### 1b. 已知：序章有一段 ~890 帧（约 74 秒）的纯黑期
 
-1. **`fd=150` 计数不能当进度指标**（`FS_READ_ALL` 日志上限，恒为 4）—— 看 `total=`。
-2. **跨配置不比读数**：换 env 就是另一条时间线。
-3. **结构性证据 > 读数**：`WAIT_SIGNAL ran=`、`h1`、**帧内容**最可靠。
-4. `LD_FRAME_DUMP` 的 GPU 回读很贵，把 `_EVERY` 放大或用 `LD_FRAME_DUMP_FROM`。
+`g_ld_frames` 2600..3488 全部 `nonblack=0`。**这不是渲染坏了**，是加载/黑屏期。
+别把它当 bug 排查。

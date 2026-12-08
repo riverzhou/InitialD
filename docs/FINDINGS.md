@@ -2098,3 +2098,41 @@ RyGT（`D:\GitHub\RyGT`）用的就是新的 RecompLauncher：它仓库根有 `r
 **未验证**：我按 schema 写了清单，但没有真的用 RecompLauncher 装一次。
 schema 里 `extract: iso9660` 的说明只提到 "PlayStation 2 and PSP"，PS3 镜像能否直接吃
 **需要实测**；若不行，就让 `prepare` 调 `tools/iso_extract.py`（我们的解析器已经验证过这张盘）。
+
+---
+
+## 第六十轮：连续帧测量跑通了，但这一窗全是黑的（附两个坑）
+
+用 `LD_FRAME_DUMP_EVERY=1 LD_FRAME_DUMP_FROM=2600` 抓连续上屏帧，一次拿到 **891 帧**：
+
+```
+891 帧，全部 nonblack = 0
+[live-draw] frame 3488        <- 窗口覆盖 g_ld_frames 2600..3488
+```
+
+三条结论：
+
+1. **连续帧回读本身是可行的**（891 帧，1 帧 1 个 PPM），所以量化闪烁的手段有了；
+2. **这一窗是纯黑**：`g_ld_frames` 2600..3488 之间 891 个上屏帧全是黑的
+   （约 74 秒），说明序章里有一段很长的黑屏/加载期 —— 这不是 bug，但要记下来，
+   免得下次把"黑屏"当成渲染坏了；
+3. 闪烁还没被量化 —— **测量窗口选错了**：我按"文件名里的数字"当作帧号来选窗口，
+   实际上 `frame_%06u` 用的是 **dump 序号**，不是 `g_ld_frames`。
+   `LD_FRAME_DUMP_FROM` 比的是 `g_ld_frames`，两者不是一回事。
+
+### 下一轮：在**静止菜单**上量闪烁
+
+判据要这样取：菜单（角色名输入，约 `g_ld_frames` 12400）**静止**时，
+连续 40 帧的 `nonblack` 应当几乎一致、且帧间像素差应当接近 0；
+若出现"偶发几帧大幅不同"，那就是闪烁，再去对 `[live-draw] flip ... no registered/rendered
+scanout; falling back to current surface` 的次数。
+
+命令（`FROM` 用帧号，别看文件名）：
+
+```bat
+set LD_FRAME_DUMP=...\frames_flk
+set LD_FRAME_DUMP_EVERY=1
+set LD_FRAME_DUMP_FROM=12300
+```
+
+一次约 210 秒到窗口，然后只取 40 帧就够，别让它一直回读（回读会把帧率拖到 12 fps）。
