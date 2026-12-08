@@ -3365,3 +3365,46 @@ PS3 的软键盘是异步的：`LoadAsync` 只是"打开"，系统随后向
 日志会安静得像什么都没调用。今晚我有三轮以上的结论建立在这个假象上。
 
 以后凡是"某函数从未被调用"的判断，先确认它**没有在打印之前早退的分支**。
+
+---
+
+## 第九十一轮（问题 2 的真凶）：窗口类的背景刷是**白色**，而且 `WM_ERASEBKGND` 没人拦
+
+### 证据链
+
+`port/main.cpp` 把 `rsx_null_backend_get_hwnd()` 交给 live-draw 当作呈现窗口，
+而这个窗口是在 `rsx_null_backend.c` 里创建的：
+
+```c
+wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);   /* ← COLOR_WINDOW 是白色 */
+...
+switch (msg) {
+case WM_PAINT: ...
+/* 没有 WM_ERASEBKGND 分支 */
+}
+return DefWindowProcA(hwnd, msg, wp, lp);
+```
+
+没有 `WM_ERASEBKGND` 分支 → 落到 `DefWindowProc` → **用类背景刷（白色）擦除客户区**。
+
+任何一次窗口失效（`WM_SIZE`、DWM 驱动的重绘、一次 `InvalidateRect`）都会先白一下，
+然后下一帧交换链内容才盖上来 —— **就是"两帧之间插一帧白"，而且和游戏有没有在动无关**。
+这与用户反复描述的"静止时也闪"完全吻合。
+
+### 为什么之前那些假设都不对
+
+| 假设 | 实测 |
+|---|---|
+| 上屏面"清了没画" | 55/18181，全在早期（第八十六轮） |
+| 上屏面被 COPY/BLIT 收尾 | `draw=60/60`，没有（第八十七轮） |
+| 交换链背景色（默认白） | 改成深灰，用户实测**仍然闪**（第八十八轮） |
+
+前三条都在"我们产出的内容"里找，而白其实来自 **Windows 擦除窗口**这一步 ——
+它发生在交换链内容之外。
+
+### 修法
+
+1. `wc.hbrBackground = NULL` —— Windows 不再替我们擦；
+2. 增加 `WM_ERASEBKGND` 分支 `return 1;` —— 明确告诉它"擦除已处理"。
+
+两条一起，才保证任何失效都不会把客户区刷白。

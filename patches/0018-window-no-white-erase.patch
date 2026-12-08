@@ -1,0 +1,38 @@
+diff --git a/libs/video/rsx_null_backend.c b/libs/video/rsx_null_backend.c
+index 32e8a95..761166a 100644
+--- a/libs/video/rsx_null_backend.c
++++ b/libs/video/rsx_null_backend.c
+@@ -64,6 +64,12 @@ static LRESULT CALLBACK null_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+         PostQuitMessage(0);
+         return 0;
+ 
++    case WM_ERASEBKGND:
++        /* Claim the erase without painting: the swap chain owns these pixels.
++         * Returning 0 here would let DefWindowProc erase with the class brush,
++         * which is what produced the white flash (see hbrBackground above). */
++        return 1;
++
+     case WM_PAINT: {
+         PAINTSTRUCT ps;
+         HDC hdc = BeginPaint(hwnd, &ps);
+@@ -243,7 +249,19 @@ int rsx_null_backend_init(u32 width, u32 height, const char* title)
+     wc.lpfnWndProc = null_wndproc;
+     wc.hInstance = GetModuleHandle(NULL);
+     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+-    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
++    /* NO background brush. This was COLOR_WINDOW, i.e. WHITE, and the window
++     * procedure below has no WM_ERASEBKGND handler -- so every invalidation
++     * (resize, DWM-driven repaint, a stray InvalidateRect) filled the client
++     * area WHITE before the next frame arrived. Over a running swap chain that
++     * is a white frame inserted between good ones, at random, including while
++     * nothing is moving: exactly the reported menu flicker.
++     *
++     * Everything else was ruled out by measurement: the scan-out surface is
++     * always freshly DRAWN (draw=60 of 60, FINDINGS round 87), never "cleared but
++     * not drawn" (55/18181, all early, round 86), and setting the swap chain's
++     * background colour did not help (round 88). NULL here means Windows never
++     * erases on our behalf, and WM_ERASEBKGND below tells it we handled it. */
++    wc.hbrBackground = NULL;
+     wc.lpszClassName = "ps3recomp_null";
+     RegisterClassExA(&wc);
+ 
