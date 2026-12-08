@@ -23,7 +23,7 @@
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
 | 菜单（G2） | ✅ **达成** | 标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load 菜单 → YES/NO 确认 → 角色名输入；`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程（FINDINGS 第五十八轮）。已知瑕疵：画面轻微闪烁 = 单缓冲（见下） |
-| 画面闪烁 | ✅ **已修** | `patches/0013`：RESC flip 原先立即返回"完成"，导致 60 次里有 8 次「同一 vblank 内两次 flip」，上屏的是画了一半的面。改成按 vblank（≥16 ms）retire 后，`0 ms` 间隔消失、flip 总量不变（FINDINGS 第六十二轮） |
+| 画面闪烁 | ⚠️ 部分修（菜单仍闪白） | `patches/0013` 修掉了「同一 vblank 内两次 flip」（0ms 间隔 8 次→0）。但用户实测：片头不闪、**菜单静止时也闪**、**插进来的是白帧** → 指向「present 拷贝未同步 + 双缓冲 backbuffer」，见 FINDINGS 第六十三轮补 |
 
 ## 片头与主界面之间那段长黑屏
 
