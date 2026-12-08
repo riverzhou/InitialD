@@ -2136,3 +2136,36 @@ set LD_FRAME_DUMP_FROM=12300
 ```
 
 一次约 210 秒到窗口，然后只取 40 帧就够，别让它一直回读（回读会把帧率拖到 12 fps）。
+
+---
+
+## 第六十一轮：启动黑屏的成因量出来了 —— 不是启动慢（9 ms），是 guest 自己在初始化
+
+### 量法
+
+新增 `ID_BOOTTIME=1`（`port/main.cpp`）：在四个阶段打 QPC 时间戳 ——
+guests VM 映射完 / `ppu_load_elf` 完 / 1.3 GB 提升函数表注册完 / HLE+syscall 表就绪 / 即将进 guest。
+
+```
+[boottime]      0.000 ms  guest VM + executable mapped
+[boottime]      6.816 ms  ELF loaded (ppu_load_elf)
+[boottime]      8.824 ms  lifted function table registered
+[boottime]      9.351 ms  HLE + syscall tables ready
+[boottime]      9.575 ms  guest entry about to run
+```
+
+**整个移植层启动 9.6 ms。** 所以那 3–5 秒黑屏**不在启动阶段**，
+而是 guest 自己的初始化：它要开档案、起 SPU、加载数据，之后才 present 第一帧。
+窗口在 `[rsx] live-draw up (D3D12)` 时就已创建（dispatch 后第 127 行），
+所以是"窗口已经在，但还没有内容"。
+
+### 结论：加速没得加，但黑屏可以遮掉
+
+- **加速**：9.6 ms 里最大的块是 `ppu_load_elf`（6.8 ms，190 MB 的 exe 里 ELF 段映射）。
+  再怎么优化也省不出肉眼可见的时间。真正的 3–5 秒是 game init，属于游戏自己的逻辑，
+  除非能把它的 I/O 变快（`work/game` 在机械盘上？），否则没有可改的。
+- **遮掉**：`patches/0012-boot-mask.patch` —— swapchain 和 backbuffer 建好后，
+  把所有 backbuffer 清成中性炭灰 `#1A1A1E` 并 Present 一次，
+  同时把窗口标题设成 `Initial D EXTREME STAGE -- loading`。
+  渲染一开始，那个每秒刷新 FPS 的标题就会把它覆盖掉。
+  选用 #1A1A1E 而不是黑或白：一眼能看出"窗口活着但还没内容"，不会被误当成画面输出。

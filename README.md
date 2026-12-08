@@ -25,6 +25,14 @@
 | 菜单（G2） | ✅ **达成** | 标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load 菜单 → YES/NO 确认 → 角色名输入；`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程（FINDINGS 第五十八轮）。已知瑕疵：画面轻微闪烁 = 单缓冲（见下） |
 | 画面闪烁 | ⚠️ 已知成因 | 只有一个 display buffer 且游戏 `SetSrc(0)` 恒指同一块面（24,822 次），我们直接把渲染面当扫描面上屏；hardware 上 RESC 是 src→convert→双缓冲 display buffer。vsync 本来就是开的，不是刷新率设置问题 |
 
+## 启动时的那几秒黑屏
+
+不是启动慢 —— `ID_BOOTTIME=1` 量出来移植层只用 **9.6 ms**（ELF 6.8 ms + 函数表 2 ms + HLE 表 0.5 ms）。
+那 3–5 秒是**游戏自己的初始化**（开档案、起 SPU、载数据）之后才 present 第一帧。
+
+`patches/0012-boot-mask.patch` 把这段时间的窗口遮成中性炭灰 `#1A1A1E`，
+标题显示 `Initial D EXTREME STAGE -- loading`；渲染一开始就被每秒刷新的 FPS 标题覆盖。
+
 ## 快速开始（双击）
 
 | 文件 | 作用 |

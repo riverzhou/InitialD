@@ -625,6 +625,34 @@ static DWORD WINAPI watchdog_thread(void*)
     }
 }
 
+/* ID_BOOTTIME=1: print how long each boot phase took, from process start.
+ *
+ * "3-5 seconds of black window before anything appears" has several possible
+ * owners -- the 190 MB executable's page-in, the ELF load, the 1.3 GB of lifted
+ * code being registered, or the guest's own init -- and they are fixed in
+ * different places. Measure before choosing one. QPC because GetTickCount64 is
+ * millisecond-quantised and several of these phases are shorter than that. */
+static unsigned long long boot_us(void)
+{
+    static LARGE_INTEGER freq = {0}, t0 = {0};
+    LARGE_INTEGER n;
+    if (!freq.QuadPart) { QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&t0); }
+    QueryPerformanceCounter(&n);
+    return (unsigned long long)((n.QuadPart - t0.QuadPart) * 1000000ull / freq.QuadPart);
+}
+static int boot_time_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("ID_BOOTTIME") ? 1 : 0;
+    return on;
+}
+static void boot_mark(const char* what)
+{
+    if (boot_time_on()) fprintf(stderr, "[boottime] %6llu.%03llu ms  %s\n",
+                                boot_us() / 1000ull, boot_us() % 1000ull, what);
+    fflush(stderr);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -651,7 +679,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    boot_mark("guest VM + executable mapped");
     uint32_t entry = ppu_load_elf(argv[1]);
+    boot_mark("ELF loaded (ppu_load_elf)");
     if (!entry) {
         fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
         return 1;
@@ -664,11 +694,13 @@ int main(int argc, char** argv)
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
 
     ppu_recomp_register();   /* lifted function table -> address map */
+    boot_mark("lifted function table registered");
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */
     ppu_fs_register();       /* cellFs over the game directory */
     lv2_init_syscalls();     /* the lv2 syscall table */
+    boot_mark("HLE + syscall tables ready");
 
     /* Install the guest-callback hook, then start the frame clock. It no-ops
      * until the title registers its vblank and flip handlers during init. */
@@ -703,6 +735,7 @@ int main(int argc, char** argv)
     g_ppu_main_stack_addr = STACK_TOP - STACK_SIZE;
     g_ppu_main_stack_size = STACK_SIZE;
 
+    boot_mark("guest entry about to run");
     int rc = run_guest(entry, STACK_TOP);
     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
 

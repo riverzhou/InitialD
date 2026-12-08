@@ -30,6 +30,12 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 
 ## 下一步优先级
 
+### 0. 启动黑屏：已遮（FINDINGS 第六十一轮）
+
+`ID_BOOTTIME=1` 量出移植层启动 9.6 ms，所以那 3–5 秒是 guest 自己的初始化。
+`patches/0012-boot-mask.patch` 在这段时间把窗口清成炭灰 + 标题写 `loading`。
+**加速没有空间**：那几秒是游戏逻辑，除非把 `work/game` 放到更快的盘上（值得一试）。
+
 ### 1. 修闪烁：先量，再改（FINDINGS 第六十轮）
 
 连续帧回读已验证可行（一次 891 帧）。上一轮窗口选错（`frame_%06u` 是 **dump 序号**，
