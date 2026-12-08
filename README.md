@@ -25,6 +25,13 @@
 | 菜单（G2） | ✅ **达成** | 标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load 菜单 → YES/NO 确认 → 角色名输入；`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程（FINDINGS 第五十八轮）。已知瑕疵：画面轻微闪烁 = 单缓冲（见下） |
 | 画面闪烁 | ✅ **已修** | `patches/0013`：RESC flip 原先立即返回"完成"，导致 60 次里有 8 次「同一 vblank 内两次 flip」，上屏的是画了一半的面。改成按 vblank（≥16 ms）retire 后，`0 ms` 间隔消失、flip 总量不变（FINDINGS 第六十二轮） |
 
+## 片头与主界面之间那段长黑屏
+
+**是片头动画（CRI Sofdec），它在解码但不出画。** 证据：连续 891 帧 / 989 帧全黑
+（两次独立测量）、`movie.sfd` 读取量从 8 MB 涨到 16.8–59 MB、之后能进标题画面。
+`[live-draw] ... movie=0` 说明这批帧没走引擎的影片路径。
+下一步区分「解码结果没上传成纹理」还是「上传了但采样是黑的」（见 FINDINGS 第六十三轮）。
+
 ## 启动时的那几秒黑屏
 
 不是启动慢 —— `ID_BOOTTIME=1` 量出来移植层只用 **9.6 ms**（ELF 6.8 ms + 函数表 2 ms + HLE 表 0.5 ms）。
