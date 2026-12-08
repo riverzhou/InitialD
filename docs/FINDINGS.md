@@ -515,3 +515,34 @@ Debug（`-O0`）要 ~180 秒才打开 `movie.sfd`；改成 `CMAKE_BUILD_TYPE=Rel
 - 追 `[fs] read` 在 fd 150 上的读取量与频率（判断解码器是否在被喂数据）；
 - 若在读但无纹理：查 YUV→RGB 上传路径（CRI 常用 `cellGcm` 的 movie 合成或自带 shader）；
 - 若无读取：查 CriSr 的解码线程卡在哪（`PS3_HLE_TOP` 看 tid 分布）。
+
+### G1 第十五轮：影片文件打开了，但一个字节都没读
+
+Release 构建跑 75 秒（已到影片阶段）后的实测：
+
+```
+[fs] open '/dev_bdvd/.../media/movie.sfd' -> fd 150      ← 只出现这一行
+grep "fd=150" → 1 处（就是 open 本身）
+```
+
+**没有任何对 fd 150 的 `[fs] read`。** 也就是说 Sofdec 解码器根本没被喂数据。
+
+同一次运行的主线程 HLE 热点（5 秒窗口）：
+
+```
+25183  cellGcmAddressToOffset    tid=1 lr=0x00678AEC
+22180  cellGcmGetControlRegister tid=1 lr=0x0040E2F4
+ 2691  cellPadGetInfo
+  599  cellRescGcmSurface2RescSrc   ← 我们自己补的那个 HLE 在被调用
+  599  cellRescSetSrc
+```
+
+主线程仍在“等 RSX 消费命令缓冲”的自旋里（每 5 秒 2.2 万次 GetControlRegister）。
+用 D3D12 后端（非 live draw）跑同样的 75 秒，进度一样（movie.sfd 打开、同样无 fd150 读取），
+说明**不是 live draw 特有的问题，而是游戏卡在"打开影片之后、开始读之前"**。
+
+下一步（很窄了）：
+1. 找出谁负责读 movie.sfd —— CriSr 的解码线程（可能是 SPU 线程组 `CriSr` 的 host 侧驱动）；
+2. 用 `PS3_HLE_TOP` 按 tid 分组看它在等哪个 HLE 调用（目前只看到 tid=1 的热点，
+   需要把其它 tid 也捞出来：把窗口调大或按 tid 过滤日志）；
+3. 很可能与 `sem=4` 那个帧循环 / `event_queue_receive(q=2)` 是同一个等待。
