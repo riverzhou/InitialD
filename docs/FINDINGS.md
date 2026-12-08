@@ -285,3 +285,35 @@ present 路径被真正触发了（max-racer-7 §7.10/§7.12 同款问题，同�
 问题从"present 没接"缩小到"draw 进了 D3D12 但不出像素"，
 候选原因：顶点/属性上传、VP/FP 翻译、viewport/scissor、或 draw 被丢弃。
 下一步：`DRAWARGS=1` 看顶点数据、`D3D12_DROP_STATS_EVERY` 看丢弃原因。
+
+### G1 第八轮：找到"从不渲染"的总开关（本轮最大突破）
+
+`D3D12_DROP_STATS_EVERY=20` 一开始就报出异常：
+
+```
+[D3D12 drops] flips=300 rendered=293 deferred_no_offset0_draw=7
+[D3D12 drops] flips=440 rendered=300 deferred_no_offset0_draw=140 draw_calls=2823
+```
+
+`rendered` 卡在 **300** 不再增长，而 `draw_calls` 一路涨到 2823 —— **draw 一直在被记录，
+但 `render_frame()` 再也没有被调用过**。于是记录队列只进不出，屏幕上永远是 clear 色。
+
+根因（`d3d12_present` / ticker 两处同样的判断）：
+
+```c
+int flip_has_display = (draw_count == 0);
+for (...) if (!is_clear && draws[i].rt_off == 0) { flip_has_display = 1; break; }
+if (initialized && flip_has_display) render_frame(); else flips_deferred++;
+```
+
+本作的 draw **从不指向显示面**（rt_off 永远是离屏小 surface 的 offset），
+所以每个 flip 都被判成"只是离屏 pass 的一部分"，一直 defer → 永远不渲染。
+
+修法：`patches/0005` 增加 `RENDER_OFFSCREEN_FLIPS=1`，让"批次里有 draw 就渲染"。
+改完之后：
+
+- `[D3D12 drops]` 这一行**不再打印**（说明 `flips_deferred` 归零，每个 flip 都真的渲染了）；
+- `RT-STATS` 里第一次出现 `slot=8 off=0x00A50000 1280x720 draws=5` —— 主面终于收到了绘制。
+
+**这一条彻底改变了问题的性质**：之前无论怎么接 present，GPU 上什么都没有；
+现在每帧的绘制真的执行了。
