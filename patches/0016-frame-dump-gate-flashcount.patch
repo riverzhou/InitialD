@@ -1,5 +1,5 @@
 diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
-index 3f20747..59924f3 100644
+index 3f20747..ecfe42e 100644
 --- a/libs/video/rsx_live_draw.c
 +++ b/libs/video/rsx_live_draw.c
 @@ -442,6 +442,9 @@ static const char* ld_fp_constant_mode_name(void)
@@ -324,7 +324,7 @@ index 3f20747..59924f3 100644
  
      bar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
      bar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -9565,6 +9840,49 @@ void rsx_live_draw_present(u32 buffer_id)
+@@ -9565,6 +9840,60 @@ void rsx_live_draw_present(u32 buffer_id)
      bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
      g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
  
@@ -362,10 +362,21 @@ index 3f20747..59924f3 100644
 +        }
 +        if (g_ld_frames - last_report >= 60u) {
 +            last_report = g_ld_frames;
++            /* Also name the surface we are presenting: during the opening
++             * movie the frame is black, and the first question is whether we
++             * present the game's scan-out surface at 0xA50000 or some decode
++             * buffer. offset/size answer that without a readback. */
++            u32 toff = 0, tw = 0, th = 0;
++            if (target < g.n_surfaces) {
++                toff = g.surfaces[target].offset;
++                tw = g.surfaces[target].w;
++                th = g.surfaces[target].h;
++            }
 +            fprintf(stderr, "[flash] %u/%u cleared-not-drawn target=%u "
++                    "off=0x%06X %ux%u "
 +                    "kinds: none=%u create=%u draw=%u clear=%u copy=%u blit=%u "
 +                    "resolve=%u other=%u%c",
-+                    n_flash, n_present, target,
++                    n_flash, n_present, target, toff, tw, th,
 +                    kind_count[0], kind_count[1], kind_count[2], kind_count[3],
 +                    kind_count[4], kind_count[5], kind_count[6], kind_count[7], 10);
 +            memset(kind_count, 0, sizeof(kind_count));
