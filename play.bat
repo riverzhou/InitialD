@@ -40,6 +40,7 @@ rem set "ID_WATCHDOG=15"        :: 每 15 秒 dump 所有 guest 线程
 rem set "PAD_DBG=1"             :: 打印 guest 实际收到的按键掩码
 rem set "LD_FRAME_DUMP=%~dp0work\outs\frames"   :: 把上屏面回读成 PPM
 rem set "D3D12_VSYNC=0"        :: 关垂直同步（默认是开）
+rem set "LD_PRESENT_SNAP=1"    :: 上屏延迟一帧（菜单白闪的候选修法，60fps 不损失）
 
 echo [play] %EXE%
 echo [play] VFS=%PS3_VFS_ROOT%

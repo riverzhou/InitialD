@@ -32,7 +32,21 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 
 ## 当前优先级
 
-### 0. 菜单闪白：正确的「延迟一帧」需要一块 present 快照纹理（FINDINGS 第六十六轮）
+### 0. 快照版已做好，等一次肉眼确认（FINDINGS 第六十七轮）
+
+`LD_PRESENT_SNAP=1`（`patches/0015`）：一块常驻 1280×720 快照纹理，
+每次 present 先 `backbuffer ← 快照`（上一帧）再 `快照 ← 当前面`。默认关闭。
+
+实测 60 秒：flip 706 次（=60 fps，与基线一致）、间隔主峰 15/16 ms、
+frame 3456、0 次 d3d-fail —— **不掉帧、不报错**。
+
+**唯一没被数据回答的问题：菜单白闪消不消失。**
+- 消失 → 印证"present 落在清白与画 UI 之间"，设为默认；
+- 仍闪 → 白帧来自别处，回去查 FIFO 里 clear/UI 命令与 flip 标记的先后。
+
+测试：`set LD_PRESENT_SNAP=1` 然后 `play.bat`。
+
+### 1. 菜单闪白 —— 历史分析帧」需要一块 present 快照纹理（FINDINGS 第六十六轮）
 
 试过 `RESC_FLIP_DELAY=1`（记住一次待 flip、下一次调用才提交）——**错的，帧率减半**：
 它的实际效果是"隔帧丢一次上屏"（31/32 ms 间隔），不是延迟。**已回退**。
