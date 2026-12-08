@@ -1,5 +1,5 @@
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 1d3c727..a7eabd6 100644
+index 1d3c727..dcbc765 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -2469,8 +2469,11 @@ s32 cellSpursEventFlagDetachLv2EventQueue(CellSpursEventFlag* eventFlag)
@@ -62,7 +62,7 @@ index 1d3c727..a7eabd6 100644
      vm_write32(q + 0x10, size);
      vm_write32(q + 0x14, depth);
      vm_write64(q + 0x18, (u64)(uint32_t)buffer_ea);   /* bcptr<void,u64> */
-@@ -4188,6 +4221,168 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+@@ -4188,6 +4221,194 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
      return CELL_OK;
  }
  
@@ -224,6 +224,32 @@ index 1d3c727..a7eabd6 100644
 +    vm_write16(q + 0x08, (u16)((h5 + 1u) % ring));    /* h5: completed pushes */
 +    __atomic_thread_fence(__ATOMIC_RELEASE);
 +    vm_write16(q + 0x0E, (u16)((pos + 1u) % ring));   /* h8: next free slot   */
++
++    /* Wake the consumer. On hardware _cellSpursLFQueuePushBody signals the
++     * taskset that owns the queue -- that is what `eaSignal` at +0x70 is
++     * (CellSyncLFQueue keeps it, and _cellSpursLFQueueInitialize fills it with
++     * the owner EA). Writing the element and stopping there leaves the consumer
++     * parked: Initial D's movie decoder task (taskset 0x1147C380, task 0) sits
++     * in WAIT_SIGNAL forever --
++     *
++     *   [spu_workload] WAIT_SIGNAL#1 enter task=0 taskset=0x1147C380 ran=0ms
++     *   [spu_workload] task 0 (taskset 0x1147C380) sleeping 1s in WAIT_SIGNAL
++     *   ... 2s ... 8s ... and on for ten minutes
++     *
++     * -- while the main thread (sub_239D7C) spins on the completed flag of the
++     * job it just pushed. GCM_LFQ_NOSIG=1 turns the signal off to A/B it. */
++    { static int nosig = -1;
++      if (nosig < 0) nosig = getenv("GCM_LFQ_NOSIG") ? 1 : 0;
++      if (!nosig) {
++          const u32 sig_ea = (u32)(vm_read64(q + 0x70) & 0xFFFFFFFFull);
++          if (sig_ea) {
++              extern void spu_taskset_signal_task(uint32_t, uint32_t);
++              spu_taskset_signal_task(sig_ea, 0u);
++              { static int n = 0;
++                if (dbg && PS3_LOG_FIRST(n, 8))
++                    fprintf(stderr, "[lfq] signalled taskset 0x%08X task 0 "
++                            "after push (h5=%u)%c", sig_ea,
++                            vm_read16(q + 0x08), 10); } } } }
 +
 +    return CELL_OK;
 +}

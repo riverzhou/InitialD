@@ -36,26 +36,31 @@ set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出�
 
 ## 下一步（按顺序）
 
-### 1. 已定位到**主线程卡在哪**（FINDINGS 第五十轮）
+### 1. 根因已定位：影片解码的 SPU 任务 `ran=0ms`，从没跑过（FINDINGS 第五十一轮）
 
 ```
-guest-tid 1  lr=0x00239E28  r31=0x100D4C80（正是 LF 队列 0x100D4D00 的宿主结构）
-chain: func_00239D7C <- func_003CB320 <- func_0003FF1C <- func_002CFC74
-主线程在 sub_239D7C 里：push 一个 job -> while(!done) sys_timer_usleep(1000)
+[cellSpurs] _LFQueueInitialize(owner=0x1147C380 q=0x100D4D00 size=16 depth=1 dir=2)
+[spu_workload] WAIT_SIGNAL#1 enter task=0 taskset=0x1147C380 ran=0ms
+[spu_workload] task 0 (taskset 0x1147C380) sleeping Ns in WAIT_SIGNAL   （10 分钟一直如此）
+主线程 sub_239D7C：push job -> while(!done) sys_timer_usleep(1000)
 ```
 
-`h1` 恒 0 = **SPU 侧消费者从不 pop**。所以下一步不是改队列协议字段，而是回答
-**"消费这条队列的 SPU 任务为什么没被调度"**。
+**queue 的主人 taskset 是 0x1147C380，它的 task 0 一次都没被唤醒。**
 
-三条可直接上手的具体线索：
+已补：推送成功后按硬件语义 `spu_taskset_signal_task(eaSignal, 0)`（`GCM_LFQ_NOSIG=1` 可关）。
+信号确实发了（`[lfq] signalled taskset 0x1147C380 task 0 after push (h5=1)`），
+但那个 task 仍在`WAIT_SIGNAL`。
 
-1. `sub_470830` 是"提交"、`sub_47084C`(=`JUMPOUT(0x3C0CE8)`) 是"完成检查"，
-   都在 `0x470xxx / 0x3C0xxx`。反编译 `0x3C0CE8` 那段（IDA 没识别成函数，
-   从 `sub_3C0D20` 往前找边界）看它读的是哪个字段判"完成"。
-2. `_cellSpursLFQueueInitialize` 的 `owner_ea = 0x1147C380`（taskset），
-   `+0x70 eaSignal` 也写的它。查这个 taskset 里到底有几个 task、它们等的是
-   SPURS 事件标志还是 lv2 事件队列。`cellSpursLFQueueAttachLv2EventQueue` 现在是空壳
-   （只打印），如果消费者靠事件唤醒，这里必须补。
-3. 两个 worker（tid 3/4）停在同一个 guest PC `0x85F420`、`r28=0xBEEDCAFE` 哨兵：
-   反查 `0x85F420` 是什么等待原语、由谁唤醒。
+**复现这一状态必须设 `GCM_LFQ_MODULUS=0`** —— 默认设置下 `+0x0C` 那一写让 `h8=depth`，
+队列一开始就"满"，推送直接被拒，连信号都到不了。
+
+### 2. 接下来查这个 taskset 的信号落到哪
+
+1. `spu_signalled_update()` 写的 signalled 位集（guest 内存 BE 位图）与 `WAIT_SIGNAL`
+   的等待条件读的字，是不是同一个 EA？
+2. 日志里 `[taskset] built SpursTasksetContext image=3 taskset=0x1147C380` —— 这是
+   **image 3**，和一直在跑的 `image=4`（taskset 0x11400080）不是同一个 SPU 镜像。
+   image 3 的 `WAIT_SIGNAL` 可能用另一套等待对象。
+3. 两个 PPU worker（tid 3/4）停在同一个 guest PC `0x85F420`、哨兵 `r28=0xBEEDCAFE`，
+   很可能就是同一个 `WAIT_SIGNAL` 原语，一起查。
 

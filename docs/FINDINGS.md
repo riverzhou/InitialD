@@ -1636,3 +1636,65 @@ guest-tid 4  cia=0x0085F420 lr=0x001C92F0  r28=0xBEEDCAFE   chain: func_00425D00
 "unbuffered: do not lose prints on a kill"）。所以 `[live-draw] frame N` 这些 printf
 行在 kill 之后是完整的。上一轮据此判断帧号时被别的东西误导了（很可能是
 `LD_FRAME_DUMP` 的回读让它跑得极慢），不是缓冲问题。**以本更正为准。**
+
+---
+
+## 第五十一轮：**找到根因**：影片解码的 SPU 任务停在 `WAIT_SIGNAL`，`ran=0ms`
+
+### 直接证据（日志原文，不需要推断）
+
+```
+[taskset] built SpursTasksetContext image=3 taskset=0x1147C380 task=0
+[cellSpurs] CreateTaskset() ea=0x1147C380 spurs=0x100D3A80 (real BE layout)
+[cellSpurs] _LFQueueInitialize(owner=0x1147C380 q=0x100D4D00 buf=0x100D4D80 size=16 depth=1 dir=2)
+[spu_workload] WAIT_SIGNAL#1 enter task=0 taskset=0x1147C380 ran=0ms
+[spu_workload] task 0 (taskset 0x1147C380) sleeping 1s in WAIT_SIGNAL
+[spu_workload] task 0 (taskset 0x1147C380) sleeping 2s in WAIT_SIGNAL
+... 直到 8s（日志上限），10 分钟运行里一直如此
+```
+
+三条对上：
+
+1. `_LFQueueInitialize(owner=0x1147C380, q=0x100D4D00, size=16, depth=1, dir=2)` ——
+   **这条队列的主人是 0x1147C380 这个 taskset**；
+2. 那个 taskset 里只有 **task 0**，它进了 `WAIT_SIGNAL`，`ran=0ms` —— **一次都没跑过**；
+3. 主线程（第五十轮）把 job 推进 `0x100D4D00` 之后每 1 ms 轮询完成标志，永不返回。
+
+所以整条链是：**主线程 push job → 该 taskset 的 task 0 从来没被唤醒、没 pop 过 → 主线程永远等**。
+
+### 已按硬件语义补上"推送后唤醒"
+
+`_cellSpursLFQueuePushBody` 原来只写元素、不动任何信号。`CellSyncLFQueue` 的 `+0x70 eaSignal`
+就是给这个用的（初始化时写的就是 owner EA）。现在每次成功推送后：
+
+```c
+const u32 sig_ea = (u32)(vm_read64(q + 0x70) & 0xFFFFFFFFull);
+if (sig_ea) spu_taskset_signal_task(sig_ea, 0u);
+```
+
+`GCM_LFQ_NOSIG=1` 可关掉做 A/B。
+
+### 实测结果：信号发了，任务仍然不消费
+
+```
+[lfq] signalled taskset 0x1147C380 task 0 after push (h5=1)     <- 信号确实发出
+fd=150 读数 4，total 8,679,498（还是只多 1 MB）
+[spu_workload] task 0 (taskset 0x1147C380) sleeping 4s in WAIT_SIGNAL   <- 仍在等
+```
+
+注意：要看到这一步，**必须同时设 `GCM_LFQ_MODULUS=0`** —— 默认行为下
+`_cellSpursLFQueueInitialize` 的 `+0x0C` 那一写把 `h8` 初始化成 `depth`(=1)，
+队列一开始就是"满"，推送直接被拒（`h1=0 h8=1`），连信号都到不了。
+
+### 下一步（很窄了）
+
+`spu_taskset_signal_task(0x1147C380, 0)` 调用了、`spu_signalled_update` 也写了，
+但那个 task 仍在 `WAIT_SIGNAL`。要查的是**这个 taskset 的信号到底落在哪里**：
+
+- `spu_signalled_update()` 写的是 taskset 的 signalled 位集（guest 内存里的 BE 位图），
+  而 `WAIT_SIGNAL` 的等待条件读的是哪个字？两边是不是同一个 EA？
+- `[taskset] built SpursTasksetContext image=3` —— 这是 **image 3**，和之前一直在跑的
+  `image=4`（taskset 0x11400080）不是同一个 SPU 镜像。image 3 的 `WAIT_SIGNAL`
+  实现（`0x85F420` 那两个 worker 也停在这里）可能用的是另一套等待对象。
+- 两个 worker（tid 3/4）停在同一个 guest PC `0x85F420`、哨兵 `r28=0xBEEDCAFE`，
+  很可能就是同一个 `WAIT_SIGNAL` 原语 —— 一起查。
