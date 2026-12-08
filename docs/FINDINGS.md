@@ -117,3 +117,40 @@
    由 `rsx_d3d12_composite_from_offscreen()` 已有能力，但 `want=2` 选中的 RT（0xA50000）
    没被本帧绘制（本帧真正画的是 512x256 那块），要改成"按 tile/surface 绑定关系选 RT"；
 2. 或者把 guest 内存当唯一真源：每次 RT 绘制后回写到 guest 内存（代价高但语义最接近真机）。
+
+### G1 诊断（PS3_HLE_TOP，2026-12-08 第三轮）
+
+`PS3_HLE_TOP=2` 输出的是 `--- HLE calls (last 2s) ---` 块（不是 "HLE-TOP"，grep 时注意）。
+稳定状态下的窗口（tid=1 = 主线程）：
+
+| 调用 | 次数/2s | 调用点 |
+|---|---:|---|
+| `cellGcmAddressToOffset` | 26,893 | lr=0x0040E30C |
+| `cellGcmGetControlRegister` | 23,692 | lr=0x0040E2F4 |
+| `cellPadGetInfo` | 2,880 | lr=0x000D3804 |
+| `cellRescSetSrc` | 640 | lr=0x0065BD54 |
+| `cellRescSetConvertAndFlip` | 320 | lr=0x0067C214 |
+| `cellRescGetFlipStatus` / `ResetFlipStatus` | 320 / 320 | 0x0067C1E8 / 0x0067C200 |
+| `cellGcmGetLabelAddress` | 324 | lr=0x0067C258 |
+| `cellSysutilCheckCallback` / `cellKbGetInfo` | 320 / 320 | — |
+
+结论：
+
+1. **主线程不是死锁，是在自旋等帧**：每秒约 1.4 万次 `AddressToOffset` + 1.2 万次
+   `GetControlRegister`，`SetConvertAndFlip` 约 160 次/秒（高于 60，说明它在空转重试）。
+2. **RESC 的 flip 从未变成真正的 present**：日志固定为
+   `[cellResc] SetConvertAndFlip(src=260046848) -> flip, 0 display buffer(s)`，
+   即 `cellGcm_display_buffer_count() == 0`，`cellGcmSetFlipCommand` 一次都没被调用。
+   运行时的 `cellGcm_take_flip_pending()` 因此几乎不成立 → 窗口上的 60 FPS 只是帧时钟。
+3. 与 max-racer-7 的 §7.10 / §7.12 完全同构（他们也是"present 路径通、内容缺失"）。
+
+→ **两个独立缺陷，缺一不可**：
+   a. present 未被触发（display buffer 数量为 0）；
+   b. 即便触发，扫描源是 guest VRAM，而 GPU 结果只在 host 侧 RT（0xA50000 全零）。
+
+### 已修（框架补丁）
+
+- `scanout_auto_present` 缺 backbuffer 裁剪：源 1920×1080 拷进 1280×720 会
+  `DXGI_ERROR_INVALID_CALL` 并**移除设备**（max-racer-7 §7.10 原样踩过）。
+  已加 `cw/ch` clamp 与一次性日志，见 `patches/0001-scanout-clamp.patch`。
+  当前本作 1280×720 恰好相等不触发，但做 4K/换分辨率时就是必炸项。
