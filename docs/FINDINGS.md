@@ -1457,3 +1457,66 @@ SPU 消费者的实测为准，不要盲抄一侧。
    全子资源 barrier + `CopyTextureRegion` + 等待）。带 `_EVERY=120` 跑 245 s 只到 960 帧
    （≈4 fps），去掉回读同样时间能到 1100+ 帧。要观测后期画面请用
    `LD_FRAME_DUMP_FROM=<帧号>` 让它只在后期触发。
+
+---
+
+## 第四十九轮：`_cellSpursLFQueuePushBody` 落地了，但 SPU 消费者不取
+
+### 做了什么
+
+`patches/0011`（上游 `libs/spurs/cellSpurs.c` + `libs/spurs/cellSpurs.h` + `tools/nid_database.py`）：
+
+1. 实现 `_cellSpursLFQueuePushBody(u64 queue, u64 data, u32 isBlocking)`，
+   按 RPCS3 的 `CellSyncLFQueue` 协议：容量判定 `(h8-h1) mod 2*depth < depth` →
+   把元素**原样**（guest 字节，不换序）写到 `buffer + size*(pos>=depth? pos-depth : pos)` →
+   推进 `h5`（+0x08 完成计数）→ release fence → 推进 `h8`（+0x0E 预留位置）。
+   只实现 step==1；5-bit 打包的 `push2/pop2` 占用位图没碰。
+2. 注册 NID `0x8A85674D`（`nid_database.py` 加一行，`gen_hle_nids.py` 自动重建表）。
+   `faking CELL_OK` 的未实现导入从 6 个降到 5 个。
+3. `GCM_LFQDBG=1`：每秒 dump 整个 128 字节队列头 + 元素；无空位时也 dump 一次。
+4. `GCM_LFQ_MODULUS=0`：跳过 `_cellSpursLFQueueInitialize()` 里 `vm_write32(q+0x0C, depth)`
+   那一写（见下面的"新发现"）。
+
+### 结果（第一次真正有推送）
+
+```
+fd=150 读数：3 -> 4        total：8,075,338 -> 8,679,498     (+604,160 B)
+[cellSpurs] LFQueue push: no room after 200 ms (q=0x100D4D00 depth=1 h8=1 h1=0)
+[lfq] FULL q=0x100D4D00 depth=1 h5=0 h8=1 h1=0 h4=0 h7=0x0000 w0C=0x00000001
+```
+
+**推送确实生效了**（影片多读了一个 1 MB 块），但随后永远 "no room"：
+`h8=1`、`h1=0` 一动不动 → 队列看起来永远是满的，而 **SPU 消费者从来没 pop 过**
+（`h1` 全程 0，一次都没变）。
+
+### 新发现：`+0x0C` 那一写把 `h8` 初始成了 `depth`
+
+`push1` 的四个 u16 是 `h5@0x08 h6@0x0A h7@0x0C h8@0x0E`。
+`vm_write32(q + 0x0C, depth)` 一次写 4 字节 → **`h8 = depth`**。
+`depth=1` 时队列一开始就是 `h8=1, h1=0`，即"已有 1 个待取元素"，
+按 CellSyncLFQueue 协议这就是**满**。
+
+作者当初加这一写是因为"没有生产者，队列看起来永远空"。现在有生产者了，
+占用状态应该由 `h8/h1` 决定，所以这一写很可能是多余的 —— 但 `GCM_LFQ_MODULUS=0`
+那次实测 `w0C` 仍是 `0x00000001`，说明 **`h8=1` 不只来自这一处**
+（还有别的东西在写它，可能是 guest 自己，也可能是 SPU 侧）。
+下一个动作就是查这个：`GCM_LFQDBG=1` 每秒 dump 里 `h8` 的初值从哪一刻变成 1。
+
+### 为什么消费者不取（下一个要回答的问题）
+
+`h1` 全程 0 有三种可能，需要区分：
+
+1. SPU 侧看的是 **`bs[]`/`push2`/`pop2` 那套 5-bit 占用位图**（+0x20..+0x2F、+0x30、+0x50），
+   而我们没写 → 它认为没有新元素。作者曾观察到 SPU 把 `+0x20..0x2F` 那 16 字节
+   "每次出队整体左移一字节"，这正是位图滑动窗口的形状。
+2. SPU 侧的唤醒靠 `cellSpursLFQueueAttachLv2EventQueue` + `m_eq_id`（+0x7C），
+   而 attach 目前只打印不做事 → 没有事件通知。
+3. 消费者任务根本没被调度（`[spu_workload] WAIT_SIGNAL` 不停）—— 但这与"解码器在跑"矛盾。
+
+优先验证 1：把 `push2`（+0x30）按 RPCS3 的 `CompletePushPointer` 写一次，
+看 `h1` 是否开始前进。这是**最小可判**的一步。
+
+### 仪表
+
+`GCM_LFQDBG=1` 的 dump 在"推送成功"和"无空位"两条路径上都会打，包含
+`h5/h8/h1/h4/h7/w0C` 与整块元素，够用来判断"我们没写"还是"它不看"。

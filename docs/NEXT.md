@@ -36,24 +36,21 @@ set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出�
 
 ## 下一步（按顺序）
 
-### 1. 落地 `_cellSpursLFQueuePushBody`（最高优先）
+### 1. ~~落地 `_cellSpursLFQueuePushBody`~~ 已完成（`patches/0011`），但消费者不取
 
-被 `faking CELL_OK` 的 6 个导入里，只有这一个会**卡住整条 PPU→SPU 工作队列**：
+已实现并注册（未实现导入 6 → 5），第一次推送确实让影片多读了一个 1 MB 块
+（`total` 8,075,338 → 8,679,498）。但之后永远 "no room"：`h8=1 h1=0` 不动，
+**SPU 消费者一次都没 pop**（FINDINGS 第四十九轮）。
 
-```
-0x8A85674D  r3=pQueue  r4=pData  r5=isBlocking=3   r7=1280  r8=720   <- 一帧视频的描述符
-```
+接下来按优先级：
 
-现在它只回 `CELL_OK`、什么都不写：生产者以为推成功，SPU 消费者永远饿死。
-`libs/spurs/cellSpurs.c` 的 `_cellSpursLFQueueInitialize()` 已经把 guest 侧队列头
-反出来了（`+0x00 pop1 / +0x08 push1 / +0x0C ring 模数 / +0x10 size / +0x14 depth / +0x18 buffer / +0x70 eaSignal`），
-缺的就是 push 本体。完整的 `CellSyncLFQueue` 布局与 push/pop 语义在 RPCS3 的
-`rpscs3/Emu/Cell/Modules/cellSync.cpp`（`_cellSyncLFQueuePushBody` / `GetPushPointer` /
-`CompletePushPointer`）与 `cellSync.h`（`struct CellSyncLFQueue`）。要点已抄进 FINDINGS 第四十八轮。
-
-先只实现 **PPU2SPU（direction=2）** 一条路：容量判定 → 写环形缓冲 → 推进 `h5`。
-`h5` 一旦推进，SPU 侧的 `(W1-W0) mod 2*W3` 就能看到新元素。
-验证判据：`grep -c "fd=150"` 应明显超过 3，`total=` 继续增长，画面从黑变出影片。
+1. **查 `h8` 为什么是 1**：`GCM_LFQDBG=1` 的每秒 dump 里看 `h8` 从哪一刻变 1。
+   `_cellSpursLFQueueInitialize()` 的 `vm_write32(q+0x0C, depth)` 会把它写成 `depth`，
+   但 `GCM_LFQ_MODULUS=0` 关掉之后 `w0C` 仍是 1 —— 所以还有第二个写入点。
+2. **补 `push2` 占用位图**（+0x30）：按 RPCS3 `_cellSyncLFQueueCompletePushPointer`
+   的 step==1 情形写一次，看 `h1` 是否开始前进。这是最小可判的一步。
+3. **`cellSpursLFQueueAttachLv2EventQueue` 现在是空壳**：它该把 `m_eq_id`（+0x7C）
+   记下来，出队时唤醒对应的事件队列。如果 SPU 侧靠事件而不是轮询，这里必须补。
 
 ### 2. 顺手补 `cellRescVideoOutResolutionId2RescBufferMode`（`0xD1CA0503`）
 

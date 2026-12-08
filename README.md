@@ -22,7 +22,7 @@
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
-| 菜单（G2） | ⏳ 卡在序章影片 | 输入链路已验证（`PAD_DBG=1` 能看到 CROSS/START 到达 guest）；`movie.sfd` 只读 3 MB 就停（三次运行读数逐字节相同 `total=8075338`），嫌疑是未实现的 `_cellSpursLFQueuePushBody`（FINDINGS 第四十八轮） |
+| 菜单（G2） | ⏳ 卡在序章影片解码 | 输入链路已验证（`PAD_DBG=1` 能看到 CROSS/START 到达 guest）。`_cellSpursLFQueuePushBody` 已实现（`patches/0011`），影片读数 3→4 MB，但 SPU 消费者仍不 pop（`h1` 恒 0）→ 下一个动作是补 `push2` 占用位图（FINDINGS 第四十八/四十九轮） |
 
 ## 目录结构
 

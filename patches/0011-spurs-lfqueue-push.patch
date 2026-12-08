@@ -1,0 +1,179 @@
+diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
+index 1d3c727..a9555df 100644
+--- a/libs/spurs/cellSpurs.c
++++ b/libs/spurs/cellSpurs.c
+@@ -3542,7 +3542,16 @@ s32 _cellSpursQueueInitialize(u64 spurs_ea, u64 taskset_ea, u64 queue_ea,
+      *   +0x10 u64 buffer    +0x18 u32 eventPort (0xFFFFFFFF = none)
+      *   +0x1C u32 direction (+0x70 u64 eaTaskset) */
+     vm_write32(q + 0x08, size);
+-    vm_write32(q + 0x0C, depth);
++    /* GCM_LFQ_MODULUS=0: skip this. +0x0C is push1's high half, i.e. h7 AND
++     * h8 sit inside it (h7 at 0x0C, h8 at 0x0E), so writing `depth` there
++     * seeds h8 = depth -- with depth 1 the queue starts out looking FULL to a
++     * producer that follows the CellSyncLFQueue protocol. That write was added
++     * when no producer existed at all ("the queue looked permanently empty");
++     * now that _cellSpursLFQueuePushBody really pushes, the occupancy has to
++     * come from h8/h1, so this is switchable. */
++    { static int mod = -1;
++      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '0') ? 0 : 1; }
++      if (mod) vm_write32(q + 0x0C, depth); }
+     vm_write64(q + 0x10, (u64)(uint32_t)buffer_ea);
+     vm_write32(q + 0x18, 0xFFFFFFFFu);
+     vm_write32(q + 0x1C, direction);
+@@ -4188,6 +4197,127 @@ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+     return CELL_OK;
+ }
+ 
++/* _cellSpursLFQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
++ *
++ * The PPU side of a SPURS lock-free queue. This one CANNOT be faked: the
++ * consumer is recompiled SPU code that reads the queue out of main memory
++ * itself, so the bytes have to move. Answering CELL_OK without writing
++ * anything tells the producer it succeeded while the consumer never sees an
++ * element -- Initial D (BLAS50053) pushes a 16-byte video-frame descriptor
++ * into a depth-1 PPU2SPU queue once per frame and its Sofdec decoder then
++ * starves: the opening movie reads three 1 MB chunks and stops for good.
++ *
++ * Layout of the header (see _cellSpursLFQueueInitialize above, which writes it,
++ * and RPCS3's struct CellSyncLFQueue, which is the same object on hardware):
++ *
++ *   +0x00  u16 h1/h2/h3/h4   pop  side: h1 = completed pops, h4 = reserved
++ *   +0x08  u16 h5/h6/h7/h8   push side: h5 = completed pushes, h8 = reserved
++ *   +0x10  u32 size          bytes per element
++ *   +0x14  u32 depth         slots
++ *   +0x18  u64 buffer        ring base (bit0 set only for ANY2ANY queues)
++ *   +0x24  u32 direction     CELL_SYNC_QUEUE_PPU2SPU == 2
++ *
++ * Ring arithmetic is RPCS3's (_cellSyncLFQueueGetPushPointer /
++ * CompletePushPointer): both indices live in [0, 2*depth), occupancy is
++ * (h8 - h1) mod 2*depth, the element goes to slot (pos >= depth ? pos - depth
++ * : pos), and a completed push advances h5 by the same step it reserved h8 by.
++ * Only step == 1 is implemented, which is what a title that pushes one element
++ * at a time produces; the 5-bit packed occupancy words (push2/pop2) that make
++ * multi-step reservations safe are not touched.
++ *
++ * GCM_LFQDBG=1 dumps the header on change, so the SPU side's own h1 advance is
++ * visible and "we wrote it but nothing consumed it" is distinguishable from
++ * "we never wrote it". */
++s32 _cellSpursLFQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking)
++{
++    if (!queue_ea || !data_ea) return CELL_SPURS_TASK_ERROR_NULL_POINTER;
++    const u32 q = (u32)queue_ea;
++    const u32 size  = vm_read32(q + 0x10);
++    const u32 depth = vm_read32(q + 0x14);
++    const u64 buf64 = vm_read64(q + 0x18);
++    if (!size || !depth || size > 4096u || depth > 256u) return CELL_SPURS_TASK_ERROR_INVAL;
++    const u32 buffer = (u32)(buf64 & ~1ull);
++    if (!buffer) return CELL_SPURS_TASK_ERROR_INVAL;
++    const u32 ring = 2u * depth;
++
++    static int dbg = -1;
++    if (dbg < 0) dbg = getenv("GCM_LFQDBG") ? 1 : 0;
++
++    /* Reserve a slot. Bounded even when blocking: a guest thread that spins
++     * here forever under a stalled consumer would hide the stall behind a
++     * hang instead of a log line. */
++    u32 pos = 0, waited = 0;
++    for (;;) {
++        const u32 h8 = vm_read16(q + 0x0E);
++        const u32 h1 = vm_read16(q + 0x00);
++        u32 used = (h8 + ring - (h1 % ring)) % ring;
++        if (used < depth) { pos = h8 % ring; break; }
++        if (!isBlocking) return CELL_SPURS_TASK_ERROR_AGAIN;
++        if (waited >= 200) {
++            if (dbg) {
++                static int nd = 0;
++                if (nd++ < 6)
++                    fprintf(stderr, "[lfq] FULL q=0x%08X depth=%u "
++                            "h5=%u h8=%u h1=%u h4=%u h7=0x%04X w0C=0x%08X%c",
++                            q, depth, vm_read16(q + 0x08), vm_read16(q + 0x0E),
++                            vm_read16(q + 0x00), vm_read16(q + 0x06),
++                            vm_read16(q + 0x0C), vm_read32(q + 0x0C), 10);
++            }
++            static int warned = 0;
++            if (PS3_LOG_FIRST(warned, 4))
++                fprintf(stderr, "[cellSpurs] LFQueue push: no room after 200 ms "
++                        "(q=0x%08X depth=%u h8=%u h1=%u) -- consumer is not "
++                        "draining%c", q, depth, h8, h1, 10);
++            return CELL_SPURS_TASK_ERROR_AGAIN;
++        }
++        waited++;
++#ifdef _WIN32
++        Sleep(1u);
++#else
++        { struct timespec ts = { 0, 1000000L }; nanosleep(&ts, NULL); }
++#endif
++    }
++
++    /* Element bytes are guest bytes: copy verbatim, no byte swap. */
++    const u32 slot = (pos >= depth) ? (pos - depth) : pos;
++    memcpy(vm_base + buffer + slot * size, vm_base + (u32)data_ea, size);
++
++    /* Complete the push: advance the completed counter by one step, then the
++     * reserved position. Release ordering so the slot lands before the
++     * consumer can observe the counter (the SPU does GETLLAR on the line). */
++    const u32 h5 = vm_read16(q + 0x08);
++    vm_write16(q + 0x08, (u16)((h5 + 1u) % ring));    /* h5: completed pushes */
++    __atomic_thread_fence(__ATOMIC_RELEASE);
++    vm_write16(q + 0x0E, (u16)((pos + 1u) % ring));   /* h8: next free slot   */
++
++    if (dbg) {
++        /* Dump the WHOLE header, once a second. Which words the SPU consumer
++         * writes is the whole question: we push, h1 never advances, and the
++         * only way to tell "it never looks" from "it looks and rejects" is to
++         * see which bytes it touches. */
++        static unsigned long long t_last = 0;
++        extern unsigned long long ps3_ms_now(void);
++        const unsigned long long now = ps3_ms_now();
++        if (now - t_last >= 1000ull) {
++            t_last = now;
++            fprintf(stderr, "[lfq] q=0x%08X size=%u depth=%u dir=%u hdr:",
++                    q, size, depth, vm_read32(q + 0x24));
++            for (u32 o = 0; o < 128; o += 16)
++                fprintf(stderr, " %03X:%08X,%08X,%08X,%08X", o,
++                        vm_read32(q + o), vm_read32(q + o + 4),
++                        vm_read32(q + o + 8), vm_read32(q + o + 12));
++            fprintf(stderr, "%c", 10);
++            fprintf(stderr, "[lfq]   cell:");
++            for (u32 o = 0; o < size && o < 64; o += 16)
++                fprintf(stderr, " %08X,%08X,%08X,%08X",
++                        vm_read32(buffer + o), vm_read32(buffer + o + 4),
++                        vm_read32(buffer + o + 8), vm_read32(buffer + o + 12));
++            fprintf(stderr, "%c", 10);
++        }
++    }
++    return CELL_OK;
++}
++
+ s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea)
+ {
+     static int _n = 0;
+diff --git a/libs/spurs/cellSpurs.h b/libs/spurs/cellSpurs.h
+index 1f1fff0..e8d06c2 100644
+--- a/libs/spurs/cellSpurs.h
++++ b/libs/spurs/cellSpurs.h
+@@ -321,7 +321,11 @@ s32 cellSpursQueueAttachLv2EventQueue(u64 queue_ea);
+ s32 cellSpursQueueSize(u64 queue_ea, u64 size_ea);
+ s32 _cellSpursLFQueueInitialize(u64 owner_ea, u64 queue_ea, u64 buffer_ea,
+                                 u32 size, u32 depth, u32 direction);
+-s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea);
++
++/* PPU side of a SPURS lock-free queue push: writes one element and advances the
++ * queue's own push counters. The consumer is recompiled SPU code reading main
++ * memory, so this cannot be a stub -- see cellSpurs.c. */
++s32 _cellSpursLFQueuePushBody(u64 queue_ea, u64 data_ea, u32 isBlocking);s32 cellSpursLFQueueAttachLv2EventQueue(u64 queue_ea);
+ s32 cellSpursGetJobChainId(u64 jc_ea, u64 id_out_ea);
+ 
+ s32 cellSpursEventFlagSet(CellSpursEventFlag* eventFlag, u16 bits);
+diff --git a/tools/nid_database.py b/tools/nid_database.py
+index 84c8db0..2154dce 100644
+--- a/tools/nid_database.py
++++ b/tools/nid_database.py
+@@ -291,6 +291,7 @@ _BUILTIN_FUNCTIONS: list[tuple[str, str]] = [
+     ("cellSpurs", "cellSpursQueueTryPopBody"),
+     # SPURS LFQueue
+     ("cellSpurs", "_cellSpursLFQueueInitialize"),
++    ("cellSpurs", "_cellSpursLFQueuePushBody"),
+     ("cellSpurs", "cellSpursLFQueuePush"),
+     ("cellSpurs", "cellSpursLFQueuePop"),
+     ("cellSpurs", "cellSpursLFQueueAttachLv2EventQueue"),
