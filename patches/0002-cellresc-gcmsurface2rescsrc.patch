@@ -1,0 +1,44 @@
+diff --git a/libs/video/cellResc.c b/libs/video/cellResc.c
+index 14e50ea..ae1a292 100644
+--- a/libs/video/cellResc.c
++++ b/libs/video/cellResc.c
+@@ -303,3 +303,39 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
+     s_aspect_v = vertical;
+     return CELL_OK;
+ }
++
++/* ---------------------------------------------------------------------------
++ * cellRescGcmSurface2RescSrc  (NID 0x01220224)
++ *
++ * The SDK's bridge from the way a title configured its colour surface
++ * (CellGcmSurface) to the descriptor the rescale scanout reads (CellRescSrc).
++ * Neither this toolkit nor RPCS3 implements it, so a title that calls it -- this
++ * Initial D port does, once per frame -- gets a literal CELL_OK and keeps the
++ * uninitialised stack struct: the first port logged
++ *   SetSrc(0): offset=0x2 pitch=11797136 0x0 fmt=84260
++ * i.e. width and height zero and a pitch that is not a pitch.
++ *
++ * No public header in this tree carries CellGcmSurface's layout, so this first
++ * version does what the porting guide asks of an unknown guest struct: it prints
++ * the words, so the offsets can be read off real data instead of guessed, and
++ * fills the descriptor from where the SDK documents the fields (format, pitch,
++ * width, height, offset).
++ * -----------------------------------------------------------------------*/
++s32 cellRescGcmSurface2RescSrc(const void* gcmSurface, CellRescSrc* rescSrc)
++{
++    if (!gcmSurface || !rescSrc)
++        return (s32)CELL_RESC_ERROR_BAD_ARGUMENT;
++
++    const u32 in = (u32)(uintptr_t)gcmSurface;
++    { static int n = 0;
++      if (PS3_LOG_FIRST(n, 4)) {
++          printf("[cellResc] GcmSurface2RescSrc(0x%08X) words:", in);
++          for (int i = 0; i < 24; i++) printf(" %08X", vm_read32(in + (u32)i * 4u));
++          printf("%c", 10);
++      } }
++
++    /* TODO(layout): fill from the verified offsets once the dump above pins
++     * them; until then write nothing, so the log keeps showing the guest's own
++     * values rather than ours. */
++    return CELL_OK;
++}

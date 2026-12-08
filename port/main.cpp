@@ -222,7 +222,9 @@ static void id_dump_vram(void)
     static unsigned long long t0 = 0;
     unsigned long long now = GetTickCount64();
     if (!t0) { t0 = now; return; }
-    if (now - t0 < 6000) return;
+    { static long ms = -1;
+      if (ms < 0) { const char* m = getenv("ID_DUMP_VRAM_MS"); ms = m ? atol(m) : 6000; }
+      if (now - t0 < (unsigned long long)ms) return; }
     char offs[32] = {0}; unsigned w = 0, h = 0, pitch = 0; char path[260] = {0};
     if (sscanf(e, "%31[^,],%u,%u,%u,%259s", offs, &w, &h, &pitch, path) != 5) return;
     long off = strtol(offs, NULL, 0);
