@@ -2355,3 +2355,40 @@ SetConvertAndFlip 正常，[live-draw] frame 7000+，无 device removed
 1. 用 `-DID_SWAP_BUFFERS=1` 编译一版，跑 `play.bat`，看菜单还闪不闪；
 2. 若闪 → 双缓冲不是原因，回去查 present 的拷贝时机（fence）；
 3. 若不闪 → 双缓冲是原因，正式修法是把内容**同时写进两个 backbuffer**（而不是退化成单缓冲）。
+
+---
+
+## 第六十五轮：fence 同步这条也排除了 —— 白帧是**面里的内容**，不是"没写过的 backbuffer"
+
+把 present 的真实代码读完了（`rsx_live_draw_present` 尾部）：
+
+```c
+ID3D12Resource* srcimg = presented_surface->tex;
+const u32 bbi = g.swap->GetCurrentBackBufferIndex(g.swap);
+...
+g.list->ResourceBarrier(2, bar);            /* src: RT->COPY_SOURCE, bb: PRESENT->COPY_DEST */
+g.list->CopyResource(bb, srcimg);
+...
+ld_flush(LD_FLUSH_PRESENT);                 /* <- 这里会 ExecuteCommandLists + Signal + 等 fence */
+Present(g.swap, 1, 0);                      /* 带 vsync */
+```
+
+而 `ld_flush()` 的实现是：`Close` → `ExecuteCommandLists` → `Signal(fence, v)` →
+**`GetCompletedValue` 检查 + `SetEventOnCompletion` 等到完成**。
+也就是说**拷贝在 Present 之前确实等到了 GPU 完成**。
+
+### 结论
+
+- **"present 时 backbuffer 还没写完"这个假设不成立** —— 拷贝是同步完成的；
+- 因此那块**白是 `presented_surface->tex` 里本来就有的内容**：
+  我们的 present 在游戏"把面清成白 → 再把 UI 画上去"两步之间发生了。
+- 这也和用户的第三条观测一致：**静止时也闪** —— 说明不是"切页过渡"，
+  而是**每一帧都存在一个"已清白、未画完"的中间态**，而 present 有时正好落在那里。
+
+### 下一步（范围已经很窄）
+
+1. 找到菜单帧里"清白"和"画 UI"分别对应 FIFO 里的哪些命令，以及 flip 标记的**相对位置**；
+   若 flip 标记在"画 UI"之前，就是 ours：present 太早。
+2. 修法候选：把 cellResc 的 flip **不用 FIFO 标记**、改成挂到 vblank tick 上
+   （现在 `patches/0013` 已经按 vblank 退 status，但 present 仍由标记触发）。
+   挂到 tick 上意味着"这一帧所有命令都执行完、下一个 vblank 才上屏"，与 hardware 一致。

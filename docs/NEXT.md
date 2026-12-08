@@ -32,7 +32,29 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 
 ## 当前优先级
 
-### 0. 菜单闪白：一次编译期 A/B 就能定案（FINDINGS 第六十四轮）
+### 0. 菜单闪白：fence 假设已排除，指向「present 落在清白与画 UI 之间」（FINDINGS 第六十五轮）
+
+读完 present 的真实代码：`CopyResource(bb, presented_surface->tex)` 之后调
+`ld_flush(LD_FLUSH_PRESENT)`，而 `ld_flush` 里是 `ExecuteCommandLists` + `Signal` +
+**等 fence 完成**。所以**拷贝在 Present 前已经同步完成**，
+"backbuffer 没写完"不成立。
+
+白是 `presented_surface->tex` **本来就有**的内容：present 落在游戏的
+"清成白 → 再画 UI" 两步之间。与用户"静止时也闪"一致 —— 每帧都有那个中间态。
+
+**下一步两条：**
+1. 找菜单帧里「清白」与「画 UI」在 FIFO 中的命令，以及 flip 标记的相对位置。
+   flip 标记若在「画 UI」之前 → **present 太早**，就是 ours。
+2. 修法候选：cellResc 的 flip 不再用 FIFO 标记触发，改成**挂到 vblank tick**
+   （`patches/0013` 已经让 status 按 vblank 退，但 present 仍由标记触发）。
+   挂 tick = "本帧命令全部执行完、下一个 vblank 才上屏"，与 hardware 一致。
+
+### 0b. 单缓冲 A/B 仍待确认（第六十四轮）
+
+`ID_SWAP_BUFFERS=1` 编译一版就能测；但既然 fence 已排除，"退化成单缓冲"多半不是正确修法，
+优先级降到这条之后。
+
+### 1. 菜单闪白 —— 历史分析：一次编译期 A/B 就能定案（FINDINGS 第六十四轮）
 
 `patches/0014` 把 swap-chain 缓冲数做成编译期开关 `ID_SWAP_BUFFERS`（默认 2）。
 临时用 1 缓冲编译跑过：**渲染正常、无设备错误、frame 7000+**，所以单缓冲可用。
