@@ -1336,3 +1336,20 @@ static inline int rsx_vertex_freq_plain(u32 frequency, u32 modulo)
 
 一句话总结这 47 轮：present 是第二层盖子（第四十三轮），
 顶点下标是第三层盖子（本轮），而前六轮追的 put/get 是被日志上限骗出来的假线索（第四十二轮）。
+
+### 第四十七轮补：`扫描源` 有像素，`guest 内存镜像` 仍然全黑（且不需要）
+
+用 `ID_DUMP_VRAM=0xA50000,1280,720,5120,...` 直读 guest 地址 `0xC0000000+0xA50000`：
+
+```
+guest VRAM 0xA50000: distinct=1 nonblack=0/921600      <- 仍然全黑
+[surf-dump] slot=1 0:0x00A50000 1280x720 nonblack=920930  <- GPU 那一面有像素
+```
+
+两者**不矛盾**，也不影响画面：上屏走的是 GPU render target（`ld_dump_surface_ppm`
+是 `CopyTextureRegion` 到 READBACK heap 回读），不是 guest 内存里的那份。
+guest 内存只有在**标题自己的 CPU/SPU 代码要读回**某些面时才必须同步 ——
+上游 `nv3089_engine_read()` 就是干这个的（按 blit 矩形回写），而本作从不读 `0xA50000`。
+
+所以结论写成准确的版本：**扫描源（上屏那一面）拿到了 GPU 渲染结果；
+guest 内存里的同址副本没有同步，但本作不需要它。**
