@@ -563,6 +563,26 @@ static void port_extension_stop_once(void)
     if (auto stop = port_extension()->stop) stop();
 }
 
+/* ID_WATCHDOG: see the call site in main(). wd_period is seconds. */
+static volatile long wd_period = 0;
+
+extern "C" void ppu_report_guest_lrs(void);
+extern "C" const char* g_hle_inflight[64];
+
+static DWORD WINAPI watchdog_thread(void*)
+{
+    for (;;) {
+        Sleep((DWORD)(wd_period * 1000));
+        fprintf(stderr, "[watchdog] ---- guest threads by lr ----%c", 10);
+        ppu_report_guest_lrs();
+        for (unsigned t = 0; t < 64u; t++)
+            if (g_hle_inflight[t])
+                fprintf(stderr, "[watchdog]   guest-tid %-3u inside %s%c",
+                        t, g_hle_inflight[t], 10);
+        fflush(stderr);
+    }
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -595,6 +615,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    { const char* wd = getenv("ID_WATCHDOG");
+      if (wd && *wd) wd_period = atol(wd); }
+
     derive_vfs_root(argv[1]);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
 
@@ -612,6 +635,23 @@ int main(int argc, char** argv)
     /* stop runs once at process exit, whichever path ends the run. */
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+
+    /* ID_WATCHDOG=<seconds>: every <n> seconds, print every guest thread's guest
+     * lr / r3 / sp with the frames above it, plus which HLE each thread is
+     * inside right now.
+     *
+     * This is the one view that answers "what is the title waiting for" when the
+     * stall is invisible to every other instrument: a thread parked in a
+     * lwmutex/lwcond, or in an infinite event-queue receive, never reaches a
+     * syscall the [WAIT] tracer prints, and the guest-PC sampler only ever sees
+     * ntdll. The toolkit's boot harness has this (tests/boot_main.cpp:
+     * dump_threads) and the port did not -- which is why a 10-minute stall on the
+     * opening movie could only be described as "nothing happens" instead of
+     * "thread 10 is parked in this receive". */
+    if (wd_period > 0) {
+        CreateThread(NULL, 256u * 1024, watchdog_thread, NULL, 0, NULL);
+        fprintf(stderr, "[watchdog] every %ld s%c", wd_period, 10);
+    }
 
     printf("\n[boot] dispatching entry OPD 0x%08X (stack top 0x%08X)\n\n",
            entry, STACK_TOP);

@@ -1553,3 +1553,86 @@ fd=150 读数：3 -> 4        total：8,075,338 -> 8,679,498     (+604,160 B)
 - 队列头完全不动 → 现在最该查的是**消费这条队列的 SPU 任务到底有没有被调度**，
   而不是继续补位图字段。下一步建议：从 `0x100D4D00` 这个 EA 反查 guest PPU 侧谁 `lwz` 它
   （IDA xref），以及 `_cellSpursLFQueueInitialize` 的第二个调用者是谁。
+
+---
+
+## 第五十轮：影片是**硬停**（10 分钟不动），并抓到了主线程卡在哪
+
+### 先钉死"不是慢，是停"
+
+10 分钟运行（无任何帧回读）：
+
+```
+fd=150 读数 = 3      total = 8,075,338      新文件 open = 163（与 110 秒那次相同）
+```
+
+十分钟里一次新读都没有、一个新文件都没打开。**这不是解码慢，是彻底停住。**
+
+### 新增关键仪表：`ID_WATCHDOG=<秒>`（`port/main.cpp`）
+
+工具包自带的 boot harness 有 `dump_threads()`（`tests/boot_main.cpp`），移植层却一直没有，
+所以之前的卡点只能描述成"什么都不动"。补上之后每 N 秒打印：
+
+- 每个 guest 线程的 **guest lr / r3 / sp**；
+- 该线程往上的**整条调用链**（`[GSTACK] chain: func_XXX+off ...`）；
+- 每个 guest 线程**当前停在哪个 HLE 里**（`g_hle_inflight`）。
+
+启动即生效：`set ID_WATCHDOG=25`。
+
+### 主线程（tid=1）的现场
+
+```
+[WATCHDOG] guest-tid 1   lr=0x00239E28  r3=0x000003E8 sp=0x0FEFF640
+   r28=0x00000500 r29=0xFFFFFFFF r31=0x100D4C80 r30=0x100A13E0
+chain: func_00239D7C+0x90 func_003CB320+0x54 func_0003FF1C+0xE3 func_002CFC74+0x38C
+       func_00132DBC+0x54 func_000C1ADC+0x34 ...
+```
+
+两条信息：
+
+1. `r31 = 0x100D4C80` —— 正好在**那个 SPURS lock-free 队列 `0x100D4D00` 下面 0x80 字节**。
+   主线程手里攥着的正是这条队列的宿主结构。
+2. `r3 = 0x3E8 = 1000` —— 下面那个 `linux_syscall` 的参数，单位 µs。
+
+### `sub_239D7C`：提交一个 job，然后永远轮询
+
+```c
+sub_4707DC(*a1);                        // 取锁
+sub_4707F8(*a1, &ctx);
+if (v20) {
+    sub_470814(*a1, 4 * a3, a4);
+    v11 = sub_470830(*a1, &ctx, a2);    // 提交（push 到队列）
+    if (v11) {
+        while (sub_47084C(v11) == 0)    // 完成了吗？
+            sys_timer_usleep(1000);     // 没有就睡 1 ms，永远睡下去
+    }
+}
+sub_470868(*a1);                        // 释放
+```
+
+`sub_47084C` 是个 28 字节 thunk（`JUMPOUT(0x3C0CE8)`），落在 `0x3C0xxx` 那段 ——
+和 `_cellSpursLFQueueInitialize` 的调用点（`sub_3C0D20`）是同一族代码。
+
+**所以链条是**：主线程把 job 推进 `0x100D4D00` 这条 LF 队列 → 每 1 ms 轮询一次完成标志
+→ **SPU 侧的消费者从来不 pop（`h1` 恒 0）** → 主线程永远醒不过来。
+
+这和第四十九轮"消费者一次都没动"的观测完全对上，也解释了为什么帧还在翻
+（翻帧在另一个线程）、pad 还在轮询、但流程一步不走。
+
+### 另外两个线程
+
+```
+guest-tid 3  cia=0x0085F420 lr=0x00425E28  r28=0xBEEDCAFE   chain: func_001C921C / func_00426EB8
+guest-tid 4  cia=0x0085F420 lr=0x001C92F0  r28=0xBEEDCAFE   chain: func_00425D00 / func_001C921C
+```
+
+两个 worker 停在**同一个 guest PC `0x85F420`**、同样的 `r28=0xBEEDCAFE` 哨兵 ——
+它们在自己的等待原语里空转，没有活干。这进一步支持"消费者团队没有被唤醒"。
+
+### 更正上一轮的一条"教训"
+
+第四十八轮我写过"`printf` 行在 taskkill 时会丢（stdout 块缓冲）"。**这是错的**：
+`port/main.cpp` 在启动时做了 `setvbuf(stdout, NULL, _IONBF, 0)`（注释还写着
+"unbuffered: do not lose prints on a kill"）。所以 `[live-draw] frame N` 这些 printf
+行在 kill 之后是完整的。上一轮据此判断帧号时被别的东西误导了（很可能是
+`LD_FRAME_DUMP` 的回读让它跑得极慢），不是缓冲问题。**以本更正为准。**

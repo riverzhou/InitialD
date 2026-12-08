@@ -36,37 +36,26 @@ set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出�
 
 ## 下一步（按顺序）
 
-### 1. ~~落地 `_cellSpursLFQueuePushBody`~~ 已完成（`patches/0011`），但消费者不取
+### 1. 已定位到**主线程卡在哪**（FINDINGS 第五十轮）
 
-已实现并注册（未实现导入 6 → 5），第一次推送确实让影片多读了一个 1 MB 块
-（`total` 8,075,338 → 8,679,498）。但之后永远 "no room"：`h8=1 h1=0` 不动，
-**SPU 消费者一次都没 pop**（FINDINGS 第四十九轮）。
+```
+guest-tid 1  lr=0x00239E28  r31=0x100D4C80（正是 LF 队列 0x100D4D00 的宿主结构）
+chain: func_00239D7C <- func_003CB320 <- func_0003FF1C <- func_002CFC74
+主线程在 sub_239D7C 里：push 一个 job -> while(!done) sys_timer_usleep(1000)
+```
 
-接下来按优先级：
+`h1` 恒 0 = **SPU 侧消费者从不 pop**。所以下一步不是改队列协议字段，而是回答
+**"消费这条队列的 SPU 任务为什么没被调度"**。
 
-1. **查 `h8` 为什么是 1**：`GCM_LFQDBG=1` 的每秒 dump 里看 `h8` 从哪一刻变 1。
-   `_cellSpursLFQueueInitialize()` 的 `vm_write32(q+0x0C, depth)` 会把它写成 `depth`，
-   但 `GCM_LFQ_MODULUS=0` 关掉之后 `w0C` 仍是 1 —— 所以还有第二个写入点。
-2. ~~补 `push2` 占用位图~~ **先别做**：墙钟采样显示整个队列头两次采样逐字节相同、
-   `h1` 全程 0 —— 消费者连"看一眼再拒绝"都没有，补位图字段很可能白费。
-   先回答"消费这条队列的 SPU 任务有没有被调度"（FINDINGS 第四十九轮补）。
-3. **`cellSpursLFQueueAttachLv2EventQueue` 现在是空壳**：它该把 `m_eq_id`（+0x7C）
-   记下来，出队时唤醒对应的事件队列。如果 SPU 侧靠事件而不是轮询，这里必须补。
+三条可直接上手的具体线索：
 
-### 2. 顺手补 `cellRescVideoOutResolutionId2RescBufferMode`（`0xD1CA0503`）
+1. `sub_470830` 是"提交"、`sub_47084C`(=`JUMPOUT(0x3C0CE8)`) 是"完成检查"，
+   都在 `0x470xxx / 0x3C0xxx`。反编译 `0x3C0CE8` 那段（IDA 没识别成函数，
+   从 `sub_3C0D20` 往前找边界）看它读的是哪个字段判"完成"。
+2. `_cellSpursLFQueueInitialize` 的 `owner_ea = 0x1147C380`（taskset），
+   `+0x70 eaSignal` 也写的它。查这个 taskset 里到底有几个 task、它们等的是
+   SPURS 事件标志还是 lv2 事件队列。`cellSpursLFQueueAttachLv2EventQueue` 现在是空壳
+   （只打印），如果消费者靠事件唤醒，这里必须补。
+3. 两个 worker（tid 3/4）停在同一个 guest PC `0x85F420`、`r28=0xBEEDCAFE` 哨兵：
+   反查 `0x85F420` 是什么等待原语、由谁唤醒。
 
-它必须**写出**一个 buffer mode；现在 faked OK 留了个未初始化的输出。参考 RPCS3
-`cellResc.cpp:72`（`cellRescVideoOutResolutionId2RescBufferMode`）。
-
-### 3. 之后才是菜单
-
-影片过了才会出现标题画面。那时用 `PAD_FILE` 做闭环导航（写入掩码即可按键，
-菜单会自动重复长按，`echo 0x0040 4 > pad.txt` 表示 DOWN 按 4 次报告）。
-
-## 别再做的事
-
-- 不要再用 `LD_FRAME_DUMP` 观测进度（GPU 回读会把整局拖到 ~4 fps），
-  要观测后期请用 `LD_FRAME_DUMP_FROM=<帧号>`。
-- 不要相信 `printf` 写的日志行（taskkill 时 stdout 缓冲会丢）；
-  只信 `fprintf(stderr, ...)`。
-- `LD_FORCE_GREEN` / `LD_NO_DEPTH` / `PAD_AUTOPRESS` 之类的开关在 G1 阶段已排查干净。
