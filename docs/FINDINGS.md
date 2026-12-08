@@ -2169,3 +2169,29 @@ guests VM 映射完 / `ppu_load_elf` 完 / 1.3 GB 提升函数表注册完 / HLE
   同时把窗口标题设成 `Initial D EXTREME STAGE -- loading`。
   渲染一开始，那个每秒刷新 FPS 的标题就会把它覆盖掉。
   选用 #1A1A1E 而不是黑或白：一眼能看出"窗口活着但还没内容"，不会被误当成画面输出。
+
+### 第六十一轮补：闪烁的候选一（present 取错面）**已被排除**
+
+不用帧回读，直接数日志（回读会把帧率拖到 12 fps，本来就抓不到真实闪烁）：
+
+```
+100 秒运行：
+  [live-draw] flip 0 has no registered/rendered scanout; falling back to current surface 0   × 2
+  [live-draw] frame present skipped: no color surface                                      × 0
+  SetConvertAndFlip 正常，[live-draw] frame 5856
+```
+
+present **没有**周期性回落到错误的面（100 秒里只有 2 次，而且都在启动早期）。
+所以"上屏时取错了面"不是浅闪的原因。
+
+剩下两个候选（都还没有证据，别急着改）：
+
+1. **渲染面 == 扫描面**（单缓冲）：`SetSrc(0)` 24,822 次全指 `0xA50000`，
+   而 display buffer 0 也是 `0xA50000`。GPU 一边写一边被扫描 → 半新半旧的帧。
+   要证：把 present 的那次拷贝用 fence 等它完成（或对比"拷贝完成时刻"与"下一帧开始"），
+   如果闪烁消失/减弱，就是这个。
+2. **没有帧率配平**：`cellRescGetFlipStatus` 直接返回"完成"，
+   游戏可以比 present 更快地 flip，多出来的 flip 被丢弃 → 视觉上就是跳帧/闪烁。
+   要证：`GCM_FLIPCOUNT=1` 看 flip 的实际节奏是否稳定在 60 Hz。
+
+（回归检查：加了 boot mask 之后 `SetConvertAndFlip` 正常、`frame 5856`、未新增 HLE 缺口。）

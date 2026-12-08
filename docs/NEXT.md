@@ -36,7 +36,21 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 `patches/0012-boot-mask.patch` 在这段时间把窗口清成炭灰 + 标题写 `loading`。
 **加速没有空间**：那几秒是游戏逻辑，除非把 `work/game` 放到更快的盘上（值得一试）。
 
-### 1. 修闪烁：先量，再改（FINDINGS 第六十轮）
+### 1. 修闪烁：候选一已排除（FINDINGS 第六十一轮补）
+
+数日志（不用回读）：100 秒里 `no registered/rendered scanout` 只出现 **2 次**（都在启动早期），
+`frame present skipped` **0 次** —— present 没有周期性取错面，候选一排除。
+
+剩下两个候选，按可证伪排序：
+
+1. **渲染面 == 扫描面**（单缓冲）：`SetSrc(0)` 全指 `0xA50000`，display buffer 0 也是它。
+   验证：让 present 的那次 GPU 拷贝在 flip 点**同步完成**（加 fence 等待），
+   闪烁减弱即为它 → 修法就是"拷贝后等完成"或"双缓冲"。
+2. **没有帧率配平**：`GCM_FLIPCOUNT=1` 看 flip 节奏是否真在 60 Hz、有没有被丢弃。
+
+**别再用 `LD_FRAME_DUMP_EVERY=1` 抓闪烁** —— 回读把帧率压到 12 fps，测量本身破坏了被测对象。
+
+：先量，再改（FINDINGS 第六十轮）
 
 连续帧回读已验证可行（一次 891 帧）。上一轮窗口选错（`frame_%06u` 是 **dump 序号**，
 不是 `g_ld_frames`；`LD_FRAME_DUMP_FROM` 比的是后者）。
