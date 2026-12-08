@@ -568,3 +568,30 @@ Release 跑到影片阶段后，把日志里所有 `sys_ppu_thread_create` 的�
 下一步：用 `PS3_HLE_TOP` 把窗口放大到能看到**所有 tid**（现在只捞到 tid=1），
 重点是那 4 个 `CriDelegatePs3ppu` 和 `cri_adxm_fs_proc` 在等哪个 HLE 调用；
 若都停在 `sys_event_queue_receive` / 信号量上，说明是某个事件源没被触发。
+
+### G1 第十七轮：卡点收敛到两个等待对象
+
+统计 Release 跑到影片阶段最后一段（约 75 秒）的所有阻塞点：
+
+```
+1083 次  semaphore_wait(sem=4)
+  11 次  event_queue_receive(q=2)
+```
+
+最后 200 行里两者都还在出现（4 次 sem=4、6 次 q=2），说明**没有真正的死锁**，
+而是"主线程在一个帧循环里等 sem=4 + 等 q=2 的事件"。
+
+结合前面的结论：
+- `movie.sfd` 已打开、无 read；
+- 没有 Sofdec 读取线程；
+- 主线程每 5 秒 2.2 万次 `cellGcmGetControlRegister` 自旋。
+
+**最可能的真相**：游戏在等一个"影片解码开始"的事件（或等某个初始化的完成信号），
+而负责发出它的组件（CriSr 的 PPU 侧驱动 / CriDelegatePs3ppu）没有跑起来。
+这已经不是渲染问题，而是 **CPRI Sofdec 初始化流程的某个环节没完成**。
+
+下一步（明确且最小）：
+1. 找 `sem=4` 的创建者（谁 create 了 4 号信号量、谁该 post）；
+2. 找 `q=2` 的事件队列的生产者，以及游戏在等哪个 event id；
+3. 用 IDA 反编译主线程在 `lr=0x00678AEC`（AddressToOffset 调用点）附近的循环，
+   确认它在等哪块内存被写。
