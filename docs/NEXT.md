@@ -75,6 +75,25 @@ frame 3456、0 次 d3d-fail —— **不掉帧、不报错**。
 已修：`cellPadGetInfo` 报 `status = CONNECTED|CUSTOM_CONTROLLER`（游戏包装函数要求 == 5）。
 **这一改之后画面仍不推进**，所以它只是必要条件，不是充分条件。
 
+## 闪烁：已在全速下否掉"清了没画"（FINDINGS 第八十六轮）
+
+新增 `ID_FLASHCOUNT=1`：present 时若 `last_clear_generation > last_draw_generation`
+就计一次"清了没画"。实测 **55/18181 = 0.3%**，且全部发生在早期；
+**菜单/角色名界面期间为 0**。=> 白闪不是"清了没画"。
+
+**不要再用落盘帧测白闪**：抓帧会把游戏压到 ~3 fps，现象就消失了
+（实测 17 帧连续画面完全一致）。要测就用零成本计数器。
+
+下一轮：统计上屏面 `last_write_kind` 的分布（DRAW/CLEAR/COPY/BLIT），
+看菜单期间是不是大量以 COPY/BLIT 收尾 —— 那是合成路径跟 2D 引擎抢时序的证据。
+
+## 名字界面（G3 的墙）
+
+`cellPadGetInfo` 540 次/秒（在轮询）、`cellKbGetInfo` 60 次/秒但从不 `cellKbGetData`、
+`cellSyncMutexTryLock` 无 BUSY、画面 `nonblack` 在 920514/920515 间跳（有动画）。
+`sub_D37E4` 是**设备变更检查器**（只比 vendor/product_id），不是按键路径。
+**按键走 `cellPadGetData`（PAD_DBG 就在它里面，确实被调用）**，但这一屏不响应。
+
 ## 下一轮（按信息量排序）
 
 1. **查 `sub_D37E4` 的比较逻辑**：它把 `CellPadInfo` 与上一次快照比较（`v13+12`、`v13+266`），

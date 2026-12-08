@@ -25,6 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'work', 'outs', 'frames_drive')
 PAD = os.path.join(ROOT, 'work', 'pad.txt')
 LOG = os.path.join(ROOT, 'work', 'run_drive.log')
+GATE = os.path.join(ROOT, 'work', 'dumpgate')
 
 START = 0x0008
 CIRCLE = 0x2000
@@ -125,11 +126,13 @@ def start_game():
         'set PAD_FILE=' + PAD,
         'set ID_KB_TYPE=ID',
         'set ID_WATCHDOG=25',
-        'set PS3_HLE_TOP=20',          # 名字输入走 USB 键盘（见 FINDINGS 82）
+        'set PS3_HLE_TOP=20',
+        'set ID_FLASHCOUNT=1',          # 名字输入走 USB 键盘（见 FINDINGS 82）
         'set LD_FRAME_DUMP=' + OUT,
         # 120: every dump allocates a fresh readback resource and waits on a
         # fence, so 8 put the game at 2.6 fps (round 79). 120 keeps ~58 fps.
         'set LD_FRAME_DUMP_EVERY=120',
+        'set LD_FRAME_DUMP_GATE=' + GATE,
         'start /b "" "' + exe + '" work' + os.sep + 'eboot' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
     ]
@@ -154,6 +157,7 @@ def main():
     last_kind = None
     t_print = time.time()
     name_step = 0
+    gate_open_at = 0.0
     try:
         while time.time() - t0 < args.seconds:
             time.sleep(3)
@@ -179,6 +183,15 @@ def main():
                 press(START)
             elif kind == 'menu':
                 press(CIRCLE)
+                # Dense capture of the menu: this is where the white flash was
+                # reported, and consecutive frames are what make it measurable.
+                if not os.path.exists(GATE):
+                    with open(GATE, 'w') as gf:
+                        gf.write('1')
+                    gate_open_at = time.time()
+                elif gate_open_at and (time.time() - gate_open_at) > 18:
+                    os.remove(GATE)
+                    gate_open_at = 0.0
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
