@@ -440,3 +440,24 @@ if (s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
 - 或者在 live draw 里给某个 draw 打一条"rasterized pixels = N"的统计
   （D3D12 没有 OC 计数器，最省事的替代是给 RT 加一个已知颜色的一次性 quad，
    证明光栅链路本身是活的）。
+
+### G1 阶段小结（第 8 轮，goal 轮次用尽）
+
+**已经打通的链路**（都有日志/截图证据）：
+
+1. ISO → 解包 → `EBOOT.elf` → lift（49,883 函数）→ 编译 726MB exe → 启动 60fps；
+2. `cellRescSetConvertAndFlip` → `cellGcmSetFlipCommand` → 真 present（`1 display buffer(s)`）；
+3. `RENDER_OFFSCREEN_FLIPS=1` 修掉"所有 flip 被 defer、render_frame 从不调用"；
+4. `ID_LIVE_DRAW=1` 接上 live draw：包全执行、零丢弃、纹理解码、56 fps。
+
+**未打通**：光栅化到像素。证据：主面 0xA50000 `draw_gen=3618` 但 `nonblack=0`；
+`LD_FORCE_VA` / `LD_FORCE_COL0` / `LD_FORCE_A1_OPAQUE` / `LD_FORCE_GREEN` 全部无效；
+唯一非黑的是两块 512×512 的 clear 结果 —— 说明 clear 写入正常、几何绘制不产出像素。
+
+**下一阶段的第一步（按性价比）**：
+
+1. `LD_DRAW_DUMP` 逐 draw 回读（本轮没跑通路径，注意：目录用纯反斜杠绝对路径，
+   且需要 CSV gate 打开）—— 找"哪一次 draw 之后目标面变黑"；
+2. 若所有 draw 都不产出像素：在 live draw 里插一个已知颜色的全屏 quad，
+   验证光栅链路本身（viewport/scissor/PSO 绑定）；
+3. 若 quad 能出像素：查 guest 的 VP 输出（裁剪空间坐标）与 viewport 变换。

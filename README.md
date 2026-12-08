@@ -19,7 +19,7 @@
 | SPU lift | ✅ 5 镜像全通过 | `build_spu_workloads.py --constructor` |
 | 工程编译 | ✅ `port/build/InitialD.exe`（726 MB, Debug） | clang-cl 21 + Ninja，约 3 分钟 |
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
-| 画面 | ❌ 全白，`draws: 0` | 主 surface `0xA50000` 被 GPU 画过但最终 2D blit 把零拷进去（见 FINDINGS） |
+| 画面 | ❌ 全黑（但渲染管线已跑通） | `draws: 10` / 56 fps / live-draw 零丢弃；主面 3618 次绘制仍全黑 → 卡在光栅化到像素这一环（见 FINDINGS 第十二轮） |
 
 ## 目录结构
 
