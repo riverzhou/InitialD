@@ -1,5 +1,5 @@
 diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
-index 3f20747..39ea9d3 100644
+index 3f20747..59924f3 100644
 --- a/libs/video/rsx_live_draw.c
 +++ b/libs/video/rsx_live_draw.c
 @@ -442,6 +442,9 @@ static const char* ld_fp_constant_mode_name(void)
@@ -183,7 +183,28 @@ index 3f20747..39ea9d3 100644
  
      const u32 vertex_stride =
          ld_vertex_compact_payload() ? used_layout.stride : VERT_STRIDE;
-@@ -9403,8 +9563,27 @@ void rsx_live_draw_present(u32 buffer_id)
+@@ -8513,6 +8673,20 @@ int rsx_live_draw_init(void* hwnd, u32 width, u32 height,
+             (HWND)hwnd, &scd, NULL, NULL, &sc1))) {
+         factory->lpVtbl->Release(factory); return -1;
+     }
++    /* The swap chain's background colour is what the compositor shows whenever
++     * no frame of ours is available (window uncovered, or a present that misses
++     * the composition pass). Its DEFAULT IS WHITE, which is exactly the reported
++     * "white frame inserted between good ones, even with nothing moving".
++     *
++     * Everything else was ruled out by measurement: the scan-out surface is
++     * always freshly DRAWN (draw=60 of 60, FINDINGS round 87) and never
++     * "cleared but not drawn" (55/18181, all early, round 86). */
++    {
++        const float bg[4] = {0.102f, 0.102f, 0.118f, 1.0f};
++        const HRESULT bg_hr = sc1->lpVtbl->SetBackgroundColor(sc1, bg);
++        fprintf(stderr, "[live-draw] swap-chain background colour -> dark grey "
++                "(was white by default) hr=0x%08lX%c", (unsigned long)bg_hr, 10);
++    }
+     sc1->lpVtbl->QueryInterface(sc1, &IID_IDXGISwapChain3, (void**)&g.swap);
+     sc1->lpVtbl->Release(sc1);
+     factory->lpVtbl->Release(factory);
+@@ -9403,8 +9577,27 @@ void rsx_live_draw_present(u32 buffer_id)
       * late scene, e.g. frames for a GIF, without thousands of early files). */
      static long dump_from = -1;
      if (dump_from < 0) { const char* e = getenv("LD_FRAME_DUMP_FROM"); dump_from = e ? atol(e) : 0; }
@@ -212,7 +233,7 @@ index 3f20747..39ea9d3 100644
      /* A flip names a registered display buffer. The current color target may
       * be an offscreen shadow/postprocess surface at that instant; copying it
       * caused a010 to present black despite executing the scene's draws. */
-@@ -9557,7 +9736,89 @@ void rsx_live_draw_present(u32 buffer_id)
+@@ -9557,7 +9750,89 @@ void rsx_live_draw_present(u32 buffer_id)
      bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
      g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
  
@@ -303,7 +324,7 @@ index 3f20747..39ea9d3 100644
  
      bar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
      bar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-@@ -9565,6 +9826,35 @@ void rsx_live_draw_present(u32 buffer_id)
+@@ -9565,6 +9840,49 @@ void rsx_live_draw_present(u32 buffer_id)
      bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
      g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
  
@@ -330,10 +351,24 @@ index 3f20747..39ea9d3 100644
 +                n_flash++;
 +            }
 +        }
++        /* Also record HOW each presented surface was last written. A flash that
++         * is not "cleared but not drawn" (round 86) has to come from the
++         * composition path, and this says whether the last thing to touch the
++         * scan-out surface was a draw, a 2D blit, or a copy. Still free. */
++        static unsigned kind_count[8];
++        if (target < g.n_surfaces) {
++            const unsigned k = g.surfaces[target].last_write_kind;
++            if (k < 8u) kind_count[k]++;
++        }
 +        if (g_ld_frames - last_report >= 60u) {
 +            last_report = g_ld_frames;
-+            fprintf(stderr, "[flash] %u/%u presents cleared-but-not-drawn "
-+                    "target=%u%c", n_flash, n_present, target, 10);
++            fprintf(stderr, "[flash] %u/%u cleared-not-drawn target=%u "
++                    "kinds: none=%u create=%u draw=%u clear=%u copy=%u blit=%u "
++                    "resolve=%u other=%u%c",
++                    n_flash, n_present, target,
++                    kind_count[0], kind_count[1], kind_count[2], kind_count[3],
++                    kind_count[4], kind_count[5], kind_count[6], kind_count[7], 10);
++            memset(kind_count, 0, sizeof(kind_count));
 +        }
 +    }
      ld_flush(LD_FLUSH_PRESENT);
