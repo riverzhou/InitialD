@@ -100,6 +100,12 @@ def classify(path):
     return 'other', nb, top
 
 
+def press_hold(mask, hold_reports=2000):
+    """Hold a mask for a long, explicit number of guest reports (no release)."""
+    with open(PAD, 'w') as f:
+        f.write('0x%04X %d\n' % (mask, hold_reports))
+
+
 def press(mask, hold_reports=40, release=True):
     """一次干净的短按：写掩码 -> 让游戏采到 -> 写 0 制造抬起边沿。
 
@@ -108,7 +114,6 @@ def press(mask, hold_reports=40, release=True):
     """
     with open(PAD, 'w') as f:
         f.write('0x%04X %d\n' % (mask, hold_reports))
-    if release:
         time.sleep(0.35)
         with open(PAD, 'w') as f:
             f.write('0x0000\n')
@@ -127,6 +132,7 @@ def start_game():
         'set ID_KB_TYPE=ID',
         'set ID_WATCHDOG=25',
         'set PS3_HLE_TOP=20',
+        'set PAD_DBG=1',
         'set ID_FLASHCOUNT=1',          # 名字输入走 USB 键盘（见 FINDINGS 82）
         'set LD_FRAME_DUMP=' + OUT,
         # 120: every dump allocates a fresh readback resource and waits on a
@@ -195,7 +201,19 @@ def main():
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
-                press(CIRCLE)
+                # LONG hold this time: 2000 guest reports is ~3.7 s at the pad's
+                # ~540 polls/s, so a widget layer polling at 60 Hz cannot miss
+                # the edge the way it can with a 40-report tap.
+                # ✕ 退回菜单已经证明这一屏**会响应输入**（实测 t=448s menu），
+                # 所以 ○ 的「次へ」是被"名字为空"拒绝的。剩下的问题是把焦点
+                # 移到字符格上再按 ○（默认焦点可能在"次へ"按钮上）。
+                # 序列：↑ 把焦点移到字符行 -> ○ 打开输入 -> 再 ○ 确认。
+                up_then_circle = [UP, CIRCLE, UP, CIRCLE, LEFT, CIRCLE, CIRCLE]
+                press(up_then_circle[name_step % len(up_then_circle)])
+                name_step += 1
+                if name_step % 7 == 1:
+                    print('[drive]   name entry: cycle %d' % name_step, flush=True)
+                continue
                 if name_step % 5 == 1:
                     print('[drive]   name entry: pressed CIRCLE x%d' % name_step,
                           flush=True)

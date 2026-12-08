@@ -87,7 +87,25 @@ frame 3456、0 次 d3d-fail —— **不掉帧、不报错**。
 下一轮：统计上屏面 `last_write_kind` 的分布（DRAW/CLEAR/COPY/BLIT），
 看菜单期间是不是大量以 COPY/BLIT 收尾 —— 那是合成路径跟 2D 引擎抢时序的证据。
 
-## 名字界面（G3 的墙）
+## 名字界面（G3 的墙）：**它会响应输入**（FINDINGS 第八十八轮）
+
+按 ✕（CROSS）能从名字界面**退回「新規作成／ロード」菜单**，再按 ○ 又进来 ——
+画面在两者之间来回切。所以这一屏不是死的，`cellPadGetData` 的掩码确实被用到了。
+之前"按什么都没反应"是误判：只是 ○（次へ）因名字为空被拒绝、方向键不移焦点。
+
+**问题收窄成一句话：怎么把名字输进去。**
+- 游戏从不调 `cellOskDialogLoadAsync`（软键盘不会开）；
+- 也从不调 `cellOskDialogInit`（只调了 `SetLayoutMode(5120)`）；
+- 只调 `cellKbGetInfo` 从不调 `cellKbGetData`。
+
+## 下一轮
+
+1. 查 `cellOskDialogInit` 为什么从未被调用 —— 游戏在 Init 前做了什么
+   （`cellSaveData` 那一段）；
+2. 到名字界面按 ○ 之后看 `[HLE]` 调用有没有变化（有 = ○ 触发了一条走到一半失败的路径）；
+3. 反查「次へ」按钮的动作表，看名字为空时走哪条分支。
+
+## 下一轮（按信息量排序）
 
 `cellPadGetInfo` 540 次/秒（在轮询）、`cellKbGetInfo` 60 次/秒但从不 `cellKbGetData`、
 `cellSyncMutexTryLock` 无 BUSY、画面 `nonblack` 在 920514/920515 间跳（有动画）。
