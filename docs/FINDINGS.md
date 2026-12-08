@@ -1017,3 +1017,32 @@ walker 的 get 永远不动 → `sub_410CB8` 永远等不到。
 
 验证方法：在 3285/2877 两处临时加一行日志（env 门控），跑 Release 60 秒，
 看 get 是否在增长、以及它停在哪个值上。
+
+### G1 第三十八轮（证实）：控制寄存器的 put/get 恒为 0，游戏用的是自己的命令缓冲
+
+`GCM_RECDBG=1` 跑 50 秒（Release + live draw），得到 21 条：
+
+```
+[REC<] tid=18324 cur-now=10100000 put=00000000 get=00000000 drained=10100000 spins=1
+[REC<] tid=18324 cur-now=10100000 put=00000000 get=00000000 drained=10100000 spins=11
+```
+
+三条关键读数：
+
+| 字段 | 值 | 含义 |
+|---|---|---|
+| `cur-now` | `0x10100000` | 游戏自己的命令缓冲（正是 `cellGcmInit(ioAddr=0x10100000)` 那块） |
+| `put` | **0** | GCM 控制寄存器里的 put **从未被写** |
+| `get` | **0** | 因此 get 也恒为 0 |
+| `drained` | `0x10100000` | walker 认为"已排空" |
+
+**结论（根因确认）**：游戏用 `cellGcmSetDefaultCommandBuffer` 把命令写进
+**自己的缓冲（0x10100000）**，put/get 维护在那个 `CellGcmContextData` 结构里；
+而运行时的 walker 只看**控制寄存器**（`GCM_CONTROL_GUEST_ADDR`），那里永远是 0。
+
+于是 `sub_410CB8` 里 `if (a2 != get)` 永远成立（get=0），
+每次 flush 都要 `sys_timer_usleep(30)` 等满 —— 这就是 0.5 Hz 的机械原因。
+
+修复方向：让 walker 在"游戏设置了 default command buffer"时，
+从那个 context（`cellGcmSetDefaultCommandBuffer` 的参数）读 put、并回写 get，
+而不是读写控制寄存器。这属于框架级通用修复，应做成 `patches/0006`。
