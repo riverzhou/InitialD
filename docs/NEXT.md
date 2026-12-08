@@ -47,3 +47,21 @@ sub_410CB8: if (a2 != get) do syscall(0x1E=30) while (...)              # IDA �
 - 其他用 `cellGcmSetDefaultCommandBuffer` 切缓冲的 title 可能受影响 → 补丁用 env 门控
   （`GCM_CTX_PUTGET=1`），默认关闭，验证后再考虑默认开。
 - 若 guest 的 put 落后于环形缓冲语义（回绕），需要同时处理 wrap（参考 3285 现有逻辑）。
+
+## 好消息（第四十轮补充）
+
+运行时**已经**有这份基础设施，补丁比原先估计的更小：
+
+```c
+static u32 s_gcm_ctx_out_ea = 0;   // cellGcmSys.c:449  "the title's own gCellGcmCurrentContext"
+```
+
+并且 `cellGcmSetupContext()` 在 722 行已经 `gwrite32(ctx_out_addr, cdata)` 把 ctx 写进 guest。
+
+所以 `patches/0006` 只剩两件事：
+
+1. 在 `cellGcmSetupContext` 里把 `s_gcm_ctx_out_ea` 赋值（如果还没赋）；
+2. 在 `gcm_rsx_process_fifo_unlocked()` 的首尾各调一次同步：
+   `ctx.put → 控制寄存器 put`、`控制寄存器 get → ctx.get`。
+
+即 **两处、约 15 行**，不需要重构那 5 个写入点。
