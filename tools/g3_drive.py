@@ -46,6 +46,16 @@ def classify(path):
             if r > 12 or g > 12 or b > 12:
                 nb += 1
     nb *= 64
+    # Title-screen test: the logo is a large saturated YELLOW mass around
+    # (250..950, 200..430). Mid-movie frames are dark or white and never have
+    # thousands of saturated-yellow pixels, which is what made the earlier
+    # classifier spam START during the movie.
+    yellow = 0
+    for y in range(200, 430, 6):
+        for x in range(250, 950, 6):
+            r, g, b = px[x, y]
+            if r > 170 and g > 140 and b < 110:
+                yellow += 1
     tr = tg = tb = n = 0
     for y in range(6, 46, 4):
         for x in range(0, w, 8):
@@ -57,6 +67,9 @@ def classify(path):
     tr //= n
     tg //= n
     tb //= n
+    if yellow > 300 and nb > 300000:
+        kind = 'title'
+        return kind, nb, (tr // max(n, 1), tg // max(n, 1), tb // max(n, 1))
     if nb < 2000:
         kind = 'black'
     elif nb < 200000:
@@ -84,7 +97,7 @@ def start_game():
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
         'set LD_FRAME_DUMP=' + OUT,
-        'set LD_FRAME_DUMP_EVERY=250',
+        'set LD_FRAME_DUMP_EVERY=8',
         'start /b "" "' + exe + '" work' + os.sep + 'eboot' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
     ]
@@ -107,6 +120,7 @@ def main():
     start_game()
     t0 = time.time()
     last_kind = None
+    t_print = time.time()
     cross_n = 0
     try:
         while time.time() - t0 < args.seconds:
@@ -114,14 +128,25 @@ def main():
             f = newest_frame()
             if not f:
                 continue
+            # Keep only the newest few: at EVERY=8 a long run would otherwise
+            # leave tens of thousands of 2.7 MB PPMs behind.
+            for old in sorted(glob.glob(os.path.join(OUT, 'frame_*.ppm')))[:-3]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
             try:
                 kind, nb, top = classify(f)
             except Exception:
                 continue
-            if kind != last_kind:
+            # Print on change AND every 15 s: a title that never changes kind
+            # looks identical to a hang when only changes are printed, which cost
+            # one round of not knowing whether the screen was frozen.
+            if kind != last_kind or (time.time() - t_print) >= 15:
                 print('[drive] t=%3ds %-10s nonblack=%-7d top=%s'
                       % (time.time() - t0, kind, nb, top), flush=True)
                 last_kind = kind
+                t_print = time.time()
             if kind == 'title':
                 press(START)
             elif kind == 'menu':
