@@ -124,7 +124,8 @@ def start_game():
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
         'set ID_KB_TYPE=ID',
-        'set ID_WATCHDOG=25',          # 名字输入走 USB 键盘（见 FINDINGS 82）
+        'set ID_WATCHDOG=25',
+        'set PS3_HLE_TOP=20',          # 名字输入走 USB 键盘（见 FINDINGS 82）
         'set LD_FRAME_DUMP=' + OUT,
         # 120: every dump allocates a fresh readback resource and waits on a
         # fence, so 8 put the game at 2.6 fps (round 79). 120 keeps ~58 fps.

@@ -3121,3 +3121,47 @@ do {
 `cellPadGetInfo` 是否还在 top-10 ——
 - 还在 → 游戏在轮询手柄却不用它，说明它的处理分支挂在别的东西上（去查 `sub_24D354` 的动作表）；
 - 不在 → 游戏已经停止轮询手柄，那它在等别的（线程/回调/同步），去查 `ID_WATCHDOG`。
+
+---
+
+## 第八十五轮：手柄的 `status == 5` 闸门 + 键盘只被"问在不在"、从不被读
+
+### 1. 游戏自己的 pad 包装函数要求 `status == 5`
+
+`cellPadGetInfo`（v1，NID 0x3AAAD464）在名字界面仍被调用 **540 次/秒**
+（`lr=0x000D3804`，落在 `sub_D37E4`）。反编译那个包装函数：
+
+```c
+if (sub_6CE340(v13) == 0) {                 /* v13 = CellPadInfo，648 字节 */
+    if (v13[0] != 0) {                      /* max_connect */
+        ...
+        if (*(_BYTE *)(v9 + 520) == 5) {    /* +0x208 = status[port] 必须是 5 */
+            ...比较按键是否变化...
+```
+
+`+0x208` 正是 `CellPadInfo.status[]`。**它要求 status 恰好等于 5**（= `CONNECTED(1) | CUSTOM_CONTROLLER(4)`，
+后者见 RPCS3 `pad_types.h`），而我们一直只报 1 → 这个包装函数**跳过所有端口**，
+于是"手柄在轮询、按键却不生效"。
+
+已改成 `CONNECTED | CUSTOM_CONTROLLER`（`patches/0010` 一并更新）。
+
+### 2. 键盘：只在问"在不在"，从不读数据
+
+`PS3_HLE_TOP=20` 显示名字界面期间：
+
+```
+10800 cellPadGetInfo   tid=1 lr=0x000D3804     <- 手柄在轮询
+ 2400 cellRescGcmSurface2RescSrc / SetSrc / cellSyncMutexTryLock / Unlock
+ 1200 cellRescGetFlipStatus / ResetFlipStatus / cellGcmGetLabelAddress
+```
+
+键盘侧：`cellKbGetInfo` **60 次/秒**，但**从来没有 `cellKbGetData`**。
+`cellKbInit` 已经把端口 0 标成 connected，所以"在不在"这个问题的答案是"在"。
+游戏拿到"键盘存在"之后**却不读数据** —— 说明它在等别的信号。
+
+（顺带确认：`cellSyncMutexTryLock` 的 BUSY 计数为 **0**，互斥锁没有泄漏。）
+
+### 3. 现状：屏幕在动，输入无效
+
+落盘帧的 `nonblack` 在 **920514 / 920515** 之间来回跳（差 1 个像素）——
+名字界面本身在闪光标/动画，**它活着**，就是不接受输入。
