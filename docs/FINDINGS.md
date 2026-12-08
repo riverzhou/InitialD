@@ -494,3 +494,24 @@ SPURS 任务 `image=3/image=4 dispatch HIT` 也在跑 —— 影片解码确实�
 2. 影片帧通常经 `cellGcm` 的 movie 合成路径上传（live-draw 统计里 `movie=0` 说明没走），
    确认游戏用的是哪条上传路径（2D blit？直接纹理？）；
 3. 若确认是 CriSr SPU 解码输出全零，再回到 SPU lift 的指令覆盖问题上。
+
+### G1 第十四轮：Release 构建 —— 到影片只要 45 秒，但影片仍然是黑的
+
+Debug（`-O0`）要 ~180 秒才打开 `movie.sfd`；改成 `CMAKE_BUILD_TYPE=Release` 后
+（`port/build_rel`，产物更小），**45 秒内就打开了 movie.sfd**，帧率 59.8 FPS。
+
+但画面依旧全黑，`draws: 9` 不变。
+
+两点结论：
+
+1. **之前"跑 75 秒还是黑"的判读是错的**——那时游戏还没到影片阶段。
+   正确的迭代基线应该是 **Release 构建 + 至少 60 秒**；Debug 构建会让人误判。
+2. 现在问题被牢牢锁在**影片播放（CRI Sofdec / CriSr）**这一段：
+   `movie.sfd` 已打开、SPURS 的 CriSr 任务在跑、但屏幕没有画面，
+   且 live-draw 统计里 `textures[cached=11]` 从头到尾不变
+   ——**没有新的影片帧纹理被创建**，说明解码结果没有进入渲染。
+
+下一步（明确）：
+- 追 `[fs] read` 在 fd 150 上的读取量与频率（判断解码器是否在被喂数据）；
+- 若在读但无纹理：查 YUV→RGB 上传路径（CRI 常用 `cellGcm` 的 movie 合成或自带 shader）；
+- 若无读取：查 CriSr 的解码线程卡在哪（`PS3_HLE_TOP` 看 tid 分布）。
