@@ -1255,3 +1255,84 @@ binds[white=0 real=8215 surf=12744]
 这一条排除了「非黑只是没回写 guest」的解释。
 
 现成的下一步开关：`RSX_VERTEX_DIAG_DIR=<dir>`（`ld_vertex_diag_emit`）。
+
+## 第四十七轮（根因，已修）：`frequency <= 1` 被当成 MODULO → 所有顶点塌成第 0 个
+
+**真根因找到了，一行。**
+
+第四十五轮的 `LD_VTX_TRACE` 逐顶点打印已经指出：主面每一代 6 顶点四边形的**四个顶点坐标全都一样**，
+都是 `(-1, -1, 0, 1)`。把 VRAM 环形缓冲（`0xC0000400`）原样 hexdump 出来，里面其实是**一个完整、正确的全屏四边形**：
+
+```
++0x000: -1.0  -1.0   0.0   0.0   0.0      <- v0 = (-1,-1,0)
++0x014:  1.0  -1.0   0.0   1.0   0.0      <- v1 = ( 1,-1,0)
++0x028:  1.0   1.0   0.0   1.0   1.0      <- v2 = ( 1, 1,0)
++0x03C: -1.0   1.0   0.0   0.0   1.0      <- v3 = (-1, 1,0)
+```
+
+数据是对的，取数也是对的（v0 读出来就是 `(-1,-1,0)`），但四个顶点的 **element 下标全是 0**：
+
+```
+refs: n_verts=4 n_refs=4 n_idx=0 n_arr=1 divider=0xFFFF base_index=0
+  ref0 vertex_id=0 -> element=0
+  ref1 vertex_id=1 -> element=0      <- 应该是 1
+  ref2 vertex_id=2 -> element=0      <- 应该是 2
+  ref3 vertex_id=3 -> element=0      <- 应该是 3
+a0{type=2 size=3 stride=20 loc=0 off=0x400 freq=1}   divider_mask=0xFFFF
+```
+
+`ps3recomp/libs/video/rsx_vertex_formats.h`：
+
+```c
+static inline int rsx_vertex_freq_plain(u32 frequency, u32 modulo)
+{
+    return frequency == 0 || (frequency == 1 && !modulo);   /* ← 错 */
+}
+```
+
+本作把 `NV4097_SET_FREQUENCY_DIVIDER_OPERATION (0x1FC0)` 写成 **0xFFFF**（所有属性都用 MODULO），
+而每个属性的 `frequency` 是 **1**。于是 `rsx_vertex_freq_plain(1, 1)` 返回假，落到
+`return vertex_id % frequency;` → `vertex_id % 1` → **恒为 0**。
+四个顶点全部指向第 0 个顶点 → 四边形退化 → 光栅化前就被丢掉 → 零像素。
+
+**RPCS3 的写法是反过来的**（`RSXThread.cpp:85-95`）：
+
+```cpp
+if (attrib.frequency <= 1) [[likely]] { freq_count = umax; _max_index = max_index; }
+else { if (attrib.modulo) { ... "Same as having no modulo" ... } ... }
+```
+
+即 **`frequency <= 1` 先判、且与 `modulo` 无关** —— 因为 `vertex % 1` 恒为 0，硬件不会这么干。
+
+修法（`patches/0008`，一行）：
+
+```c
+static inline int rsx_vertex_freq_plain(u32 frequency, u32 modulo)
+{
+    (void)modulo;
+    return frequency <= 1;
+}
+```
+
+### 结果：G1 达成，画面出来了
+
+同一套环境（`ID_LIVE_DRAW=1 GCM_CTX_PUTGET=1`）下：
+
+```
+[surf-dump] slot=1 0:0x00A50000 1280x720 nonblack=920930  draw_gen=7772   ← 之前恒 0
+[frame-dump] frame_000200.ppm 1280x720 nonblack=918244
+[frame-dump] frame_000400.ppm 1280x720 nonblack=920930
+```
+
+`nonblack=920930 / 921600` = **99.93% 的像素不是黑的**。落盘的三帧：
+
+| 帧 | 内容 |
+|---|---|
+| `frame_000400` | **cavia** 厂标（白底 + 红点 + 黑字） |
+| `frame_000600` | 日文字体授权声明（FontWorks / DynaFont） |
+| `frame_000900` | 「このゲームはフィクションです」注意画面 |
+
+日文字形渲染正确（不是方块、不是乱码）。**这就是真实游戏画面。**
+
+一句话总结这 47 轮：present 是第二层盖子（第四十三轮），
+顶点下标是第三层盖子（本轮），而前六轮追的 put/get 是被日志上限骗出来的假线索（第四十二轮）。

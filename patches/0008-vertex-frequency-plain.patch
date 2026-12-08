@@ -1,0 +1,23 @@
+diff --git a/libs/video/rsx_vertex_formats.h b/libs/video/rsx_vertex_formats.h
+index 8507deb..a69cfe4 100644
+--- a/libs/video/rsx_vertex_formats.h
++++ b/libs/video/rsx_vertex_formats.h
+@@ -55,7 +55,17 @@ static inline u32 rsx_vertex_attrib_size(u32 type, u32 num_components)
+  * trail drew a wedge across the screen. */
+ static inline int rsx_vertex_freq_plain(u32 frequency, u32 modulo)
+ {
+-    return frequency == 0 || (frequency == 1 && !modulo);
++    /* frequency <= 1 is the plain per-vertex case, and the MODULO/DIVIDE
++     * operation is irrelevant there -- `vertex % 1` is 0 for EVERY vertex, so
++     * letting a title that sets FREQUENCY_DIVIDER_OPERATION = 0xFFFF (all
++     * attributes modulo) fall through to the modulo branch collapses an
++     * entire vertex array onto element 0. RPCS3 does the same test the other
++     * way round: `if (attrib.frequency <= 1)` takes the no-modulo path before
++     * it ever looks at `attrib.modulo` (RSXThread.cpp:85-95, "Same as having
++     * no modulo"). Initial D renders every quad as four copies of vertex 0
++     * this way -- 6152 draws into the main surface, each a degenerate 6-vertex
++     * quad, and not one rasterised pixel. */
++    return frequency <= 1;
+ }
+ 
+ /* Resolve one attribute's element under

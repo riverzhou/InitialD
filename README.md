@@ -4,8 +4,8 @@
 （INITIAL D EXTREME STAGE，`BLAS50053`，日版）** 从 PS3 静态重编译成 Windows 原生程序：
 把 PPU 机器码翻成 C++、把 5 段 SPU 程序翻成 C、让游戏用自己的代码在 PC 上跑，而不是模拟指令。
 
-> 状态：**能编译、能启动、能跑 60 FPS、present 链已通，但上屏仍是全黑**。还没到「能玩」。
-> 卡点已收窄到「draw 提交了 6192 代，主面 nonblack 仍是 0」——即光栅化阶段。
+> 状态：**画面出来了。** 能编译、能启动、能跑 60 FPS，厂标 / 日文字体声明 / 免责声明
+> 依次真实上屏（主面 `nonblack=920930/921600`）。下一步是菜单可交互（G2）。
 
 ---
 
@@ -21,7 +21,7 @@
 | 工程编译 | ✅ `port/build/InitialD.exe`（726 MB, Debug） | clang-cl 21 + Ninja，约 3 分钟 |
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
-| 画面 | ❌ 全黑（**卡点已收窄**） | 主面 `0xA50000` 有 **6192 代 draw**、`nonblack=0`；present 链已通 → 卡在**光栅化出像素**这一环（FINDINGS 第四十二～四十四轮） |
+| 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
 
 ## 目录结构
 

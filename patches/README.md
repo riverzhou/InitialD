@@ -23,7 +23,8 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0005-render-offscreen-flips.patch` | 离屏面也计入 flip 提交 | FINDINGS 第十五轮 |
 | `0006-ctx-put-sync.patch` | `GCM_CTX_PUTGET=1`：从 title 自己的 `CellGcmContextData.current` 发布 `put`，回收握手期间不覆盖 | FINDINGS 第四十二轮（正确但**不是**本作瓶颈，A/B 计数逐位相同） |
 | `0007-cellresc-surface-src.patch` | `cellRescSetConvertAndFlip(con, idx)` 上下文优先 ABI + 按**实测布局**填 `CellRescSrc` + 把 RESC src 收编为 display buffer 0 | FINDINGS 第四十三轮；结果 `flip, 1 display buffer(s)`、`RescSrc fmt=8 pitch=5120 1280x720 off=0xA50000` |
-
+| `0008-vertex-frequency-plain.patch` | **G1 根因**：`rsx_vertex_freq_plain()` 应当是 `frequency <= 1`（与 modulo 无关）；原写法 `frequency == 1 && !modulo` 让本作（`0x1FC0 = 0xFFFF` 全属性 MODULO + 每属性 `frequency = 1`）落进 `vertex_id % 1` → 恒 0 → 四个顶点全塌成第 0 个 | FINDINGS 第四十七轮；RPCS3 `RSXThread.cpp:85-95` 先判 `frequency <= 1`。结果：主面 `nonblack=920930/921600`，厂标/字体声明/免责声明依次上屏 |
+| `0009-vertex-trace.patch` | `LD_VTX_TRACE=<面 offset hex>`：逐顶点打印取到的坐标、fetch plan（slot/stride/elem/type/size/loc/off/freq/divider）、ref→element 链，以及源区域 hexdump | 就是靠它抓到 0008：VRAM 里是**正确的**全屏四边形，但四个 ref 的 element 全是 0 |
 ## 规则
 
 1. 只放**通用**修复（任何 title 都可能踩），游戏特有的东西放 `port/`。
