@@ -40,7 +40,7 @@ G1 现状（2026-12-08 第二轮已定位到这一段）：
 | 上游工具链 | `ps3recomp` @ `e85647a`（runtime v0.20.0），**不要就地改**，见 §2 |
 | 编译器 | **clang-cl 21.1.8**（`C:\Users\River\AppData\Local\Programs\LLVM\bin\clang-cl.exe`） |
 | MSVC / SDK | VS 2026 BuildTools 18.10 + MSVC 14.51 + SDK 10.0.26100 |
-| 构建 | Ninja + `-DCMAKE_BUILD_TYPE=Debug`（首轮验证用 Debug，快） |
+| 构建 | **日常迭代用 `port/build_rel`（Release，45 秒到影片）**；`port/build`(Debug，180 秒) 与 `port/build_nospu`(SPU 解释器对照) 仅作对照。Debug 会让人误判"还没到内容" |
 | 运行 | `PS3_VFS_ROOT=D:\GitHub\InitialD\work\game`（**ISO 根**，不是 USRDIR） |
 | 输出 | `port/build/InitialD.exe`（726 MB），1280x720 D3D12 窗口，60 FPS |
 | 已知 HLE 缺口 | `[HLE] UNIMPLEMENTED` = **0**（暂时） |
