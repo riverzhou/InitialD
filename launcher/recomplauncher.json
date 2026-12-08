@@ -1,0 +1,46 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Initial D Extreme Stage",
+  "repo": "River/InitialD",
+  "start": {
+    "program": ["port/build_rel/InitialD.exe"],
+    "args": ["{data}/EBOOT.elf"],
+    "env": {
+      "PS3_VFS_ROOT": "{data}/game",
+      "GCM_CTX_PUTGET": "1",
+      "ID_LIVE_DRAW": "1"
+    }
+  },
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Initial D EXTREME STAGE disc image (BLAS50053, Japan)",
+      "help": "The .iso. Nothing is copied out of it until setup, and the disc image itself is never modified.",
+      "role": "game",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "iso9660": "PS3_DISC.SFB" },
+      "extract": "iso9660",
+      "into": "game"
+    }
+  ],
+  "prepare": {
+    "program": ["setup.bat"],
+    "label": "Unpacking the disc and building the recomp",
+    "args": ["{data}"]
+  },
+  "games": [
+    {
+      "id": "id",
+      "name": "Initial D EXTREME STAGE",
+      "console": "ps3",
+      "args": []
+    }
+  ],
+  "folders": {
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d12": "1.0" } }
+  }
+}

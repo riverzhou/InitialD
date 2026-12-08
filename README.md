@@ -25,6 +25,18 @@
 | 菜单（G2） | ✅ **达成** | 标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load 菜单 → YES/NO 确认 → 角色名输入；`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程（FINDINGS 第五十八轮）。已知瑕疵：画面轻微闪烁 = 单缓冲（见下） |
 | 画面闪烁 | ⚠️ 已知成因 | 只有一个 display buffer 且游戏 `SetSrc(0)` 恒指同一块面（24,822 次），我们直接把渲染面当扫描面上屏；hardware 上 RESC 是 src→convert→双缓冲 display buffer。vsync 本来就是开的，不是刷新率设置问题 |
 
+## 快速开始（双击）
+
+| 文件 | 作用 |
+|---|---|
+| [build.bat](build.bat) | 编译 Release（`port/build_rel/InitialD.exe`） |
+| [play.bat](play.bat) | 启动游戏（设好 `PS3_VFS_ROOT` / `GCM_CTX_PUTGET` / `ID_LIVE_DRAW`，日志写到 `work/last_run.log`） |
+| [setup.bat](setup.bat) | `recomplauncher.json` 的 `prepare` 步骤 / 也可单独跑 |
+| [launcher/recomplauncher.json](launcher/recomplauncher.json) | 给 [RecompLauncher](https://recomplauncher.com/) 的声明式清单（ISO 输入 + 校验 + 启动环境变量） |
+
+启动器选型见 [docs/FINDINGS.md](docs/FINDINGS.md) 第五十九轮：用新的通用
+**RecompLauncher**（读清单），而不是旧的 `recomp-launcher`（从仓库下载并构建安装器）。
+
 ## 目录结构
 
 ```

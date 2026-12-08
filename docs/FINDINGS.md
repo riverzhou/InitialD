@@ -2058,3 +2058,43 @@ fd=150 = 0     total = 2,695,242     open = 163
 **修法**（下一步）：按 RESC 的真实模型做 —— 两个 display buffer 轮转，
 `SetConvertAndFlip` 时把 src 拷进当前 display buffer 再 flip。
 `cellRescGetNumColorBuffers` 已经正确返回 2，缺的是我们这边真的用两个缓冲。
+
+---
+
+## 第五十九轮：启动器调研 —— 该用的是 **RecompLauncher**（声明式清单），不是旧版 recomp-launcher
+
+### 两个 sp00nznet 生态的启动器，不是一回事
+
+| | `sp00nznet/recomp-launcher`（旧） | **RecompLauncher**（新，`recomplauncher.com`） |
+|---|---|---|
+| 形态 | 每个游戏仓库从它**构建自己的安装器**（Go + Ebitengine） | **一个通用启动器**，读声明式清单 |
+| 它做什么 | 找游戏 → 从 GitHub **下载**仓库+toolkit 的 zip → 跑仓库的 setup 脚本 → 生成 Play 按钮 | 读 `recomplauncher.json` → 校验玩家选的盘 → 跑 `prepare` → Play，并且管更新/存档/成就 |
+| 我们要做的 | 发布仓库 + 写 setup 脚本 | **只要写一个 `recomplauncher.json`** |
+
+RyGT（`D:\GitHub\RyGT`）用的就是新的 RecompLauncher：它仓库根有 `recomplauncher.json`
+（`$schema: https://recomplauncher.com/schema/recomplauncher.json`，`format: 1`），
+顶层字段：`name / repo / start / inputs / prepare / config / settings / games / saves / folders / system`。
+
+### 为什么它正好适合我们
+
+清单 schema 里明确支持 PS3 需要的两件事：
+
+1. `inputs[].extract: "iso9660"` —— **启动器自己解 ISO**（"A disc image the launcher unpacks on
+   setup into `into`"）。我们的 `tools/iso_extract.py` 就是干这个的，可以交给它；
+2. `inputs[].check.iso9660` —— 在 ISO 顶层找一个文件来确认是这张盘
+   （"A file in the top folder of a PS2 (or any ISO 9660) disc image"）。
+   我们的盘根有 `PS3_DISC.SFB`，正好当判据；
+3. `start.env` —— 直接设环境变量，我们的 `PS3_VFS_ROOT` / `GCM_CTX_PUTGET` / `ID_LIVE_DRAW` 全放这里；
+4. `prepare` —— 我们自己的构建步骤，按 `progress <0-1> <text>` 打进度即可。
+
+### 已经写好的东西
+
+- `play.bat` / `build.bat` —— **今天就能双击用**，不依赖任何外部 launcher
+  （检查 `work/game`、`EBOOT.elf`、exe 是否存在，设好三个环境变量，跑完留日志到 `work/last_run.log`）；
+- `launcher/recomplauncher.json` —— 按官方 schema 写的 Initial D 清单
+  （input = ISO，`extract: iso9660`，`check.iso9660: PS3_DISC.SFB`，`start.env` 放我们三个开关）；
+- `setup.bat` —— `prepare` 步骤（解包检查 → lift → Release 构建，按 `progress` 协议打印）。
+
+**未验证**：我按 schema 写了清单，但没有真的用 RecompLauncher 装一次。
+schema 里 `extract: iso9660` 的说明只提到 "PlayStation 2 and PSP"，PS3 镜像能否直接吃
+**需要实测**；若不行，就让 `prepare` 调 `tools/iso_extract.py`（我们的解析器已经验证过这张盘）。
