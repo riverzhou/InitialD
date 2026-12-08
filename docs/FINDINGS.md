@@ -317,3 +317,35 @@ if (initialized && flip_has_display) render_frame(); else flips_deferred++;
 
 **这一条彻底改变了问题的性质**：之前无论怎么接 present，GPU 上什么都没有；
 现在每帧的绘制真的执行了。
+
+### G1 第九轮：渲染确实执行了，但主面仍然是黑的
+
+渲染门修好之后（`RENDER_OFFSCREEN_FLIPS=1`），用 `RTT_SAVERT=0xA50000:600`
+把第 600 帧的主面抓下来：
+
+```
+[RTT_SAVERT] rt=8 w=1280 h=720 bpp=4 pitch=5120 dxgi=28 bytes=3686400
+[RTT_SAVERT] writing rt_save.bmp 1280x720
+```
+
+结果：**整张 1280×720 纯黑**。
+
+说明这些 draw 是清的（或透明的），游戏真正的可见内容全部落在
+`0x02390000`(512×512)、`0x02890000/0x02810000`(512×256)、`0x02AF0000/0x02B65300`(400×300)
+这些小面上，再由 **RSX 2D 引擎**拼进显示面。
+
+而 2D 引擎这条路在本运行时里有个开关：
+
+```c
+/* cellGcmSys.c:1382 — A copy out of a surface the live renderer drew exists
+ * only on the GPU; mirror 1:1 blits there too (the guest-memory copy below
+ * still runs). */
+if (s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
+    rsx_live_draw_enabled()) { rsx_live_draw_blit(...); }
+```
+
+即：**只有当 `RSX_LIVE_DRAW` 那套"live draw"渲染器启用时，2D blit 才会在 GPU 侧镜像执行**；
+否则只做 guest 内存拷贝，而 guest 内存里没有 GPU 的结果。
+
+`rsx_live_draw_init()` 目前只有 `runtime/ppu/tests/boot_main.cpp` 在调，**本工程的 main.cpp 没有**。
+这就是最后一块缺口：要么接上 live draw，要么自己做 RT→guest 回写。
