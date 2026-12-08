@@ -22,7 +22,7 @@
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
-| 菜单（G2） | ⏳ 影片 job 已能入队 | 修掉 `GCM_LFQ_MODULUS` 门控打错函数的问题后，队列初始为空、影片那唯一一次 job push **成功**（`no room`=0）且唤醒已发出，影片读数 3→4 MB；但 SPU consumer 仍不 `POP`（`h1`=0）（FINDINGS 第五十三轮） |
+| 菜单（G2） | ⏳ 影片 job 能入队，但按配置走 | 修掉 `GCM_LFQ_MODULUS` 门控打错函数后，push 成功且唤醒已发、影片读数 3→4 MB；但 SPU consumer 仍不 `POP`（`h1`=0）。且该路径对时序敏感：叠加 `LBP_WS_DRAIN` 后连 push 都不发生（FINDINGS 第五十三轮 + 补） |
 
 ## 目录结构
 
