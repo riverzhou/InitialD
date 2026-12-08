@@ -32,7 +32,19 @@ YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进
 
 ## 当前优先级
 
-### 0. 菜单闪白：fence 假设已排除，指向「present 落在清白与画 UI 之间」（FINDINGS 第六十五轮）
+### 0. 菜单闪白：正确的「延迟一帧」需要一块 present 快照纹理（FINDINGS 第六十六轮）
+
+试过 `RESC_FLIP_DELAY=1`（记住一次待 flip、下一次调用才提交）——**错的，帧率减半**：
+它的实际效果是"隔帧丢一次上屏"（31/32 ms 间隔），不是延迟。**已回退**。
+
+正确做法：把 `presented_surface->tex` 先拷进一块**独立的 present 纹理**，
+下一次 present 时拷贝那块 —— 这样上屏的永远是"上一帧的完整快照"，
+代价是多一次全屏 GPU 拷贝 + 一块 1280×720 纹理。
+
+前提仍待确认（第六十五轮）：白帧是 present 落在「清白→画 UI」之间。
+若做完快照版仍然闪，说明白帧来自别的路径，再回到 FIFO 顺序去查。
+
+### 1. 菜单闪白 —— 历史分析设已排除，指向「present 落在清白与画 UI 之间」（FINDINGS 第六十五轮）
 
 读完 present 的真实代码：`CopyResource(bb, presented_surface->tex)` 之后调
 `ld_flush(LD_FLUSH_PRESENT)`，而 `ld_flush` 里是 `ExecuteCommandLists` + `Signal` +
