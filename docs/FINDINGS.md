@@ -461,3 +461,36 @@ if (s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u &&
 2. 若所有 draw 都不产出像素：在 live draw 里插一个已知颜色的全屏 quad，
    验证光栅链路本身（viewport/scissor/PSO 绑定）；
 3. 若 quad 能出像素：查 guest 的 VP 输出（裁剪空间坐标）与 viewport 变换。
+
+### G1 第十三轮：用 RPCS3 做对照，发现"黑屏"其实是影片阶段
+
+**对照实验（关键）**：用同一份 ISO 跑 RPCS3，启动约 30 秒后截图 —— 画面是
+**初代 D 的开场动画**（手绘风格的画面），右下角只有 RPCS3 自己的 "Precompiling shaders" 提示。
+RPCS3 的 TTY 日志里 CRI 中间件只剩 4 行 ADX 线程创建，说明它在影片阶段。
+
+回到我们的 port：
+
+- 常规运行 75 秒仍是纯黑（59 FPS / 9 draws）；
+- 但**跑满约 2 分钟时，日志出现**：
+  ```
+  [fs] open '/dev_bdvd/PS3_GAME/USRDIR/media/movie.sfd' -> fd 150
+  ```
+  —— 游戏确实走到了影片阶段，只是比 RPCS3 慢一个数量级（它要 lift 后重新走一遍加载）。
+
+所以"黑屏"不是渲染管线坏了，而是**影片（CRI Sofdec / CriSr）这一段没有产出画面**。
+这和 max-racer-7 的 §7.11 完全同构：他们当时也是"修完 scanout 还是黑，最后发现是标题影片"。
+
+旁证：`[SPU] group_create ... name=CriSr thread group` 出现，`_sys_spu_image_import
+src=0x00752900 len=152712` = 我们 lift 的 `spu_0000`（CriSr 的 SPU 解码器），
+SPURS 任务 `image=3/image=4 dispatch HIT` 也在跑 —— 影片解码确实走 SPU。
+
+**SPU lift vs 解释器 A/B**：用 `-DPORT_ENABLE_SPU=OFF` 重新构建（全部走 SPU 解释器），
+同样跑 170 秒仍是黑、且 `draws: 0`（解释器慢 5 倍，11.7 FPS，还没走到影片）。
+**结论：这组 A/B 因速度差无效**，需要用更长的运行或先提速才能判定。
+
+下一步（优先级）：
+1. 让 game 走到影片后，检查 CriSr 是否真的产出了 YUV 帧：
+   `SPU_PCWATCH` / `LD_SURF_DUMP` 看是否有 720x480 / 1280x720 的新面被填充；
+2. 影片帧通常经 `cellGcm` 的 movie 合成路径上传（live-draw 统计里 `movie=0` 说明没走），
+   确认游戏用的是哪条上传路径（2D blit？直接纹理？）；
+3. 若确认是 CriSr SPU 解码输出全零，再回到 SPU lift 的指令覆盖问题上。
