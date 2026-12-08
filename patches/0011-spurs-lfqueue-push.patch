@@ -1,5 +1,5 @@
 diff --git a/libs/spurs/cellSpurs.c b/libs/spurs/cellSpurs.c
-index 1d3c727..dcbc765 100644
+index 1d3c727..f45f595 100644
 --- a/libs/spurs/cellSpurs.c
 +++ b/libs/spurs/cellSpurs.c
 @@ -2469,8 +2469,11 @@ s32 cellSpursEventFlagDetachLv2EventQueue(CellSpursEventFlag* eventFlag)
@@ -39,7 +39,7 @@ index 1d3c727..dcbc765 100644
 +     * likely -- the queue sits at 0x100D4D00 in its own IO region). So the
 +     * default stays as upstream had it and the switch exists to measure. */
 +    { static int mod = -1;
-+      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '0') ? 0 : 1; }
++      if (mod < 0) { const char* e = getenv("GCM_LFQ_MODULUS"); mod = (e && *e == '1') ? 1 : 0; }
 +      if (mod) vm_write32(q + 0x0C, depth); }
      vm_write64(q + 0x10, (u64)(uint32_t)buffer_ea);
      vm_write32(q + 0x18, 0xFFFFFFFFu);

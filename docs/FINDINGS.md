@@ -1698,3 +1698,52 @@ fd=150 读数 4，total 8,679,498（还是只多 1 MB）
   实现（`0x85F420` 那两个 worker 也停在这里）可能用的是另一套等待对象。
 - 两个 worker（tid 3/4）停在同一个 guest PC `0x85F420`、哨兵 `r28=0xBEEDCAFE`，
   很可能就是同一个 `WAIT_SIGNAL` 原语 —— 一起查。
+
+### 第五十一轮补：`LBP_WS_DRAIN` 能唤醒任务，但唤醒了也没活干
+
+框架里**早就有一个针对同一症状的实验开关**（`spu_workload.c` 的注释几乎是在描述我们的 case）：
+
+> `LBP_WS_DRAIN=<secs>`: A task ENTERING WAIT_SIGNAL has drained the work dispatched
+> to it. In our one-shot SPU model the producer task ran to completion already, so
+> **the signal never arrives and the consumer blocks forever (movie/audio/loading deadlock)**.
+> If set, after <secs> of no real signal we RETURN rc=0 as if the kernel resumed the
+> task with "no pending work" — lets it run its post-wait path instead of hanging.
+
+实测 `LBP_WS_DRAIN=2`：
+
+```
+[spu_workload] task 0 (taskset 0x1147C380) WS_DRAIN resume after 2s (no signal)   <- 任务确实被唤醒
+fd=150 仍是 3、total 仍是 8,075,338、open 仍是 163                              <- 但流程没动
+```
+
+**唤醒了，任务却没有活可干。** 配合另一条观测：
+
+```
+[spu_workload] WAIT_SIGNAL#1 enter task=0 taskset=0x1147C380 ran=0ms
+```
+
+`ran=0ms` 说明这个 consumer task **被创建后一步都没跑就进了等待** —— 它从来没拿到过工作。
+
+### 还有一个必须记下来的不确定性
+
+同一条命令连跑几次，`_cellSpursLFQueuePushBody` **有时被调用、有时一次都没有**
+（判据：日志里 `no room after` 与 `signalled taskset` 全为 0 即为没调用）：
+- 调用了：`fd=150` 读 4、`total=8,679,498`；
+- 没调用：`fd=150` 读 3、`total=8,075,338`。
+
+也就是说**发送侧本身就不稳定**，这解释了前几轮 A/B 结果在 3/4 之间摇摆。
+在把这个不确定性消掉之前，任何"改一处、测一次"的结论都不可靠。
+
+### 默认值已改为"不写 `+0x0C`"
+
+理由是协议层面站得住：`push1` 是 `h5@0x08 h6@0x0A h7@0x0C h8@0x0E`，
+`vm_write32(q + 0x0C, depth)` 一次写 4 字节 → `h8 = depth`，按 CellSyncLFQueue
+的容量判定 `(h8-h1) mod 2*depth < depth`，**`depth=1` 时队列一出生就是满的**，
+任何生产者都会被拒。`GCM_LFQ_MODULUS=1` 可恢复旧行为。
+（要诚实说明：它的收益是**间歇性**的，因为发送侧本身间歇 —— 见上。）
+
+### 下一轮唯一该做的事：消掉发送侧的不确定性
+
+在 `_cellSpursLFQueuePushBody` 的**入口**无条件打一行 stderr（带帧号/线程），
+先回答"这个调用到底发生了几次、由哪个线程、在什么时刻"。有了这个基线，
+才能判断后面的每一次改动是否有意义。**在此之前不要再改语义。**

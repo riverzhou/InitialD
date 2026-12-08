@@ -54,13 +54,23 @@ set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出�
 **复现这一状态必须设 `GCM_LFQ_MODULUS=0`** —— 默认设置下 `+0x0C` 那一写让 `h8=depth`，
 队列一开始就"满"，推送直接被拒，连信号都到不了。
 
-### 2. 接下来查这个 taskset 的信号落到哪
+### 2. 下一轮唯一该做的事：消掉"发送侧间歇"这个不确定性
 
-1. `spu_signalled_update()` 写的 signalled 位集（guest 内存 BE 位图）与 `WAIT_SIGNAL`
-   的等待条件读的字，是不是同一个 EA？
-2. 日志里 `[taskset] built SpursTasksetContext image=3 taskset=0x1147C380` —— 这是
-   **image 3**，和一直在跑的 `image=4`（taskset 0x11400080）不是同一个 SPU 镜像。
-   image 3 的 `WAIT_SIGNAL` 可能用另一套等待对象。
-3. 两个 PPU worker（tid 3/4）停在同一个 guest PC `0x85F420`、哨兵 `r28=0xBEEDCAFE`，
-   很可能就是同一个 `WAIT_SIGNAL` 原语，一起查。
+同一条命令连跑几次，`_cellSpursLFQueuePushBody` 有时被调用、有时一次都没有
+（判据：日志里 `no room after` 与 `signalled taskset` 全为 0 即没调用）：
+调用时 `fd=150` 读 4 / `total=8,679,498`；没调用时 3 / `8,075,338`。
 
+**在把这个不确定性消掉之前，任何"改一处、测一次"的结论都不可靠。**
+
+做法：在 `_cellSpursLFQueuePushBody` 入口**无条件**打一行 stderr（帧号 + 线程 id +
+h5/h8/h1），先回答"这个调用到底发生了几次、由哪个线程、什么时刻"。
+有了基线再动语义。
+
+### 3. 已经排除的
+
+- `LBP_WS_DRAIN=2`：能唤醒 taskset 0x1147C380 的 task 0
+  （`WS_DRAIN resume after 2s (no signal)`），但唤醒后没活干，流程不动。
+- 推送后 `spu_taskset_signal_task(eaSignal, 0)`：信号确实发出（`[lfq] signalled ...`），
+  任务仍在 WAIT_SIGNAL。
+- 关键观测：`WAIT_SIGNAL#1 enter task=0 taskset=0x1147C380 ran=0ms` ——
+  这个 consumer **被创建后一步都没跑就进了等待**，从来没拿到过工作。
