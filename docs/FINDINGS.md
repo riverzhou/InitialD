@@ -996,3 +996,24 @@ void sub_410CB8(a1, a2)          // a2 = 期望的 get（即刚写完的 put）
 
 下一轮：查运行时里谁负责在消费 FIFO 后写 `get`（`GCM_CONTROL_GUEST_ADDR + 4`），
 以及 live draw 模式下这条写入是否被跳过。
+
+### G1 第三十七轮：get 的写入点清单（5 处）+ 一个待验证假设
+
+`libs/video/cellGcmSys.c` 里写 `GCM_CONTROL_GUEST_ADDR + 4`（即 get）的位置：
+
+| 行 | 场景 |
+|---|---|
+| 642 | 初始化清零 |
+| 2363 | 某处把 get 设为 `end_off`（FIFO 用完/回收） |
+| 2795 | 走到 `tgt` 时推进（常见于跳转/结束） |
+| 2877 | 逐条方法处理时 `+4+count*4` 前进 |
+| 3285 | `gcm_get_eq_put()` 时写 put，否则写 `s_fifo_getoff`（环形回绕） |
+
+日志里**没有任何** `[RSX]`/fifo/walker 的异常行，说明 walker 没报错。
+
+假设（下一轮验证）：游戏用 `cellGcmSetDefaultCommandBuffer` 把命令写进**主存里的
+自管缓冲**，而 walker 只走内部环形缓冲；两者不是同一块内存 → 游戏写了自己的 put，
+walker 的 get 永远不动 → `sub_410CB8` 永远等不到。
+
+验证方法：在 3285/2877 两处临时加一行日志（env 门控），跑 Release 60 秒，
+看 get 是否在增长、以及它停在哪个值上。
