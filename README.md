@@ -22,7 +22,8 @@
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
-| 菜单（G2） | ✅ **达成** | 标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load 菜单 → YES/NO 确认 → 角色名输入；`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程（FINDINGS 第五十八轮）。已知瑕疵：画面轻微闪烁 = 单缓冲（见下） |
+| 菜单（G2） | ✅ **达成（画面已验收）** | 标题画面全质量渲染（`頭文字D EXTREME STAGE` logo / 立绘 / AE86 / `PRESS START BUTTON` / `© SEGA`，`nonblack=720736`，见 `work/shots/g2_title_screen.png`）；New Game/Load、角色名输入、YES/NO 均可用 `PAD_FILE` 推进（FINDINGS 第六十八轮） |
+| 比赛（G3） | ⏳ 需要反应式驱动 | 片头黑段长度随负载浮动（891~5000+ 帧），**按墙钟排按键会全落空**；需要"看画面→按键→再看"的闭环驱动器 |
 | 画面闪烁 | ⚠️ 菜单仍闪白（成因已收窄） | `patches/0013` 修掉「同一 vblank 内两次 flip」。白帧成因：present 拷贝**已同步**（`ld_flush` 等 fence），所以不是"没写完的 backbuffer"，而是 present 落在游戏「清成白 → 画 UI」两步之间（FINDINGS 第六十五轮） |
 
 ## 片头与主界面之间那段长黑屏
