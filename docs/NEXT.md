@@ -65,3 +65,19 @@ static u32 s_gcm_ctx_out_ea = 0;   // cellGcmSys.c:449  "the title's own gCellGc
    `ctx.put → 控制寄存器 put`、`控制寄存器 get → ctx.get`。
 
 即 **两处、约 15 行**，不需要重构那 5 个写入点。
+
+## 第四十一轮补充：回收路径已经在读 guest ctx
+
+`cellGcmSys.c:3202` 起，环形缓冲回绕逻辑**已经在读** guest 的 context：
+
+```c
+if (s_gcm_ctx_out_ea && !(s_seg_size && vm_read32(s_gcm_ctx_out_ea) == s_gcm_context_ea)) {
+    u32 ctx   = vm_read32(s_gcm_ctx_out_ea);
+    u32 begin = ctx ? vm_read32(ctx + 0x0) : 0;
+    u32 end   = ctx ? vm_read32(ctx + 0x4) : 0;
+    u32 cur   = ctx ? vm_read32(ctx + 0x8) : 0;     // ← cur 就是 put
+```
+
+所以补丁第 2 步可以**直接复用这段的取址方式**（`ctx+0/4/8` = begin/end/cur），
+不必猜结构布局。这也说明框架作者已经把"title 自己的 ctx"这条路铺了一半，
+缺的只是**把 cur 当成 put 同步给 walker、把消费后的 get 写回去**。
