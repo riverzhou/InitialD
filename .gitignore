@@ -1,0 +1,52 @@
+# ── 生成物：体积巨大，绝不入库 ──────────────────────────────────────────────
+# work/ 里有：解包游戏 5.8G、lift 产物 1.3G、日志、截图
+/work/
+
+# 编译中间件 + 726MB 的 exe
+/port/build/
+
+# 目录联接（junction）-> work/recompiled, work/spu
+/port/recompiled
+/port/spu
+
+# ── 上游工具链：独立 git 仓库，按 AGENTS.md 的 commit 克隆 ─────────────────
+/ps3recomp/
+
+# ── 环境 ────────────────────────────────────────────────────────────────────
+/.venv/
+
+# ninja.exe 二进制；env.cmd 会回退到 VS 自带的 ninja
+/tools/bin/
+
+# ── 日志与临时文件 ──────────────────────────────────────────────────────────
+*.log
+*.tmp
+*.part
+/port/build*/
+/img/
+
+# 文档里的图要入库
+!/docs/img/
+
+# ── 游戏资源与私有数据（版权原因，永不入库）────────────────────────────────
+*.iso
+*.ISO
+*.BIN
+*.bin
+*.ELF
+*.elf
+*.AFS
+*.afs
+*.PUP
+*.SFD
+*.dkey
+*.rap
+/PS3_GAME/
+/USRDIR/
+
+# ── 编辑器/系统 ─────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/

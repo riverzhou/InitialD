@@ -1,0 +1,146 @@
+# Initial D — PS3 → PC 原生重编译（ps3recomp）
+
+用 [ps3recomp](https://github.com/sp00nznet/ps3recomp) 把 **頭文字D エクストリームステージ
+（INITIAL D EXTREME STAGE，`BLAS50053`，日版）** 从 PS3 静态重编译成 Windows 原生程序：
+把 PPU 机器码翻成 C++、把 5 段 SPU 程序翻成 C、让游戏用自己的代码在 PC 上跑，而不是模拟指令。
+
+> 状态：**能编译、能启动、能跑 60 FPS，但画面还是全白**。还没到「能玩」。
+
+---
+
+## 当前状态
+
+| 阶段 | 结果 | 详情 |
+|---|---|---|
+| ISO 解包 | ✅ 232 文件 / 5.8 GB | 自写 ISO9660 解析（RPCS3 无解包、7-Zip 打不开此镜像） |
+| EBOOT 解密 | ✅ `EBOOT.elf` 9,049,816 B | `rpcs3.exe --decrypt` |
+| PPU 加载 | ✅ 42,521 唯一函数 / 279 导入 / 17 库 | `ppu_loader.py` |
+| PPU lift | ✅ 25 chunk / 1.3 GB C++ / 49,883 函数 | `ppu_lifter.py --hle-stubs` |
+| SPU lift | ✅ 5 镜像全通过 | `build_spu_workloads.py --constructor` |
+| 工程编译 | ✅ `port/build/InitialD.exe`（726 MB, Debug） | clang-cl 21 + Ninja，约 3 分钟 |
+| 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
+| 画面 | ❌ 全白，`draws: 0` | `cellResc SetSrc` 参数是垃圾；RSX 只有 4 顶点 UI draw |
+
+## 目录结构
+
+```
+InitialD/
+├─ README.md              ← 你在这里
+├─ AGENTS.md              ← 给 AI/协作者的工程规则（先读）
+├─ env.cmd                ← 一键进 vcvars64 + ninja
+├─ 打开IDA.cmd            ← 用 IDA 打开 EBOOT.elf（MCP 端口 13337）
+├─ tools/                 ← 本项目自写工具（ISO/AFS 解包、截图、IDA MCP）
+│  ├─ README.md           ← 工具与流水线速查
+│  ├─ iso_extract.py
+│  ├─ afs_extract.py
+│  ├─ capture_window.ps1
+│  └─ start_ida_mcp.py
+├─ port/                  ← 移植工程（唯一需要手写代码的地方）
+│  ├─ CMakeLists.txt
+│  ├─ main.cpp            ← 运行时外壳：加载 ELF、起帧循环
+│  ├─ stubs.cpp           ← 游戏 HLE 覆盖/补丁写在这里
+│  ├─ port_extension.cpp  ← 可选扩展点
+│  ├─ recompiled ─┐ 目录联接
+│  └─ spu ────────┘
+├─ ps3recomp/             ← 上游工具链（独立 git 仓库，不入库）
+├─ docs/
+│  └─ FINDINGS.md         ← 逆向/引擎结论沉淀
+└─ work/                  ← 全部生成物（不入库，见 .gitignore）
+   ├─ eboot/EBOOT.elf     ← 解密后的明文 ELF
+   ├─ out/                ← 阶段1：functions/imports/image/loader json
+   ├─ recompiled/         ← PPU lift 产物（1.3 GB）
+   ├─ spu/                ← SPU lift 产物 + spu_workloads.c
+   ├─ game/               ← ISO 解包内容（5.8 GB）
+   ├─ ida/functions.json  ← IDA 交叉校验（34,513 函数）
+   └─ shots/              ← 启动截图
+```
+
+## 快速开始
+
+### 0. 前置
+
+| 需要 | 说明 |
+|---|---|
+| 正版游戏 ISO | 本仓库不含任何游戏数据 |
+| RPCS3 | 仅用 `--decrypt` 解 SELF（本项目实测 0.0.44-20697） |
+| VS 2026 BuildTools / VS 2022 + Windows SDK | 提供 MSVC 头文件与库 |
+| LLVM (clang-cl) | **必须**，`cl` 不支持 lift 产物的 `__int128` / `__atomic_*` |
+| CMake ≥ 3.20、Ninja、Python 3.10+ | — |
+| IDA Pro 9.x（可选） | 逆向；idalib 版本用于无头导出 |
+| 上游工具链 | `git clone https://github.com/sp00nznet/ps3recomp.git`，**按 `e85647a` 检出** |
+
+### 1. 一次性准备（生成物）
+
+```bat
+call env.cmd
+
+:: 1) 解密 EBOOT（先解 ISO 再取 USRDIR/EBOOT.BIN）
+python tools\iso_extract.py "E:\PS3\头文字D 极限舞台[日文].iso" work\game
+rpcs3.exe --decrypt work\game\PS3_GAME\USRDIR\EBOOT.BIN
+:: 产物 EBOOT.elf 落在输入同目录，拷到 work\eboot\ 后供后续步骤使用
+copy work\game\PS3_GAME\USRDIR\EBOOT.elf work\eboot\EBOOT.elf
+
+:: 2) 构建运行时
+cmake -S ps3recomp -B ps3recomp\build -G Ninja ^
+      -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+cmake --build ps3recomp\build
+
+:: 3) 阶段1：函数/导入表
+python ps3recomp\tools\ppu_loader.py work\eboot\EBOOT.elf -o work\out
+
+:: 4) PPU lift
+python ps3recomp\tools\ppu_lifter.py work\eboot\EBOOT.elf ^
+    --functions work\out\EBOOT.functions.json ^
+    --hle-stubs work\out\EBOOT.imports.json ^
+    --output work\recompiled -j 8
+
+:: 5) SPU lift
+python ps3recomp\tools\extract_spu_images.py work\eboot\EBOOT.elf --output work\spu\images
+python ps3recomp\tools\build_spu_workloads.py --images work\spu\images ^
+    --lifted work\spu --out work\spu\spu_workloads.c --constructor
+```
+
+### 2. 日常循环（改代码 → 编译 → 跑）
+
+```bat
+call env.cmd
+cmake --build port\build -j 8
+
+:: 注意：PS3_VFS_ROOT 必须指到 ISO 根，不是 USRDIR
+set PS3_VFS_ROOT=D:\GitHub\InitialD\work\game
+port\build\InitialD.exe work\eboot\EBOOT.elf
+```
+
+改 `port/*.cpp` 只重编外壳（秒级）；改 lift 产物要重跑 lift（约 2 分钟 + 3 分钟编译）。
+
+## 关键事实
+
+- 盘上只有一个 SELF，没有额外 SPRX/PRX：全部代码在 `EBOOT.elf` 里。
+- 固件依赖集中在 `sceNp(40)`、`sceNp2(30)`、`sys_io(27)`、`cellSpurs(26)`、
+  `cellResc(16)`、`cellGcmSys(14)`、`cellAudio(11)`。
+- 资源：`MEDIA/*.AFS`（CRI AFS，无文件名表）+ `INID4.YBO` + `MOVIE.SFD`(MPEG-PS)
+  + `0FLIST.DIR`(资源清单文本)；`DATA/GAME/*.INI` 可读。
+- 更多细节见 [docs/FINDINGS.md](docs/FINDINGS.md)。
+
+## 已知问题
+
+1. **画面全白 / `draws: 0`**（当前主攻）。`cellResc SetSrc` 打印 `pitch=11797136`、
+   `fmt` 每次递增，说明读 guest 结构体的偏移不对。
+2. `PS3_VFS_ROOT` 指到 `USRDIR` 会多拼一层路径 → 找不到 `data/Shader/Shader.bin`。
+   **必须指到 ISO 根**。
+3. Debug 构建的 exe 有 726 MB；Release/`-O1` 会更小更快，但首次编译更慢。
+4. Python 3.14 比上游 CI 的 3.12 新，目前所有工具均正常。
+
+## 文档
+
+| 文档 | 内容 |
+|---|---|
+| [AGENTS.md](AGENTS.md) | 工程规则、目录归属、工作流、完成定义（**动手前必读**） |
+| [tools/README.md](tools/README.md) | 环境清单、工具用法、流水线速查 |
+| [docs/FINDINGS.md](docs/FINDINGS.md) | 逆向与引擎结论 |
+| [ps3recomp/docs](https://github.com/sp00nznet/ps3recomp/tree/master/docs) | 上游文档（移植指南、RSX、SPU 等） |
+
+## 免责
+
+仅用于自己拥有的游戏副本的技术研究。仓库不包含游戏数据、密钥或可分发资产；
+`work/` 下的解包内容仅存在于本地，已在 `.gitignore` 中排除。
