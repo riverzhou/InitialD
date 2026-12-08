@@ -125,6 +125,10 @@ unsigned cellGcm_flip_request_count(void);
  * toolkit's boot harness make. All three expose the same three entry points,
  * so the frame clock below is backend-agnostic. */
 #if defined(_WIN32)
+/* 诊断用：把本帧被绘制过的离屏 RT 直接拷到 backbuffer。
+ * 本作不用 cellGcmSetDisplayBuffer，最终合成走 RSX 2D 引擎，guest 内存里是空的，
+ * 所以常规呈现只能看到 clear 色。见 docs/FINDINGS.md。 */
+extern "C" void rsx_d3d12_composite_from_offscreen(uint32_t raw_off);
 extern "C" int  rsx_d3d12_backend_init(uint32_t w, uint32_t h, const char* title);
 extern "C" void rsx_d3d12_backend_present(void);
 extern "C" int  rsx_d3d12_backend_pump_messages(void);
@@ -225,6 +229,12 @@ static DWORD WINAPI frame_clock(LPVOID)
         while ((long long)(now - next_tick) >= 0 && fired < 240) {
             cellGcmTickVBlank();
             cellGcmTickFlip();
+            /* ID_COMPOSITE_RT=2：每次呈现前声明"合成本帧最后绘制的离屏 RT"。
+             * 0=关（默认），与上游 rsx_d3d12_composite_from_offscreen 的约定一致。 */
+            { static int s_crt = -1;
+              if (s_crt < 0) { const char* e = getenv("ID_COMPOSITE_RT");
+                               s_crt = e ? atoi(e) : 0; }
+              if (s_crt) rsx_d3d12_composite_from_offscreen((uint32_t)s_crt); }
             /* Present a pending flip BEFORE draining any further. The flip
              * fires at a get==put frame boundary on the guest thread, so the
              * batch held right now is exactly the completed frame; presenting

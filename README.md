@@ -19,7 +19,7 @@
 | SPU lift | ✅ 5 镜像全通过 | `build_spu_workloads.py --constructor` |
 | 工程编译 | ✅ `port/build/InitialD.exe`（726 MB, Debug） | clang-cl 21 + Ninja，约 3 分钟 |
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
-| 画面 | ❌ 全白，`draws: 0` | `cellResc SetSrc` 参数是垃圾；RSX 只有 4 顶点 UI draw |
+| 画面 | ❌ 全白，`draws: 0` | 主 surface `0xA50000` 被 GPU 画过但最终 2D blit 把零拷进去（见 FINDINGS） |
 
 ## 目录结构
 
@@ -124,8 +124,9 @@ port\build\InitialD.exe work\eboot\EBOOT.elf
 
 ## 已知问题
 
-1. **画面全白 / `draws: 0`**（当前主攻）。`cellResc SetSrc` 打印 `pitch=11797136`、
-   `fmt` 每次递增，说明读 guest 结构体的偏移不对。
+1. **画面全白 / `draws: 0`**（当前主攻）。已定位：游戏用 `cellGcmSetTile`+`cellResc`，
+   主 surface `0xA50000` 有绘制，但 RSX 2D 引擎的 blit 在本运行时是 CPU 拷 guest 内存，
+   源 RT 在 GPU 上，于是把零拷了进去。下一步把 blit 改 GPU 侧。
 2. `PS3_VFS_ROOT` 指到 `USRDIR` 会多拼一层路径 → 找不到 `data/Shader/Shader.bin`。
    **必须指到 ISO 根**。
 3. Debug 构建的 exe 有 726 MB；Release/`-O1` 会更小更快，但首次编译更慢。

@@ -19,10 +19,17 @@
 | G3 | 进一场比赛 | 未开始 |
 | G4 | 音画同步、可玩 | 未开始 |
 
-G1 的两个已知子问题（按可疑度排序）：
+G1 现状（2026-12-08 第二轮已定位到这一段）：
 
-1. `cellResc SetSrc` 打印 `pitch=11797136` / `fmt` 每次递增 → **guest 结构体读取偏移错**；
-2. RSX 只有 `DRAW_ARRAYS prim=8 count=4`（4 顶点），标题栏 `draws: 0` → **绘制没进 framebuffer**。
+游戏不用 `cellGcmSetDisplayBuffer`/`cellGcmSetFlip`，走 `cellGcmSetTile` + `cellResc` + raw FIFO。
+主 surface 是 `0xA50000`（1280x720, pitch 5120），UI 先画进 512x256 离屏 RT，
+再由 RSX **2D 引擎 blit** 合进主 surface。
+
+**卡点**：该 blit 在本运行时是 CPU 拷 guest 内存，而源 RT 在 GPU 上 → 拷到零。
+→ 下一步是把 2D blit 改 GPU 侧（或 blit 前回读源 RT）。详见 `docs/FINDINGS.md`。
+
+已排除：cellResc 的 SetSrc 垃圾参数不是白屏主因（flip 不依赖它），但它确实缺
+`cellRescGcmSurface2RescSrc`（NID 0x01220224）实现，迟早要补。
 
 ## 0.1 运行基线（唯一认可的配置）
 
@@ -154,8 +161,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\capture_window.ps1 ^
 | 坑 | 现象 | 结论/处置 |
 |---|---|---|
 | VFS 根 | `open FAILED ...\USRDIR\USRDIR\data\Shader\Shader.bin` | `PS3_VFS_ROOT` 指向 **ISO 根** `work/game`，不要指到 `USRDIR` |
-| 白屏 | 窗口全白、`draws: 0`、只有 4 顶点 draw | **G1 主攻**：cellResc 结构体 + RSX 提交路径 |
-| cellResc | `SetSrc: offset=0x2 pitch=11797136 fmt=…递增` | 结构体字段偏移/指针来源可疑，先查 `libs/` 里的 cellResc 实现 |
+| 白屏 | 窗口全白、`draws: 0`、只有 4 顶点 draw | **G1 主攻**：2D 引擎 blit 是 CPU 拷 guest 内存，源 RT 在 GPU 上（见 FINDINGS） |
+| cellResc | `SetSrc: offset=0x2 pitch=11797136 fmt=…递增` | `cellRescGcmSurface2RescSrc` 两个实现方（本运行时 + RPCS3）都是空函数，guest 侧 src 从未被填 |
 | SPU | `WAIT_SIGNAL#12 enter task=0 ran=16ms` 反复 | 这是**正常**的：cellSpurs 在调度 lifted SPU 任务 |
 | Debug exe | 726 MB | 正常；Release 会小很多，但编译慢 |
 | 7-Zip | `Self-linked directory` | 用 `tools/iso_extract.py`，不要用 7z |

@@ -63,3 +63,44 @@
   进而 `draws: 0`、画面不刷新。先修 cellResc 再看 RSX。
 - [待证] 游戏可能停在「Now Loading」：4 顶点 quad 是 loading 圈/进度条；
   需要确认它等待的是文件、SPU 任务还是 RSX flip 完成。
+
+### G1 渲染排查（2026-12-08 第二轮，有实质进展）
+
+**结论：游戏根本不用 `cellGcmSetDisplayBuffer`/`cellGcmSetFlip`，而是
+`cellGcmSetTile` + `cellResc` + 手写 FIFO；最终合成走 RSX 2D 引擎，本帧像素从未到达
+被呈现的那块 surface。**
+
+证据链：
+
+1. 导入表里没有 `cellGcmSetSurface` / `cellGcmSetDisplayBuffer` / `cellGcmSetFlip`，
+   只有 `_cellGcmInitBody`、`cellGcmSetTile`、`cellGcmSetDefaultCommandBuffer`、
+   `cellGcmGetLabelAddress` 等；渲染靠 raw FIFO 方法（日志里大量 `[RSX] unknown method`）。
+2. `cellRescSetConvertAndFlip` 里 `cellGcm_display_buffer_count() == 0`，所以它一次 flip 都没提交
+   —— 但呈现循环仍靠别处（FIFO 里的 flip 方法）在跑，窗口确实 60 FPS。
+3. 游戏 `cellGcmSetTile` 注册了两块 1280x720 的 surface：`offset=0xA50000`、`offset=0xDF0000`，
+   `size=0x3A0000`、`pitch=5120`（=1280×4）。
+4. **用上游自带的 `rsx_d3d12_composite_from_offscreen(2)` 把"本帧最后绘制过的离屏 RT"
+   拷到 backbuffer**，日志出现 `[COMPOSITE] RT 0x00A50000 1280x720 -> backbuffer`
+   —— 说明 0xA50000 就是主 surface，而且它确实是绘制目标；但**内容是黑的**。
+   （该开关由本次在 `port/main.cpp` 加的 `ID_COMPOSITE_RT=2` 触发，默认关闭。）
+5. `GCM_GUEST_FB=0xA50000,1280,720,5120` 呈现 guest 本机内存 → 全黑：
+   GPU 渲染结果是 host 侧资源，没写回 guest 本机内存。
+6. 2D 引擎合成目标另有其地：`[GCM2D] inline write dst=0xC36A0090 (off=0x36A0080, pitch=4096)`；
+   用 `GCM_GUEST_FB=0x36A0080,1024,720,4096` 呈现同样是全黑。
+7. `CELLMARK_DUMP` 抓 presented backbuffer：有绘制的帧是**白色**
+   （来自 `[RSX] CLEAR_SURFACE new mask=0x3 color=0xFFFFFFFF`），无绘制的帧是黑色。
+
+推论（下一步要验证）：
+
+- UI 先画进 512x256 离屏 RT，再由 RSX 2D 引擎 blit 进 0xA50000 / 0x36A0080；
+  该 blit 在本运行时里是 **CPU 拷贝 guest 内存**，而源 RT 在 GPU 上 → 拷到的是零。
+- 所以要么把 2D blit 改成 GPU 侧（画一个四边形 / `CopyTextureRegion`），
+  要么在 blit 前把源 RT 回读到 guest 内存。前者更接近上游思路。
+
+顺带记录：
+
+- 本版本的 ps3recomp **没有** `ps3::modules::override_nid()`（`templates/project/stubs.cpp`
+  里的示例是过时的）；port 侧想挂钩只能改 `main.cpp`/用 `port_extension` 生命周期回调。
+- `cellRescSetSrc` 收到的 `format/pitch/width/height` 是垃圾（width=height=0），
+  因为 `cellRescGcmSurface2RescSrc`（NID `0x01220224`）在本运行时和 RPCS3 里都是空实现。
+  这不影响上面的结论，但 RESC 路径要能用就得补它。
