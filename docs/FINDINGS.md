@@ -904,3 +904,29 @@ if ((int)v4[11] > 0) {
 
 下一轮：在端口里给 `sys_event_queue_send` 加一行带 tid/queue 的日志，
 60 秒运行即可确认"q=1 从来没有 send 过"还是"send 过但被谁吃掉了"。
+
+### G1 第三十三轮：SPURS_READY 注入无效（负结果，但很有信息量）
+
+运行时里早有别的移植留下的特判（`runtime/syscalls/sys_event.c`）：
+
+```c
+if (s_ydkj_spurs_ready ... && (queue_id == 1 || queue_id == 4) ...
+    // 合成一个 "SPURS ready" 事件塞进队列
+```
+
+**说明另一个 PS3 移植也踩过"卡在 q=1"这个坑**，于是用合成事件打补丁。
+
+实测（Release，70 秒，`YDKJ_SPURS_READY=1`）：
+
+```
+[ydkj] SPURS_READY: synthesized ready event on q=1 (#1) (#2) (#3) ...
+movie.sfd 出现次数：1（仍只有 open）
+[fs] read 总数：53（与不加开关完全相同）
+sem=4 post：40（相同）
+```
+
+**结论：给 q=1 灌事件不能救活这条流水线。** 也就是说 `lgFF` 要么根本不是我原先想的那条
+数据流驱动者，要么它醒了却因为别的原因不干活。
+
+下一步（换思路）：不要再假设 `lgFF` 是关键路径。回到**主线程**——它每 5 秒 2.2 万次
+`cellGcmGetControlRegister`，那才是真正的主循环自旋；用同样的方法查它等哪个 label/字段。
