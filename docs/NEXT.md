@@ -23,36 +23,36 @@ set LD_SURF_DUMP=D:\GitHub\InitialD\work\outs\surf
 set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出来
 ```
 
-## G2 现状：**菜单画面已经出现**，下一步是"可交互"
+## G2 已达成（FINDINGS 第五十八轮）
 
-序章影片已经能播完，游戏进入「キャラクター名 Name Entry」角色名输入界面
-（FINDINGS 第五十七轮，联系表 `work/shots/g2_late_frames.png`）。
-默认配置即可（`ID_LIVE_DRAW=1 GCM_CTX_PUTGET=1`），不叠加任何实验开关。
+标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load →
+YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程。
 
-## 下一步：验证按键能操作菜单
+## 下一步优先级
 
-已知：`PAD_DBG=1` 证明 CROSS(`0x4000`) / START(`0x0008`) 能到达 guest 结构体。
-未验证：这个界面是否响应、需要哪些键。
+### 1. 修闪烁：RESC 的 convert + 双 display buffer（用户已提出）
 
-用 `PAD_FILE` 闭环（写入掩码即按键，掩码编码 `(D2<<8)|D1`）：
+成因已定：只有一个 display buffer，游戏 `SetSrc(0)` 恒指 `0xA50000` 那一块面（24,822 次），
+我们把**渲染面直接当扫描面**上屏。hardware 上 RESC 是
+**src（渲染）→ convert → display buffer（扫描，双/三缓冲）**。vsync 默认就是开的，
+不是刷新率设置问题。
 
-```bat
-set PAD_FILE=D:\GitHub\InitialD\work\pad.txt
-:: 然后外部按需写文件：
-::   echo 0x0008 > pad.txt      START
-::   echo 0x4000 > pad.txt      CROSS
-::   echo 0x0040 > pad.txt      DOWN
-::   echo 0x0010 > pad.txt      UP
-::   echo 0x0040 4 > pad.txt    DOWN 按住 4 次报告
-```
+做法：
+1. `cellRescSetConvertAndFlip` 里维护 2 个 display buffer（`s_flip_target % 2`）；
+2. flip 之前把 src 那一面用 GPU 侧 blit 拷进当前 display buffer
+   （上游已有 `rsx_live_draw_blit` / `rsx_live_draw_resolve_blit` 可复用）；
+3. `cellRescGcmSurface2RescSrc` 已经能拿到 src 的 offset/pitch/格式。
 
-判据：每次写之前落一帧（`LD_FRAME_DUMP`），用帧内容变化判断有没有推进。
-名字输入界面通常要：方向键选字 → CROSS 决定 → START 确认。
+判据：`LD_FRAME_DUMP` 连续两帧内容一致、肉眼看不出闪。
+
+### 2. G3：进一场比赛
+
+菜单可操作之后，用 `PAD_FILE` 依次走：新規作成 → 角色名 → 选车 → 选赛道。
+每一步先落一帧确认画面，再按下一个键。
 
 ## 测量纪律（血泪）
 
-1. **别用 `fd=150` 计数当进度指标** —— 它有 `FS_READ_ALL` 日志上限，恒为 4。
-   真实进度看 `total=`（修复前十分钟恒定 8,075,338，修复后 210 秒 16.8 MB）。
-2. **跨配置不比读数**：同一份代码换个 env 就是另一条时间线。
-3. **结构性证据 > 读数**：`WAIT_SIGNAL ran=`、`h1`、帧内容比 `fd=150` 可靠。
-4. `LD_FRAME_DUMP` 的 GPU 回读很贵，用它时把 `_EVERY` 放大，或配 `LD_FRAME_DUMP_FROM`。
+1. **`fd=150` 计数不能当进度指标**（`FS_READ_ALL` 日志上限，恒为 4）—— 看 `total=`。
+2. **跨配置不比读数**：换 env 就是另一条时间线。
+3. **结构性证据 > 读数**：`WAIT_SIGNAL ran=`、`h1`、**帧内容**最可靠。
+4. `LD_FRAME_DUMP` 的 GPU 回读很贵，把 `_EVERY` 放大或用 `LD_FRAME_DUMP_FROM`。

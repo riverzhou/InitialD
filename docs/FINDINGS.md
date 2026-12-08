@@ -2019,3 +2019,42 @@ fd=150 = 0     total = 2,695,242     open = 163
 做法：用 `PAD_FILE` 做闭环 —— 先写 `0x0008`（START）看画面变不变，
 再写 `0x4000`（CROSS）/`0x0040`（DOWN）/`0x0010`（UP），每次写之前先落一帧，
 用 `LD_SURF_DUMP` 的 `nonblack` 变化 + 帧内容判断有没有推进。
+
+---
+
+## 第五十八轮：G2 达成 —— 标题画面出现，按键能推进菜单
+
+### 帧序列（`work/shots/g2_input_test.png`）
+
+| 帧 | 内容 |
+|---|---|
+| 9600 | **标题画面**：`頭文字D EXTREME STAGE` logo + 人物 + `PRESS START BUTTON` + `LICENSED BY SEGA` |
+| 10000 | `NOW LOADING` |
+| 10400 | **「新規作成／ロード New Game / Load」** 菜单（「新規作成」= 新しいキャラクターを作成します） |
+| 10800 | 另一个 attract/标题画面 |
+| 11200 | `NOW LOADING` |
+| 11600 | **「タイトル画面に戻りますか？ YES / NO」** 确认框 |
+| 12000 | `NOW LOADING`（淡出） |
+| 12400 | **「キャラクター名 Name Entry」** |
+
+`PAD_FILE` 写入 START(`0x0008`) → CROSS(`0x4000`) → DOWN(`0x0040`)，日志确认为 234 条
+`[pad] t=...` 上报，菜单流程跟着推进。**G2（菜单可交互）达成。**
+
+### 抖动/闪烁的成因（回答用户提问）：不是刷新率设置，是**单缓冲**
+
+证据三条：
+
+1. **只有一个 display buffer**：`[live-draw] display buffer 0 = loc0:0x00A50000`，
+   收编 RESC src 之后 `-> 1 buffer(s)`；
+2. **游戏每帧都指向同一块面**：`SetSrc(index=0)` 出现 **24,822 次**，
+   全部是 `offset=0xA50000 pitch=5120 1280x720 fmt=8` —— 从不换面；
+3. **vsync 本来就是开的**：`rsx_d3d12_backend.c` 里 `d3d12_vsync_off()` 只在
+   `D3D12_VSYNC=0` 时才关，默认是开。
+
+也就是说我们**直接把"渲染面"当"扫描面"上屏**；而 hardware 上 RESC 的模型是
+**src（渲染）→ convert（缩放/转换）→ display buffer（扫描，双/三缓冲）**。
+我们把 convert 那一步省了，于是渲染和扫描共用一块显存 → 画到一半就被扫出去 = 闪烁/撕裂。
+
+**修法**（下一步）：按 RESC 的真实模型做 —— 两个 display buffer 轮转，
+`SetConvertAndFlip` 时把 src 拷进当前 display buffer 再 flip。
+`cellRescGetNumColorBuffers` 已经正确返回 2，缺的是我们这边真的用两个缓冲。

@@ -4,7 +4,7 @@
 （INITIAL D EXTREME STAGE，`BLAS50053`，日版）** 从 PS3 静态重编译成 Windows 原生程序：
 把 PPU 机器码翻成 C++、把 5 段 SPU 程序翻成 C、让游戏用自己的代码在 PC 上跑，而不是模拟指令。
 
-> 状态：**画面出来了（G1 达成）；序章影片已能播完，游戏进入菜单（G2 画面达成）。** 下一步是菜单可交互。 能编译、能启动、能跑 60 FPS，厂标 / 日文字体声明 / 免责声明
+> 状态：**G1 达成、G2 达成。** 标题画面 → 菜单 → 角色名输入都能显示并响应按键；已知瑕疵是单缓冲导致的轻微闪烁。下一步 G3（进一场比赛）。 能编译、能启动、能跑 60 FPS，厂标 / 日文字体声明 / 免责声明
 > 依次真实上屏（主面 `nonblack=920930/921600`）。下一步是菜单可交互（G2）。
 
 ---
@@ -22,7 +22,8 @@
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
 | 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
-| 菜单（G2） | ✅ **菜单画面已出现** | 序章影片**已能播完**，游戏进入「キャラクター名 Name Entry」角色名输入界面（日文与布局完整，`nonblack=920514` 稳定）。下一步是验证按键能操作它（FINDINGS 第五十七轮） |
+| 菜单（G2） | ✅ **达成** | 标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load 菜单 → YES/NO 确认 → 角色名输入；`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程（FINDINGS 第五十八轮）。已知瑕疵：画面轻微闪烁 = 单缓冲（见下） |
+| 画面闪烁 | ⚠️ 已知成因 | 只有一个 display buffer 且游戏 `SetSrc(0)` 恒指同一块面（24,822 次），我们直接把渲染面当扫描面上屏；hardware 上 RESC 是 src→convert→双缓冲 display buffer。vsync 本来就是开的，不是刷新率设置问题 |
 
 ## 目录结构
 
