@@ -34,6 +34,12 @@ DOWN = 0x0040
 UP = 0x0010
 LEFT = 0x0080
 RIGHT = 0x0020
+SQUARE = 0x8000
+TRIANGLE = 0x1000
+L1 = 0x0400
+R1 = 0x0800
+L2 = 0x0100
+R2 = 0x0200
 
 
 def newest_frame():
@@ -129,11 +135,17 @@ def start_game():
     lines = [
         '@echo off',
         'cd /d ' + ROOT,
-        'set PS3_VFS_ROOT=' + os.path.join(ROOT, 'work', 'game'),
+        'set PS3_VFS_ROOT=' + os.path.join(ROOT, 'work', 'game_jp'),
         'set GCM_CTX_PUTGET=1',
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
         'set ID_KB_TYPE=ID',
+        # The OSK is our native Win32 window: a PAD_FILE press cannot confirm it,
+        # so ask it to confirm itself after the name is seeded. Without this the
+        # dialog reports LOADED (0x502) and never FINISHED (0x503), and the game
+        # sits on the name-entry screen for ever (measured, round 128).
+        'set PS3_OSK_SEED=ID',
+        'set OSK_AUTO_CONFIRM_MS=2500',
         'set ID_WATCHDOG=25',
         'set PS3_HLE_TOP=20',
         'set ID_WATCHDOG=15',
@@ -149,7 +161,7 @@ def start_game():
         # fence, so 8 put the game at 2.6 fps (round 79). 120 keeps ~58 fps.
         'set LD_FRAME_DUMP_EVERY=120',
         'set LD_FRAME_DUMP_GATE=' + GATE,
-        'start /b "" "' + exe + '" work' + os.sep + 'eboot' + os.sep + 'EBOOT.elf'
+        'start /b "" "' + exe + '" work' + os.sep + 'eboot_jp' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
     ]
     with open(bat, 'w') as f:

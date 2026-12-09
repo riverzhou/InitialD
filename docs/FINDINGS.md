@@ -4874,3 +4874,52 @@ RPCS3 的 `cellSpursEventFlagWait` 把**匹配到的位**写回出参（`*mask =
 结论：**G3 还没被验证过**，而且用固定时间脚本驱动不可靠（开机到标题的耗时在
 110–195 秒之间波动很大）。要可靠推进菜单，必须用**看画面再决策**的驱动器
 （仓库里已有 `tools/g3_drive.py`，按截图判别当前处于哪一屏），而不是定时脚本。
+
+## 第一百二十八轮（2026-12-09 16:20）：画面驱动实测 —— G2 全通，G3 卡在「YES/NO 确认框」
+
+用 `tools/g3_drive.py`（按截图判别当前屏，再决定按什么）跑日版，第一次拿到可靠的流程时间线：
+
+```
+t=  3s black        开机
+t= 25s title        标题
+t= 29s menu         「新規作成／ロード」
+t= 32s nameentry    角色名输入
+t= 39s confirm      「キャラクター名を確定させます。よろしいですか？ YES/NO」
+```
+
+**关键：给 OSK 加上自动确认之后，名字输入这一步是通的**（`PS3_OSK_SEED=ID` +
+`OSK_AUTO_CONFIRM_MS=2500`）。之前它一直停在 nameentry，是因为 OSK 只发出
+`sysutil status=0x502`（LOADED）而从不发 `0x503`（FINISHED）——
+我们那个原生 OSK 窗口收不到 `PAD_FILE` 的按键，必须让它自己确认。
+
+所以 **G2 是完整的**：标题 → 菜单 → 新規作成 → 名字输入 → 确认框，全部走通。
+
+### G3 的真正卡点：确认框里选不动 YES
+
+在 confirm 屏做定向扫描（每次只在该屏真的出现时才按），候选顺序
+`LEFT/RIGHT/UP/DOWN/SQUARE/TRIANGLE/L1/R1/START/CIRCLE/CROSS`，每种按两次。
+280 秒的结果是**来回震荡**：
+
+```
+nameentry → confirm → nameentry → menu → nameentry → confirm → …
+```
+
+也就是：有的按键让它退回名字输入（= ✕ 戻る），有的退回菜单，**没有任何一个能选中 YES**。
+这和早前记录的"方向键移不动 YES/NO"完全一致，而且**日版同样复现**。
+
+### 结论：片头与 G3 是两条独立的链
+
+| 问题 | 位置 | 是否互相阻塞 |
+|---|---|---|
+| 片头黑屏 | CRI 解码不产出（5 轮握手后停）| 否 |
+| G3 进不了比赛 | YES/NO 确认框选不动 YES | 否 |
+
+用 START 跳过片头后，G2 全通；卡住 G3 的是确认框，不是片头。
+所以"片头不修就会一直踩坑"这个担心，从今天的证据看**不成立** —— 两者没有交集。
+
+### 工具修正（顺手）
+
+- `tools/g3_drive.py` 里 `SQUARE/TRIANGLE/L1/R1` 四个常量**根本没定义**，
+  一进 confirm 分支就 `NameError` 崩掉（这就是为什么以前从没拿到过 confirm 的数据）。
+- 路径改为日版（`work/game_jp` + `work/eboot_jp`）。
+- 加了 `PS3_OSK_SEED` / `OSK_AUTO_CONFIRM_MS`，否则 OSK 永远不 FINISHED。
