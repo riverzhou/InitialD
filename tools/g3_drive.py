@@ -139,7 +139,7 @@ def start_game():
         'set GCM_CTX_PUTGET=1',
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
-        'set ID_KB_TYPE=ID',
+        'set "ID_KB_TYPE=|{ENTER}"',
         # The OSK is our native Win32 window: a PAD_FILE press cannot confirm it,
         # so ask it to confirm itself after the name is seeded. Without this the
         # dialog reports LOADED (0x502) and never FINISHED (0x503), and the game
@@ -171,6 +171,8 @@ def start_game():
 
 
 CONFIRM_UP_DONE = [0]
+CONFIRM_TRY = [0]
+MENU_TEST = [0]
 
 
 def main():
@@ -215,45 +217,51 @@ def main():
             if kind == 'title':
                 press(START)
             elif kind == 'menu':
-                # Sanity check: does the D-pad move the menu cursor at all?
-                # Nothing so far has ever confirmed that our direction bits
-                # reach the game.
-                # 新規作成 is already highlighted: ○ selects it. (The DOWN test
-                # that lived here for one round only proved directions were
-                # invisible; with patches/0022 the cursor does move, but ○ is
-                # what actually advances this menu.)
-                press(CIRCLE)
-                # Dense capture of the menu: this is where the white flash was
-                # reported, and consecutive frames are what make it measurable.
-                if not os.path.exists(GATE):
-                    with open(GATE, 'w') as gf:
-                        gf.write('1')
-                    gate_open_at = time.time()
-                elif gate_open_at and (time.time() - gate_open_at) > 18:
-                    os.remove(GATE)
-                    gate_open_at = 0.0
-            elif kind == 'confirm':
-                # MEASURED (round 132): the YES/NO box uses UP/DOWN, not
-                # LEFT/RIGHT. With the PAD_FILE latch bug fixed, one UP press
-                # moves the highlight (1138 changed samples in the button band);
-                # LEFT/RIGHT change nothing. So: UP once, let the frame refresh,
-                # then CIRCLE.
-                import shutil
+                # Decisive test: does a DIRECTION key move the highlight on a
+                # screen we know is interactive? If DOWN moves it here but not
+                # in the name-confirm box, the box is special; if it moves
+                # nothing anywhere, our direction bits are the problem (the
+                # PAD_FILE latch bug that made every press stick was only fixed
+                # in round 131).
                 from PIL import Image, ImageChops
-                step = CONFIRM_UP_DONE[0]
-                if step == 0:
-                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'cf_before.ppm'))
-                    press(UP, hold_reports=120)
-                    time.sleep(1.5)
+                import shutil
+                if MENU_TEST[0] == 0:
+                    MENU_TEST[0] = 1
+                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'menu_before.ppm'))
+                    press(DOWN, hold_reports=120)
+                    time.sleep(2.0)
                     g2 = newest_frame()
                     if g2:
-                        shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'cf_after.ppm'))
-                    print('[drive]   confirm: pressed UP', flush=True)
-                    CONFIRM_UP_DONE[0] = 1
+                        shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'menu_after.ppm'))
+                        try:
+                            a = Image.open(os.path.join(ROOT, 'work', 'shots', 'menu_before.ppm')).convert('RGB')
+                            b = Image.open(os.path.join(ROOT, 'work', 'shots', 'menu_after.ppm')).convert('RGB')
+                            d = ImageChops.difference(a, b)
+                            n = sum(1 for y in range(0, 720, 2) for x in range(0, 1280, 2)
+                                    if sum(d.getpixel((x, y))) > 12)
+                            print('[drive]   menu DOWN changed=%d' % n, flush=True)
+                        except Exception as e:
+                            print('[drive]   menu diff failed:', e, flush=True)
+                    print('[drive]   menu: DOWN tested', flush=True)
                 else:
-                    print('[drive]   confirm: pressing CIRCLE (YES?)', flush=True)
-                    press(CIRCLE, hold_reports=120)
-                    time.sleep(2.0)
+                    print('[drive]   menu: pressing CIRCLE', flush=True)
+                    press(CIRCLE)
+                time.sleep(1.5)
+            elif kind == 'confirm':
+                # Each visit: nudge the highlight to YES, let the frame settle,
+                # then try ONE confirm candidate. The screen kind printed after
+                # this tells us whether that candidate confirmed (we leave
+                # 'confirm' for something that is not 'nameentry') or cancelled
+                # (we land back on 'nameentry').
+                cands = [CIRCLE, CROSS, SQUARE, TRIANGLE, START, L1, R1, L2, R2]
+                k = CONFIRM_TRY[0] % len(cands)
+                CONFIRM_TRY[0] += 1
+                press(UP, hold_reports=120)
+                time.sleep(1.2)
+                print('[drive]   confirm: UP then candidate %d mask=0x%04X'
+                      % (k, cands[k]), flush=True)
+                press(cands[k], hold_reports=120)
+                time.sleep(2.0)
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
