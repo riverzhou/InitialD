@@ -62,6 +62,22 @@ bash tools/run.sh 90 <日志名> [VAR=value ...]   # 自动 taskkill、日志写
 | SPU 图像缺失 | 5 个镜像与亚洲版逐镜像函数数完全相同（2386/2333/277/1886/232）|
 | 未实现指令 | 镜像 4 只有 6 条 `.word`，都在 `"bad allocation"` 字符串区，不在解码路径 |
 
+## 最新一条硬证据（第 123 轮，从这里接）
+
+`ID_WATCH_EA=0x11400080` 抓 taskset 位图，末态稳定在：
+
+```
+running=0   ready=0xC0000000   pending=0   enabled=0   signalled=0xC0000000   waiting=0
+```
+
+**task 0/1 同时"就绪 + 有信号"，但既没在跑（running=0）也没在等（waiting=0）。**
+信号确实送进去了，卡的是"谁来把它们选起来执行"。
+
+所以下一步不是查唤醒，而是查**调度**：`runtime/spu/spu_workload.c` 的
+`spu_taskset_signal_task`（只做 `spu_signalled_update` + 唤醒 parked）之后，
+是谁、在什么条件下把 ready 位的任务真正跑起来；以及
+`runtime/spu/spurs_policy.c` / `spu_lifted_thread.c` 里内核调度循环是否会重新扫描 ready。
+
 ## 下一步最值得做的两件事
 
 1. **盯"再读一块"这个动作**：SPU 每轮确实跑了 15 ms、EventFlagWait 也被唤醒，
