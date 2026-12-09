@@ -180,6 +180,7 @@ MENU_TEST = [0]
 CTRL_CIRCLE = [0]
 LONGHOLD = [0]
 RACE = [0]
+ACCEL = [0]
 
 
 def main():
@@ -224,21 +225,28 @@ def main():
             if kind == 'title':
                 press(START)
             elif kind == 'menu':
-                stage = MENU_TEST[0]
-                MENU_TEST[0] = stage + 1
-                if stage == 0:
-                    print('[drive]   menu: RIGHT (select load)', flush=True)
-                    press(RIGHT, hold_reports=200)
+                if MENU_TEST[0] == 0:
+                    MENU_TEST[0] = 1
+                    print('[drive]   menu: RIGHT (to load)', flush=True)
+                    press(RIGHT, hold_reports=250)
                 else:
-                    print('[drive]   menu: CIRCLE (load)', flush=True)
+                    MENU_TEST[0] += 1
+                    print('[drive]   menu: CIRCLE', flush=True)
                     press(CIRCLE)
-                time.sleep(2.5)
-            elif kind == 'other' and MENU_TEST[0] >= 2 and RACE[0] == 0:
-                # Past the menus: hold ✕ (accelerate) and see whether the car
-                # moves -- the HUD is already drawn (speedometer, lap times).
-                RACE[0] = 1
-                print('[drive]   race: holding CROSS (accelerate)', flush=True)
-                press_hold(CROSS, 200000)
+                    if MENU_TEST[0] == 3 and ACCEL[0] == 0:
+                        ACCEL[0] = 1
+                        print('[drive]   waiting 18s for the race to start', flush=True)
+                        time.sleep(18)
+                        print('[drive]   holding CROSS 4s (accelerate)', flush=True)
+                        press_hold(CROSS, 3600)
+                        time.sleep(4)
+                        g3 = newest_frame()
+                        if g3:
+                            import shutil
+                            shutil.copyfile(g3, os.path.join(ROOT, 'work', 'shots', 'accel.ppm'))
+                            print('[drive]   saved accel.ppm', flush=True)
+                        press_hold(0, 200)
+                time.sleep(2.0)
             elif kind == 'confirm':
                 # Long-hold probe: 1.2 s presses did nothing, but a UI that
                 # samples the pad through an auto-repeat accumulator needs the
