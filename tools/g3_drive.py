@@ -326,6 +326,18 @@ def main():
                         except Exception as e:
                             print('[drive]   loadlist diff failed:', e, flush=True)
                     continue
+            if kind == 'confirm':
+                # The confirm box is the other context that ignores directions,
+                # and it is reachable in ~50 s (unlike the race). Hold LEFT and
+                # watch the game's own input state with ID_WATCH_EA=0x100CD8C0:
+                # if the mask gains 0x80 the input arrived and the box dropped
+                # it; if it never does, the box polls something else.
+                if CONFIRM_TRY[0] == 0:
+                    CONFIRM_TRY[0] = 1
+                    print('[drive]   CONFIRM: hold LEFT', flush=True)
+                    press_hold(LEFT, 900000)
+                time.sleep(2.0)
+                continue
             if kind == 'results':
                 print('[drive]   RESULTS: press START (next)', flush=True)
                 press(START)
@@ -338,12 +350,12 @@ def main():
                 # car has a chance of following the road.
                 if RACE[0] == 0:
                     RACE[0] = 1
-                    print('[drive]   RACE: hold CIRCLE (accelerate) + steer', flush=True)
-                    press_hold(CIRCLE, 900000)
+                    print('[drive]   RACE: hold CIRCLE+LEFT (accelerate+steer)', flush=True)
+                    # One mask holds both: PAD_FILE carries a single mask, so
+                    # accelerating and steering at once needs the bits ORed.
+                    press_hold(CIRCLE | LEFT, 900000)
                 RACE_N[0] += 1
-                steer = LEFT if (RACE_N[0] // 3) % 2 == 0 else RIGHT
-                if RACE_N[0] % 3 == 0:
-                    press(steer, hold_reports=200)
+
                 if RACE_N[0] % 4 == 0:
                     import shutil
                     g6 = newest_frame()

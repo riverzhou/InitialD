@@ -30,7 +30,7 @@
 | 名字确认框（YES/NO） | ❌ 11 种按键各按两次的定向扫描都无法选中 YES（第 128 轮，日版复现）|
 | 跳过片头 | ✅ `ID_SKIP_OPENING`（默认开）用游戏自己的 START 跳过，实测进入「新規作成／ロード」 |
 | LF 队列头 | ✅ 按 RPCS3 权威布局补齐 `m_direction/m_bs/m_v1/init`（第 121 轮，内存已核对） |
-| G3 进比赛 | ✅ **能进比赛**：赛道/车辆/HUD/计时/导航全部正常，比赛能走到 RESULTS 结算页（`work/shots/g3_race_hud.png`、`g3_results.png`）。⚠️ 转向无效，所以只能是弃权(RETIRE)，跑不完一整场 |
+| G3 进比赛 | ✅ **能进比赛**：赛道/车辆/HUD/计时/导航全部正常；比赛开跑、计时从 90 数到 0、正常进入 RESULTS 结算页（`work/shots/g3_race_hud.png`、`g3_results.png`、`g3_results2.png`）。⚠️ **转向无效**，开不到终点，结果只能是 RETIRE |
 | G4 音画同步 | ⏳ 同上 |
 
 ## 片头与主界面之间那段长黑屏
