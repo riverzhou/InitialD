@@ -1,0 +1,190 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ab241cf..d703555 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -948,6 +948,33 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+     }
+ skip_inject: ;
+ 
++    /* ID_SKIP_OPENING (default on): this title's opening movie cannot be
++     * decoded by the port yet -- the CRI/Sofdec SPU task waits on a control
++     * block the PPU side never advances (docs/FINDINGS.md). The game ships its
++     * own skip: pressing START during the movie scene leaves it through the
++     * normal scene transition, which lands on the title menu with working
++     * rendering, sound and input. So while the guest has movie.sfd open, pulse
++     * START.
++     *
++     * Scope: exactly the lifetime of that file descriptor. cellFsClose clears
++     * it, so a START press cannot survive into the menu and press something
++     * there. A hard 25 s cap covers a guest that leaves the file open.
++     *
++     * It is a PULSE (300 ms down, 1200 ms up), not a hold: the title looks for
++     * a fresh press, and a permanently held button reads as "already down". */
++    { static int s_skip = -1;
++      if (s_skip < 0) { const char* e = getenv("ID_SKIP_OPENING");
++                        s_skip = (e && e[0] == '0') ? 0 : 1; }
++      extern int g_id_movie_fd;
++      extern unsigned long long g_id_movie_open_ms;
++      if (s_skip && g_id_movie_fd >= 0 && port_no < PAD_MAX_HOST_PORTS) {
++          const unsigned long long el = GetTickCount64() - g_id_movie_open_ms;
++          if (el < 25000ull && (el % 1500ull) < 300ull) {
++              s_host_state[port_no].buttons |= 0x0008u;   /* CELL_PAD_CTRL_START */
++              s_host_state[port_no].connected = 1;
++          }
++      } }
++
+     if (port_no >= PAD_MAX_HOST_PORTS || (!s_host_state[port_no].connected && port_no != 0)) {
+         goto emit;   /* data stays zeroed -> len=0 */
+     }
+@@ -1096,6 +1123,31 @@ skip_inject: ;
+       } }
+ 
+     /* Analog sticks */
++
++    /* PAD_DBG=1: report the mask the GUEST actually receives, on change and
++     * once a second. Without this the whole input chain -- keyboard -> host
++     * state -> PAD_AUTOPRESS/PAD_SCRIPT/PAD_FILE -> guest struct -- is only
++     * observable by watching the game react, so "the menu does not move" cannot
++     * be attributed between "the title ignores the pad" and "we never set a
++     * bit". The mask is the same (DIGITAL2 << 8) | DIGITAL1 encoding
++     * PAD_SCRIPT uses. */
++    { static int dbg = -1; static u16 last = 0;
++      static unsigned long long t0 = 0, last_t = 0;
++      if (dbg < 0) dbg = getenv("PAD_DBG") ? 1 : 0;
++      if (dbg && port_no == 0) {
++          const unsigned now = (unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                               ((unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8);
++          extern unsigned long long ps3_ms_now(void);
++          const unsigned long long t = ps3_ms_now();
++          if (!t0) { t0 = t; last_t = t; }
++          if ((u16)now != last || t - last_t >= 1000ull) {
++              last = (u16)now; last_t = t;
++              fprintf(stderr, "[pad] t=%llums buttons=0x%04X D1=0x%02X D2=0x%02X%c",
++                      t - t0, (unsigned)now,
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL1],
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL2], 10);
++          }
++      } }
+     /* PAD_STICK="lx,ly,rx,ry" (0-255, 128 = centred): hold the analog sticks at
+      * fixed positions. Rubber Ducky drives its camera from the sticks and never
+      * moves on its own, so with no host pad the view is frozen wherever it
+@@ -1221,6 +1273,30 @@ emit:
+      * attack firing once.
+      *
+      * PAD_ALWAYS_CHANGE=1 restores the old always-a-packet behaviour. */
++    /* A packet whose button mask CHANGED must not carry len == 0.
++     *
++     * len is the SDK's "what is in this packet" contract: 0 means "no change",
++     * and a title that sees 0 does not look at button[] at all. The freshness
++     * check above sets len = 0 as soon as the host state has been reported once,
++     * and PAD_FILE / PAD_AUTOPRESS / PAD_SCRIPT OR their bits into button[]
++     * AFTER that check -- so an injected press shipped in a len == 0 packet and
++     * was discarded by the title. That is why holding START paused Initial D's
++     * attract loop (the one packet where len was non-zero carried the press) but
++     * could never confirm a menu choice. */
++    { static u16 last_mask[CELL_PAD_MAX_PORT_NUM];
++      const u16 now_mask = (u16)(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                                 (data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8));
++      const unsigned p = (port_no < CELL_PAD_MAX_PORT_NUM) ? (unsigned)port_no : 0u;
++      /* Non-zero len for ANY non-empty mask, not just when it changes.
++       *
++       * A held button used to become a len == 0 packet on the very next poll, and
++       * a title that only reads packets with len != 0 then saw the button for a
++       * single poll and never again -- measured: a held D-pad direction reached
++       * the guest as D1=0x40 on 91 packets and the menu cursor never moved,
++       * while taps (which produce a change) worked. */
++      if ((now_mask != last_mask[p] || now_mask != 0) && data->len == 0)
++          data->len = CELL_PAD_LEN_CHANGE_DEFAULT;
++      last_mask[p] = now_mask; }
+     {
+         unsigned int ea = (unsigned int)(uintptr_t)data_guest;
+         vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */
+@@ -1273,7 +1349,13 @@ s32 cellPadGetInfo(CellPadInfo2* info)
+                   (s_host_state[i].connected || i == 0));
+         vm_write16(gaddr + 0x00C + i * 2, on ? 0x054C : 0);   /* vendor: Sony  */
+         vm_write16(gaddr + 0x10A + i * 2, on ? 0x0268 : 0);   /* product: DS3  */
+-        vm_write8(gaddr + 0x208 + i, (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
++        /* CONNECTED only. Initial D's pad wrapper does test `status == 5`, but
++         * that routine turns out to be a plug/unplug detector that compares
++         * vendor_id/product_id and never looks at buttons (docs/FINDINGS.md
++         * round 85), so reporting CONNECTED|CUSTOM_CONTROLLER bought nothing and
++         * would disagree with RPCS3 for every other title. Kept as CONNECTED. */
++        vm_write8(gaddr + 0x208 + i,
++                  (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
+     }
+     return CELL_OK;
+ }
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 76fc197..c71a780 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -47,6 +47,17 @@ extern "C" void ydkj_host_bt(const char* tag);
+ #define NOMINMAX
+ #endif
+ #include <windows.h>     /* SetEndOfFile: cellFsAllocateFileAreaWithoutZeroFill */
++
++/* ID_SKIP_OPENING: the opening movie's stream descriptor, published for the pad
++ * layer. This title's own skip input is START, and pressing it during the
++ * movie scene is what advances to the title menu while the SPU-side decoder
++ * still deadlocks (docs/FINDINGS.md). Owning the flag here means the pulse can
++ * be scoped exactly to "the guest has the movie file open", so it can never
++ * leak a START press into the menu and trigger a menu action there. */
++extern "C" {
++int g_id_movie_fd = -1;
++unsigned long long g_id_movie_open_ms = 0;
++}
+ #else
+ #include <unistd.h>
+ #endif
+@@ -373,6 +384,10 @@ static void cellFsOpen(ppu_context* ctx)
+     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EMFILE; return; }
+     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
+     g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
++    if (gpath && strstr(gpath, "movie.sfd")) {
++        g_id_movie_fd = fd;
++        g_id_movie_open_ms = GetTickCount64();
++    }
+     /* FS_CALLER=1: name the guest function that opened each file. A title whose
+      * streaming layer opens a file and never reads it (You Don't Know Jack's
+      * movies) is diagnosed from the opener: its sibling read path is the one
+@@ -490,6 +505,9 @@ static void cellFsClose(ppu_context* ctx)
+     int fd = (int)(uint32_t)ctx->gpr[3];
+     if (ps3_env_once("FS_CALLER")) { char w[64]="?"; ppu_guest_caller(w,sizeof w);
+         fprintf(stderr, "[fs] close fd=%d  (by %s)\n", fd, w); }
++    /* Leaving the opening-movie scene closes its stream; cellPad.c stops
++     * pulsing START at that moment (see g_id_movie_fd there). */
++    if (fd >= 0 && fd == g_id_movie_fd) g_id_movie_fd = -1;
+     FILE* f = nullptr;
+     if (fd >= 0 && fd < FS_MAX) {
+         std::lock_guard<std::mutex> hold(g_fd_lock);
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 623f285..43b40e5 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -780,10 +780,24 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+           if (ea != t_ea) { t_ea = ea; t_n = 0; }
+           else if (++t_n == 4000000) {
+               const uint8_t* m = vm_base + ea;
++              /* 48 bytes, not 16: the first quadword of a CRI control block is
++               * counters, and the word the spinning task actually compares sits
++               * at +0x24 (state), so a 16-byte head shows nothing that moves.
++               * Printing three quadwords is what makes "the producer never
++               * updates it" distinguishable from "we deliver a stale line". */
+               fprintf(stderr, "[spu-spin] img=%d pc=0x%05X lr=0x%05X GETLLAR ea=0x%08X x4M; line:"
+-                              " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X\n",
++                              " %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X %02X%02X%02X%02X"
++                              " | %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                       ctx->image_id, (unsigned)(ctx->pc & SPU_LS_MASK), ctx->gpr[0]._u32[0] & SPU_LS_MASK, ea,
+-                      m[0],m[1],m[2],m[3], m[4],m[5],m[6],m[7], m[8],m[9],m[10],m[11], m[12],m[13],m[14],m[15]);
++                      m[0],m[1],m[2],m[3], m[4],m[5],m[6],m[7], m[8],m[9],m[10],m[11], m[12],m[13],m[14],m[15],
++                      ((uint32_t)m[0]<<24)|((uint32_t)m[1]<<16)|((uint32_t)m[2]<<8)|m[3],
++                      ((uint32_t)m[4]<<24)|((uint32_t)m[5]<<16)|((uint32_t)m[6]<<8)|m[7],
++                      ((uint32_t)m[8]<<24)|((uint32_t)m[9]<<16)|((uint32_t)m[10]<<8)|m[11],
++                      ((uint32_t)m[12]<<24)|((uint32_t)m[13]<<16)|((uint32_t)m[14]<<8)|m[15],
++                      ((uint32_t)m[16]<<24)|((uint32_t)m[17]<<16)|((uint32_t)m[18]<<8)|m[19],
++                      ((uint32_t)m[20]<<24)|((uint32_t)m[21]<<16)|((uint32_t)m[22]<<8)|m[23],
++                      ((uint32_t)m[24]<<24)|((uint32_t)m[25]<<16)|((uint32_t)m[26]<<8)|m[27],
++                      ((uint32_t)m[28]<<24)|((uint32_t)m[29]<<16)|((uint32_t)m[30]<<8)|m[31]);
+           } }
+         if (!llar_fast) spu_lockline_unlock();
+         /* SPU_LLARWATCH=<hex EA>: every GETLLAR of that line, with the LSA it

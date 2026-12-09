@@ -27,6 +27,11 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0009-vertex-trace.patch` | `LD_VTX_TRACE=<面 offset hex>`：逐顶点打印取到的坐标、fetch plan（slot/stride/elem/type/size/loc/off/freq/divider）、ref→element 链，以及源区域 hexdump | 就是靠它抓到 0008：VRAM 里是**正确的**全屏四边形，但四个 ref 的 element 全是 0 |
 | `0010-pad-debug.patch` | `PAD_DBG=1`：把 **guest 实际收到的**按键掩码打到 stderr（`(D2<<8)|D1`，与 `PAD_SCRIPT` 同编码），按键变化时 + 每秒一次 | 用来把「菜单不动」在「title 忽略手柄」和「我们没置位」之间归因；实测 CROSS=0x4000 / START=0x0008 都能到达 guest |## 规则
 | `0011-spurs-lfqueue-push.patch` | 实现 `_cellSpursLFQueuePushBody`（PPU→SPU lock-free 队列推送，RPCS3 `CellSyncLFQueue` 协议，step==1）+ 注册 NID `0x8A85674D` + `GCM_LFQDBG`/`GCM_LFQ_MODULUS` 两个开关 | FINDINGS 第四十九轮：本作 push 一帧视频描述符（1270x720）进 depth=1 的队列，原来只回 `CELL_OK` 什么都不写。落地后影片多读 1 MB，但 SPU 侧仍不 pop（`h1` 恒 0） |
+| `0027-movie-skip-and-probes.patch` | 三个文件的**完整**改动：`ID_SKIP_OPENING`（用游戏自己的 START 跳过片头）、`g_id_movie_fd` 发布、`[spu-spin]` 打印 48 字节、`ID_WATCH_EA` 内存探针 | 第 113 轮：片头只预读 3.75 MB 后 PPU 不再推进，SPU 解码任务在 `0x100D4D00` 空转；跳过功能让日版能进标题菜单 |
 1. 只放**通用**修复（任何 title 都可能踩），游戏特有的东西放 `port/`。
 2. 每个补丁必须写清：现象、根因、依据（上游 issue / 其他移植的实测）、验证方式。
 3. 补丁要能干净 apply 到基线 commit；升级上游时先重放，冲突就重做。
+
+> 注意：`0027` 对 `libs/input/cellPad.c`、`runtime/ppu/ppu_fs.cpp`、`runtime/spu/spu_channels.c`
+> 给出的是**完整** diff（含早前补丁在这三个文件里的 hunk），应用顺序上放在最后，
+> 或用 `git apply -3`；不要与 `0010`/`0022` 对同文件的 hunk 重复应用。

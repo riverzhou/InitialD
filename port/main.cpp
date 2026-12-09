@@ -614,9 +614,32 @@ static DWORD WINAPI watchdog_thread(void*)
                   fflush(stderr);
               }
           } }
+        /* ID_WATCH_EA=<hex EA>: hexdump 64 bytes of guest memory each tick.
+         *
+         * The SPU/PPU deadlocks in this title live in small shared control
+         * blocks (a CRI queue header, a cellSpurs taskset instance) that both
+         * sides poll by atomics. Printing the block over time answers the one
+         * question a single snapshot cannot: is the value the waiter watches
+         * static because nobody writes it, or because our atomic read is
+         * stale? */
+        { static const char* we = (const char*)-1;
+          if (we == (const char*)-1) we = getenv("ID_WATCH_EA");
+          if (we && *we) {
+              const unsigned ea = (unsigned)strtoul(we, NULL, 16);
+              if (vm_base && ea) {
+                  const unsigned char* m = vm_base + ea;
+                  fprintf(stderr, "[wd-mem] 0x%08X:", ea);
+                  for (unsigned o = 0; o < 64u; o += 4u) {
+                      fprintf(stderr, " %08X",
+                              ((unsigned)m[o] << 24) | ((unsigned)m[o + 1] << 16) |
+                              ((unsigned)m[o + 2] << 8) | (unsigned)m[o + 3]);
+                  }
+                  fprintf(stderr, "%c", 10);
+                  fflush(stderr);
+              }
+          } }
         Sleep((DWORD)(wd_period * 1000));
-        fprintf(stderr, "[watchdog] ---- guest threads by lr ----%c", 10);
-        ppu_report_guest_lrs();
+        fprintf(stderr, "[watchdog] ---- guest threads by lr ----%c", 10);        ppu_report_guest_lrs();
         for (unsigned t = 0; t < 64u; t++)
             if (g_hle_inflight[t])
                 fprintf(stderr, "[watchdog]   guest-tid %-3u inside %s%c",
