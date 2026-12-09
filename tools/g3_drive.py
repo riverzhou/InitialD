@@ -34,6 +34,9 @@ DOWN = 0x0040
 UP = 0x0010
 LEFT = 0x0080
 RIGHT = 0x0020
+SELECT = 0x0001
+L3 = 0x0002
+R3 = 0x0004
 SQUARE = 0x8000
 TRIANGLE = 0x1000
 L1 = 0x0400
@@ -139,7 +142,7 @@ def start_game():
         'set GCM_CTX_PUTGET=1',
         'set ID_LIVE_DRAW=1',
         'set PAD_FILE=' + PAD,
-        'set "ID_KB_TYPE=|{ENTER}"',
+        'set "ID_KB_TYPE=ID"',
         # The OSK is our native Win32 window: a PAD_FILE press cannot confirm it,
         # so ask it to confirm itself after the name is seeded. Without this the
         # dialog reports LOADED (0x502) and never FINISHED (0x503), and the game
@@ -253,14 +256,14 @@ def main():
                 # this tells us whether that candidate confirmed (we leave
                 # 'confirm' for something that is not 'nameentry') or cancelled
                 # (we land back on 'nameentry').
-                cands = [CIRCLE, CROSS, SQUARE, TRIANGLE, START, L1, R1, L2, R2]
+                cands = [CIRCLE, CROSS, SQUARE, TRIANGLE, START, L1, R1, L2, R2, SELECT, L3, R3]
                 k = CONFIRM_TRY[0] % len(cands)
                 CONFIRM_TRY[0] += 1
-                press(UP, hold_reports=120)
+                press(UP if k % 2 == 0 else RIGHT, hold_reports=400)
                 time.sleep(1.2)
                 print('[drive]   confirm: UP then candidate %d mask=0x%04X'
                       % (k, cands[k]), flush=True)
-                press(cands[k], hold_reports=120)
+                press(cands[k], hold_reports=400)
                 time.sleep(2.0)
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
