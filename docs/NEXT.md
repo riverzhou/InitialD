@@ -38,6 +38,41 @@ LF 队列在 `q=0x100D4D00`，`eaSignal@+0x70`。
 **下一步**：反编译这个确认框的处理函数（它和标题画面的「タイトル画面に戻りますか？」是同一个控件；
 那一处按 ✕ 能关掉，可以从那里逆着找输入分发代码）。
 
+
+## 下一个实验（机械可执行，按顺序）
+
+### A. 谁该消费那个队列？（一次性定案）
+
+1. 给 PPU 侧加一个 ticker：每 5 秒打印 `h1` / `h8`（`GCM_LFQ_WATCH=<ea>` 已有基础，
+   或直接在 `_cellSpursLFQueuePushBody` 附近加）。**预期 h1 恒为 0** —— 已实测两次。
+2. 在 SPU 侧给 `CellSyncLFQueue` 头部的**读**加探针：任何 SPU 任务读 `0x100D4D00`
+   范围内的头部字，就打印 (task, 偏移, 值)。这能回答"它 pop 的是不是这个队列"。
+3. 若它 pop 的是别的 EA → 追查谁把工作推错了队列；
+   若是同一个 EA 但 h1 仍不动 → 说明它的 pop 路径在我们的 lifted 代码里被跳过了
+   （对照 SPU 镜像里对 `_cellSpursLFQueuePopBody` 的调用点）。
+
+### B. 确认框的 YES（独立卡点）
+
+1. `tools/ida_decompile.py` 反编译「タイトル画面に戻りますか？」的**打开点**，
+   顺着找到控件的数据结构与输入分发函数；
+2. 看它的方向输入读的是 `CellPadData` 的哪个字节（DIGITAL1 还是别的）；
+3. 用 `PAD_FILE` 直接构造那个字节验证。
+
+## 已知可用的实验开关
+
+| 开关 | 作用 | 默认 |
+|---|---|---|
+| `ID_LFQ_FAKEPOP=1` | push 时替消费者推进 h1（**能解除 PPU 等待，但画面仍黑**） | 关 |
+| `ID_TASK_REARM=<n>` | 任务返回后重派 n 次 | 0 |
+| `ID_SKIP_MOVIE=1` | 影片重定向到空文件 | 关 |
+| `GCM_LFQ_NOSIG=1` | 关掉 push 后的唤醒 | 关 |
+| `LD_FRAME_DUMP_EVERY` | 上屏面回读间隔（**≥300，否则游戏被拖到十几 fps**） | 300 |
+| `ID_WATCHDOG=<秒>` | 定期 dump 所有 guest 线程 lr + 调用链 | 关 |
+| `PS3_HLE_TOP=<秒>` | HLE 调用排行 | 关 |
+| `SPU_SIG_STATS=1` | SPU 信号速率 | 关 |
+| `OSK_AUTO_CONFIRM_MS=<ms>` | OSK 窗口自动按 OK（无人值守测试用） | 关 |
+| `PS3_OSK_SEED=<最多6字符>` | 名字输入框预填 | `ABC123` |
+
 ## 已有工具（都能用）
 
 | 工具 | 用途 |
