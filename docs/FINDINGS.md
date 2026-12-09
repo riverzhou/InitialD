@@ -4685,3 +4685,24 @@ RPCS3 上这个函数**什么都不做**，而本作在 RPCS3 上片头能正常
 于是调查重心应当转向：**PPU 在 5 轮事件标志握手之后为什么不再申请读文件**。
 SPU 侧那两条任务（taskset 0x11400080，image=4）每轮 `ran` 约 15 ms 是真在跑的，
 PPU 侧 `EventFlagWait` 也都能被唤醒（got=0x0002）—— 缺的是"再读一块数据"这个动作。
+
+## 第一百二十二轮（2026-12-09）：CRI delegate 没有死锁 —— 它们在正常轮询
+
+之前怀疑 4 个 CRI delegate 线程（tid 3/4/5/7）卡住。拿 `PS3_LWMUTEX_TRACE=1`
+看它们的锁活动：
+
+```
+[LWM-CONVOY] tid=16 BLOCKs lwm=0x00EE6CE8 -> held-by-tid=14 for 50us
+[LWM-CONVOY] tid=16 ACQUIRED lwm=0x00EE6CE8 after waiting 95us
+[LWM-CONVOY] tid=14 ACQUIRED lwm=0x00EE6EF0 after waiting 4us
+```
+
+等待时间都是 **4–95 微秒**，成对出现 —— 这是**正常轮询**，不是死锁。
+（watchdog 里它们的 `lr` 在两次采样间完全相同，一开始误判成"卡死"；
+实际是因为那个轮询循环内部没有函数调用，`lr` 自然不变。）
+
+所以到这里可以确定：**没有任何线程被卡住**。CRI 的 job 队列是空的，
+streamer 没有投递新的读请求 —— 缺的是"投递"，不是"唤醒"。
+
+这也解释了为什么前面所有"唤醒类"实验（粘性 kick、wake-all、重派发、假 pop）全部无效：
+问题从来不在唤醒这一侧。
