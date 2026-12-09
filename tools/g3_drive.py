@@ -154,6 +154,7 @@ def start_game():
         'set ID_WATCHDOG=15',
         'set PAD_DBG=1',
         'set PAD_RATE=2',
+        
         # Left stick hard LEFT. The character grid may be driven by the stick
         # rather than the D-pad: on the name screen the D-pad and CIRCLE do
         # nothing while CROSS works, and with no host pad the sticks sit at
@@ -176,6 +177,7 @@ def start_game():
 CONFIRM_UP_DONE = [0]
 CONFIRM_TRY = [0]
 MENU_TEST = [0]
+CTRL_CIRCLE = [0]
 
 
 def main():
@@ -220,51 +222,71 @@ def main():
             if kind == 'title':
                 press(START)
             elif kind == 'menu':
-                # Decisive test: does a DIRECTION key move the highlight on a
-                # screen we know is interactive? If DOWN moves it here but not
-                # in the name-confirm box, the box is special; if it moves
-                # nothing anywhere, our direction bits are the problem (the
-                # PAD_FILE latch bug that made every press stick was only fixed
-                # in round 131).
+                # Does LEFT/RIGHT move the 新規作成／ロード highlight? (It is a
+                # horizontal menu.) UP/DOWN already measured as working there;
+                # if LEFT/RIGHT do nothing while DOWN does, the direction bits
+                # are being packed wrong -- and that alone explains why the
+                # YES/NO box never leaves NO.
                 from PIL import Image, ImageChops
                 import shutil
-                if MENU_TEST[0] == 0:
-                    MENU_TEST[0] = 1
-                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'menu_before.ppm'))
-                    press(DOWN, hold_reports=120)
+                stage = MENU_TEST[0]
+                keys = [LEFT, RIGHT]
+                if stage < len(keys):
+                    MENU_TEST[0] = stage + 1
+                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'mv_a.ppm'))
+                    press(keys[stage], hold_reports=300)
                     time.sleep(2.0)
                     g2 = newest_frame()
                     if g2:
-                        shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'menu_after.ppm'))
+                        shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'mv_b.ppm'))
                         try:
-                            a = Image.open(os.path.join(ROOT, 'work', 'shots', 'menu_before.ppm')).convert('RGB')
-                            b = Image.open(os.path.join(ROOT, 'work', 'shots', 'menu_after.ppm')).convert('RGB')
+                            a = Image.open(os.path.join(ROOT, 'work', 'shots', 'mv_a.ppm')).convert('RGB')
+                            b = Image.open(os.path.join(ROOT, 'work', 'shots', 'mv_b.ppm')).convert('RGB')
                             d = ImageChops.difference(a, b)
                             n = sum(1 for y in range(0, 720, 2) for x in range(0, 1280, 2)
                                     if sum(d.getpixel((x, y))) > 12)
-                            print('[drive]   menu DOWN changed=%d' % n, flush=True)
+                            print('[drive]   menu %s changed=%d'
+                                  % ('LEFT' if stage == 0 else 'RIGHT', n), flush=True)
                         except Exception as e:
                             print('[drive]   menu diff failed:', e, flush=True)
-                    print('[drive]   menu: DOWN tested', flush=True)
                 else:
                     print('[drive]   menu: pressing CIRCLE', flush=True)
                     press(CIRCLE)
-                time.sleep(1.5)
+                time.sleep(1.0)
             elif kind == 'confirm':
-                # Each visit: nudge the highlight to YES, let the frame settle,
-                # then try ONE confirm candidate. The screen kind printed after
-                # this tells us whether that candidate confirmed (we leave
-                # 'confirm' for something that is not 'nameentry') or cancelled
-                # (we land back on 'nameentry').
-                cands = [CIRCLE, CROSS, SQUARE, TRIANGLE, START, L1, R1, L2, R2, SELECT, L3, R3]
-                k = CONFIRM_TRY[0] % len(cands)
-                CONFIRM_TRY[0] += 1
-                press(UP if k % 2 == 0 else RIGHT, hold_reports=400)
-                time.sleep(1.2)
-                print('[drive]   confirm: UP then candidate %d mask=0x%04X'
-                      % (k, cands[k]), flush=True)
-                press(cands[k], hold_reports=400)
-                time.sleep(2.0)
+                # MEASURED: this box moves on the ANALOG STICK, not the d-pad.
+                # A stick sweep flipped the highlight to YES (luma YES 107.7 vs
+                # NO 58.1). PAD_STICK holds LS hard left; if that is the YES
+                # side, one CIRCLE should confirm.
+                try:
+                    im = Image.open(f).convert('L')
+                    yes = im.crop((350, 320, 600, 400))
+                    no = im.crop((720, 320, 900, 400))
+                    my = sum(yes.getdata()) / (yes.size[0] * yes.size[1])
+                    mn = sum(no.getdata()) / (no.size[0] * no.size[1])
+                    hi = 'YES' if my > mn else 'NO'
+                    step = '?'
+                    try:
+                        with open(LOG, 'rb') as lf:
+                            lf.seek(0, 2)
+                            lf.seek(max(0, lf.tell() - 4000))
+                            tail = lf.read().decode('utf-8', 'replace')
+                        for ln in tail.splitlines():
+                            if '[PADSWEEP] step' in ln:
+                                step = ln.split('step', 1)[1].strip()[:34]
+                    except Exception:
+                        pass
+                    print('[drive]   t=%3ds confirm luma YES=%.1f NO=%.1f -> %s sweep=%s'
+                          % (time.time()-t0, my, mn, hi, step), flush=True)
+                    if hi == 'YES' and CTRL_CIRCLE[0] == 0:
+                        CTRL_CIRCLE[0] = 1
+                        print('[drive]   confirm: highlight on YES, pressing CIRCLE', flush=True)
+                        press(CIRCLE, hold_reports=120)
+                        time.sleep(2.0)
+                        continue
+                except Exception as e:
+                    print('[drive]   confirm luma failed:', e, flush=True)
+                time.sleep(1.0)
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
