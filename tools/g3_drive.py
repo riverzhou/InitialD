@@ -212,6 +212,7 @@ RACE = [0]
 ACCEL = [0]
 RACE_N = [0]
 SURVEY = [0]
+LOADTEST = [0]
 
 
 def main():
@@ -285,6 +286,34 @@ def main():
                 except Exception as e:
                     print('[drive]   confirm probe failed:', e, flush=True)
                 time.sleep(1.0)
+                continue
+            if kind == 'loadlist':
+                # Does ANY post-load UI move on a direction key? The load list
+                # has two slots, so DOWN must move the highlight if directions
+                # reach the game at all.
+                from PIL import Image, ImageChops
+                import shutil
+                if LOADTEST[0] < 2:
+                    LOADTEST[0] += 1
+                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'ld_a.ppm'))
+                    press(DOWN, hold_reports=400)
+                    time.sleep(2.0)
+                    g5 = newest_frame()
+                    if g5:
+                        shutil.copyfile(g5, os.path.join(ROOT, 'work', 'shots', 'ld_b.ppm'))
+                        try:
+                            a = Image.open(os.path.join(ROOT, 'work', 'shots', 'ld_a.ppm')).convert('RGB')
+                            b = Image.open(os.path.join(ROOT, 'work', 'shots', 'ld_b.ppm')).convert('RGB')
+                            d = ImageChops.difference(a, b)
+                            n = sum(1 for y in range(0, 720, 2) for x in range(0, 1280, 2)
+                                    if sum(d.getpixel((x, y))) > 12)
+                            print('[drive]   loadlist DOWN changed=%d' % n, flush=True)
+                        except Exception as e:
+                            print('[drive]   loadlist diff failed:', e, flush=True)
+                    continue
+            if kind == 'title':
+                press(START)
+                time.sleep(1.5)
                 continue
             SURVEY[0] += 1
             if SURVEY[0] % 3 == 0 and kind != 'black':
