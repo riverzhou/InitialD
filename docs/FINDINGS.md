@@ -3463,3 +3463,45 @@ return DefWindowProcA(hwnd, msg, wp, lp);
 用 `PS3_OSK_TEXT=ID` 先验证协议，再交给真人输。
 
 本轮已落盘的修正（事件码/时序/安全写入）都是**必要且正确**的，只是还不够。
+
+---
+
+## 第九十三轮：原生输入窗口接上了（仿 GT6 移植），焦点问题已修
+
+### 做了什么
+
+参考项目 `Project-Grand-Tourer-Advanced` 的 `patches/0005` 除了事件协议，还带一个
+**真 Win32 输入窗口**。我们的 SDK 里其实**已经有** `osk_native.c`（生命周期层：
+一次一个对话框、generation token、LOADED/FINISHED/UNLOADED 由 guest 的
+`cellSysutilCheckCallback` 驱动），但缺 **Windows 主机端**，而且开关没打开。
+
+本轮补齐：
+
+| 文件 | 改动 |
+|---|---|
+| `libs/misc/osk_win32.c` | **新增**（约 190 行）：提示标签 + EDIT + OK/Cancel，居中于游戏窗口 |
+| `libs/misc/osk_native.h` | 放开 `PS3RECOMP_NATIVE_OSK_WIN32` 门禁 |
+| `CMakeLists.txt` | 新增 `PS3RECOMP_NATIVE_OSK_WIN32`（Windows 默认 ON） |
+| `libs/misc/osk_native.c` | 去掉 POSIX 依赖（`unistd/fcntl/stat` 与 mailbox 轮询在 Windows 下编译掉） |
+| `libs/misc/cellOskDialog.c` | 原生路径下不再重复定义生命周期（`osk_broadcast` 变 no-op） |
+
+**效果（用户实测）**：名字界面会弹出「キャラクター名」小窗口。
+
+### 焦点问题（已修）
+
+第一次弹出来后**输入不进去**：窗口建在工作线程里，而 Windows 会拒绝后台线程的
+`SetForegroundWindow`，游戏窗口一直持有焦点，按键全进了游戏。
+
+修法：`AttachThreadInput(fg_tid, my_tid, TRUE)` → `BringWindowToTop` →
+`SetForegroundWindow` → `SetActiveWindow` → `SetFocus(edit)` → 解附着；
+并加 `WM_ACTIVATE` / `WM_SETFOCUS` 把焦点交还编辑框。
+
+### 这条链的完整因果（值得记住）
+
+名字界面卡了十几轮，真正的原因是**三层**叠在一起，缺一层都不行：
+
+1. `LoadAsync` 的 `!s_osk_initialized` 早退在打印之前（假观测）；
+2. 软键盘是异步事件协议，事件码是 `0x0502/0x0503/0x0504`，FINISHED 必须由 guest 的
+   `cellSysutilCheckCallback` 发（不是立刻发）；
+3. 游戏只接受**真人对话框会话**的结果 —— 合成回答会被反复拒绝（39~136 次重开），
+   必须有真窗口；而真窗口还要解决焦点。
