@@ -170,6 +170,9 @@ def start_game():
     subprocess.run(['cmd', '/c', bat], check=False)
 
 
+CONFIRM_UP_DONE = [0]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--seconds', type=int, default=520)
@@ -230,32 +233,27 @@ def main():
                     os.remove(GATE)
                     gate_open_at = 0.0
             elif kind == 'confirm':
-                # Keep a before/after pair the first time the box is up: the
-                # classifier only says "still confirm", so a moved highlight is
-                # invisible to it. Pixels are the only way to tell "the dialog
-                # ignores input" from "it moved but nothing selects".
-                if not os.path.exists(os.path.join(ROOT, 'work', 'shots', 'confirm_a.ppm')):
-                    import shutil
-                    try:
-                        shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'confirm_a.ppm'))
-                        press(LEFT, hold_reports=120)
-                        g2 = newest_frame()
-                        if g2:
-                            shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'confirm_b.ppm'))
-                        print('[drive]   confirm before/after LEFT saved', flush=True)
-                    except Exception as e:
-                        print('[drive]   confirm snapshot failed:', e, flush=True)
-                # The highlight starts on NO. One LEFT then one CIRCLE is the
-                # documented way to pick YES; doing it as a dedicated state (not
-                # part of a blind sweep) means it lands while the box is up.
-                # Targeted sweep: only ever pressed while the confirm box is
-                # actually up, two presses per candidate. Whatever makes the
-                # classifier leave 'confirm' is the answer.
-                cands = [LEFT, RIGHT, UP, DOWN, SQUARE, TRIANGLE, L1, R1,
-                         START, CIRCLE, CROSS]
-                press(cands[(name_step // 2) % len(cands)], hold_reports=120)
-                name_step += 1
-                name_step += 1
+                # MEASURED (round 132): the YES/NO box uses UP/DOWN, not
+                # LEFT/RIGHT. With the PAD_FILE latch bug fixed, one UP press
+                # moves the highlight (1138 changed samples in the button band);
+                # LEFT/RIGHT change nothing. So: UP once, let the frame refresh,
+                # then CIRCLE.
+                import shutil
+                from PIL import Image, ImageChops
+                step = CONFIRM_UP_DONE[0]
+                if step == 0:
+                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'cf_before.ppm'))
+                    press(UP, hold_reports=120)
+                    time.sleep(1.5)
+                    g2 = newest_frame()
+                    if g2:
+                        shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'cf_after.ppm'))
+                    print('[drive]   confirm: pressed UP', flush=True)
+                    CONFIRM_UP_DONE[0] = 1
+                else:
+                    print('[drive]   confirm: pressing CIRCLE (YES?)', flush=True)
+                    press(CIRCLE, hold_reports=120)
+                    time.sleep(2.0)
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
