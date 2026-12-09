@@ -21,10 +21,16 @@
 | 工程编译 | ✅ `port/build/InitialD.exe`（726 MB, Debug） | clang-cl 21 + Ninja，约 3 分钟 |
 | 启动 | ✅ 1280x720 D3D12 窗口、60 FPS、`[HLE] UNIMPLEMENTED` = 0 | — |
 | cellResc 呈现 | ✅ flip 真正提交 | `patches/0007`：修上下文优先 ABI、按实测布局填 `CellRescSrc`、把 RESC src 收编为 display buffer 0 → `flip, 1 display buffer(s)` |
-| 画面（G1） | ✅ **出来了** | 主面 `0xA50000` `nonblack=920930/921600`；落盘帧：cavia 厂标、日文字体授权声明、「このゲームはフィクションです」。根因 = `patches/0008`：`frequency<=1` 被当成 MODULO，`vertex_id % 1` 恒 0，四个顶点全塌成第 0 个（FINDINGS 第四十七轮） |
-| 菜单（G2） | ✅ **可交互** | 修掉 `len==0` 时整包被丢弃的 bug 后，标题 → 「新規作成／ロード」菜单，`新規作成` 高亮（`work/shots/g2_menu_verified.png`），按键稳定生效（FINDINGS 第七十八轮） |
-| 比赛（G3） | ⏳ 流程已推进到角色名输入 | 键位是 **○ 決定 / ✕ 戻る**（之前一直按错成 CROSS=返回）。改用 CIRCLE 后：标题 → 新規作成／ロード → **角色名输入**（`work/shots/g3_name_entry.png`）。下一步是按"选字→确认→次へ"的序列操作（FINDINGS 第八十轮） |
-| 画面闪烁 | 🔧 **真凶已找到并修**（待肉眼确认） | 白不是我们画的：上屏面每次都是刚画过的（`draw=60/60`），也从无"清了没画"。真凶是**窗口类背景刷是 `COLOR_WINDOW`（白色）、且 wndproc 没有 `WM_ERASEBKGND` 分支** —— 任何一次窗口失效都会先用白色擦一遍客户区，造成"两帧之间插白、静止也闪"。已改为 `hbrBackground = NULL` + `WM_ERASEBKGND` 返回 1（FINDINGS 第九十一轮） |
+| 项 | 状态 |
+|---|---|
+| G1 画面（渲染） | ✅ 厂标/免责声明/标题/菜单全部正确渲染 |
+| G2 菜单可交互 | ✅ 标题 → 新規作成／ロード → 角色名输入（名字能显示） |
+| 片头动画 | ✅ 能播放（解码流水线不卡时） |
+| 声音 | ✅ 有声音；爆音已按 7.1 下混余量修过一次（待确认） |
+| 名字确认框（YES/NO） | ❌ 方向输入无效：手柄、键盘、注入都一样 |
+| 黑屏等动画（间歇） | ❌ PPU 阻塞在 `cellSpursEventFlagWait(0xF61000)`，该标志无人设置 |
+| G3 进比赛 | ⏳ 被上面两项挡住 |
+| G4 音画同步 | ⏳ 同上 |
 
 ## 片头与主界面之间那段长黑屏
 
