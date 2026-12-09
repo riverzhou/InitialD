@@ -3720,3 +3720,44 @@ if ((now_mask != last_mask[p] || now_mask != 0) && data->len == 0)
 
 这个停滞是间歇性的（同一份代码有时能过、有时不能），下一步应该用 `ID_WATCHDOG`
 在停滞时抓主线程栈 —— 现在迭代只要 1 分钟，成本可以接受了。
+
+---
+
+## 第九十九轮：黑屏等待的**确切位置**找到了 —— PPU 卡在一个没人会设的 SPURS 事件标志上
+
+### 证据（这一次是直接读出来的，不是推断）
+
+```
+[cellSpurs] EventFlagWait BLOCKED tid=21544 22s on pattern 0xFFFF (mode=OR,
+            bits=0x0000) flagEA=0x00F61000 -- waiting for an SPU workload to
+            cellSpursEventFlagSet it
+```
+
+连续 20+ 秒、每秒一条。也就是说：
+
+- **PPU 线程**在 `cellSpursEventFlagWait(flagEA=0x00F61000, pattern=0xFFFF)` 上阻塞；
+- 它等的是**某个 SPU 任务**在解码完成后 `cellSpursEventFlagSet` 这个标志；
+- 那个 SPU 任务**从来没跑**（或跑了但没有设标志）。
+
+配套证据：
+- `movie.sfd` 被 `open`（fd 150），**之后没有任何一次 `read`** —— 说明解码流程连第一步都没发出；
+- `total=2,695,242` 从打开影片起就不再增长；
+- 主线程停在 flip 等待循环（`lr=0x0067C2A0`, `usleep(30)`），画面因此全黑。
+
+### 这一轮同时做的两个正确但**不足够**的修复
+
+1. **LF 队列 push 的唤醒用错了对象**：原来 `spu_taskset_signal_task(sig_ea, 0)` 把
+   `eaSignal`（信号**对象**）当成 taskset 地址，去唤醒 task 0。已改成
+   `spu_wake_all_parked()`（唤醒所有 parked 任务，谁来谁查）。
+2. **粘性唤醒**：producer 先 push、consumer 后 park 时唤醒会丢。新增
+   `spu_kick_note()`/`spu_kick_take()`：push 记一笔，任何任务 park 前先消费、立刻返回重查。
+
+实测这两条都生效了（`[lfq] pushed, woke N parked` / `took a pending kick`），
+但**卡点没解决** —— 因为这次根本不是"唤醒丢了"，而是那个该设标志的 SPU 任务没有在跑。
+
+### 下一步（方向明确）
+
+查 `flagEA=0x00F61000` 这个事件标志的**等待方与设置方**：
+1. 谁应该在什么时候 `cellSpursEventFlagSet(0x00F61000)`（guest 侧 xref）；
+2. 那个 SPU 任务为什么没被调度 —— 是没创建、还是被 park 在别的队列上；
+3. `SPU_SIG_STATS=1` / `[spu_workload]` 日志能直接看出任务有没有跑过。
