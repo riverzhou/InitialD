@@ -1,216 +1,107 @@
-diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f0a6fcb..de3b7d8 100644
---- a/CMakeLists.txt
-+++ b/CMakeLists.txt
-@@ -258,6 +258,17 @@ endif()
+diff --git a/libs/font/cellL10n.c b/libs/font/cellL10n.c
+index d1b4b1e..92b1991 100644
+--- a/libs/font/cellL10n.c
++++ b/libs/font/cellL10n.c
+@@ -9,7 +9,9 @@
  
- # Native on-screen keyboard hosts for cellOskDialog (libs/misc/osk_native.h).
- # All are off by default; without one the legacy cellOskDialog stub is used.
-+if(WIN32)
-+    # Real input window for cellOskDialog (libs/misc/osk_win32.c). Initial D's
-+    # character-name screen ignores synthetic answers and only accepts a result
-+    # that follows a real dialog session.
-+    option(PS3RECOMP_NATIVE_OSK_WIN32 "Build the Win32 native OSK host" ON)
-+    if(PS3RECOMP_NATIVE_OSK_WIN32)
-+        target_compile_definitions(ps3recomp_runtime PRIVATE PS3RECOMP_NATIVE_OSK_WIN32=1)
-+        message(STATUS "  OSK:          Win32 native host")
-+    endif()
-+endif()
-+
- if(NOT WIN32 AND NOT APPLE)
-     # No toolkit dialog: a dialog opens with its initial text and is confirmed
-     # only through OSK_NATIVE_CONTROL_FILE (libs/misc/osk_headless.c).
-diff --git a/libs/misc/cellOskDialog.c b/libs/misc/cellOskDialog.c
-index 9d0e778..478d935 100644
---- a/libs/misc/cellOskDialog.c
-+++ b/libs/misc/cellOskDialog.c
-@@ -24,7 +24,63 @@
+ #include "cellL10n.h"
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
++#include "../../runtime/ppu/ppu_memory.h"
  
- static int  s_osk_initialized = 0;
- static int  s_osk_loaded = 0;
-+/* Event codes and flow follow PrimeTimerer/Project-Grand-Tourer-Advanced's
-+ * patches/0005 (a sibling ps3recomp port that solved this exact wall for a name
-+ * entry): LOADED is queued by LoadAsync, FINISHED is queued from the guest's next
-+ * cellSysutilCheckCallback once an answer exists, UNLOADED follows UnloadAsync.
-+ * The values are 0x0502/0x0503/0x0504 -- 0x0501 is a different notification, and
-+ * queueing the wrong codes is why Initial D ignored the events. */
-+#define CELL_SYSUTIL_OSKDIALOG_LOADED   0x0502u
-+#define CELL_SYSUTIL_OSKDIALOG_FINISHED 0x0503u
-+#define CELL_SYSUTIL_OSKDIALOG_UNLOADED 0x0504u
-+static volatile int s_osk_state = 0;   /* 0 idle, 2 answered, 3 finished */
+ /* ---------------------------------------------------------------------------
+  * Internal UTF helpers
+@@ -551,3 +553,87 @@ s32 l10n_convert_str(s32 src_code, const void* src, u32* src_len,
+                           (u32)dst_code, dst, out_len, dst_len);
+     return rc;
+ }
 +
-+#if defined(PS3RECOMP_NATIVE_OSK)
-+/* osk_native.c owns the event lifecycle when a native host is built in; the
-+ * legacy bodies below are unreachable (every entry point returns early). */
-+static void osk_broadcast(uint32_t status) { (void)status; }
-+#else
-+static void osk_broadcast(uint32_t status)
++/* ---------------------------------------------------------------------------
++ * cellL10n exported string converters (guest ABI)
++ *
++ * Initial D's character-name screen hands the cellOskDialog result to
++ * cellL10nUCS2stoUTF8s and only then keeps the name; with this import
++ * UNRESOLVED the runtime faked CELL_OK, nothing was written, the converted name
++ * came out empty and the game re-opened the dialog for ever (measured: 13
++ * complete LOADED/FINISHED/UNLOADED cycles with the name boxes still empty).
++ *
++ * Arguments are guest addresses; lengths are in/out and counted in
++ * characters for UCS-2 and in bytes for UTF-8/SJIS.
++ * -----------------------------------------------------------------------*/
++static s32 l10n_convert_string(int src_is_ucs2, u32 src_ea, u32 src_len_ea,
++                               u32 dst_ea, u32 dst_len_ea)
 +{
-+    extern void cellSysutilQueueEvent(int slot, uint32_t status, uint32_t param);
-+    for (int slot = 0; slot < 4; ++slot)
-+        cellSysutilQueueEvent(slot, status, 0u);
-+}
++    if (!src_ea || !src_len_ea || !dst_ea || !dst_len_ea)
++        return (s32)CELL_L10N_ERROR_INVALID_PARAM;
 +
-+#endif /* PS3RECOMP_NATIVE_OSK */
++    u32 src_len = vm_read32(src_len_ea);
++    u32 dst_cap = vm_read32(dst_len_ea);
++    u8* dst = (u8*)malloc(dst_cap ? dst_cap : 1);
++    if (!dst) return (s32)CELL_L10N_ERROR_INVALID_PARAM;
 +
-+#if !defined(PS3RECOMP_NATIVE_OSK)
-+/* Called from cellSysutilCheckCallback on the guest thread. */
-+void cellOskDialog_tick(void)
-+{
-+    /* A real player needs seconds to type; answering in the same frame the
-+     * dialog opened looks to the title like "nothing happened", and Initial D
-+     * simply re-opened it (measured: 39-136 UnloadAsync calls, boxes still
-+     * empty). Hold the dialog open for OSK_ANSWER_MS before answering, then send
-+     * FINISHED on the following tick. */
-+    if (s_osk_state == 1) {
-+        extern unsigned long long ps3_qpc_us(void);
-+        static unsigned long long opened_us;
-+        if (!opened_us) opened_us = ps3_qpc_us();
-+        unsigned long long wait_ms = 600;
-+        { static long v = -1; if (v < 0) { const char* e = getenv("OSK_ANSWER_MS");
-+                                            v = e ? atol(e) : 600; } wait_ms = (unsigned long long)v; }
-+        if (ps3_qpc_us() - opened_us >= wait_ms * 1000ull) {
-+            s_osk_state = 2;
-+            opened_us = 0;
++    u32 consumed = 0, produced = 0;
++    if (src_is_ucs2) {
++        /* UCS-2/UTF-16BE in guest memory, one big-endian unit at a time. */
++        u16* units = (u16*)malloc((src_len + 1) * sizeof(u16));
++        if (!units) { free(dst); return (s32)CELL_L10N_ERROR_INVALID_PARAM; }
++        u32 n = 0;
++        while (n < src_len) {
++            u16 u = vm_read16(src_ea + n * 2);
++            units[n++] = u;
++            if (u == 0) break;
 +        }
-+        return;
++        s32 rc = UTF16toUTF8(units, n, dst, &produced);
++        free(units);
++        if (rc != CELL_OK) { free(dst); return rc; }
++        consumed = n;
++    } else {
++        /* SJIS <-> UTF-8: pass bytes through. ASCII (the whole character-name
++         * alphabet) is identical in both; multi-byte SJIS is copied verbatim,
++         * which keeps a name intact rather than dropping it. */
++        for (consumed = 0; consumed < src_len; consumed++) {
++            u8 b = vm_read8(src_ea + consumed);
++            dst[consumed] = b;
++            if (b == 0) break;
++        }
++        produced = consumed;
 +    }
-+    if (s_osk_state == 2) {
-+        s_osk_state = 3;
-+        osk_broadcast(CELL_SYSUTIL_OSKDIALOG_FINISHED);
-+    }
-+}
-+#endif /* !PS3RECOMP_NATIVE_OSK */
- static char s_default_response[CELL_OSK_MAX_TEXT_LENGTH + 1] = "";
-+/* ID_OSK_NAME=<text>: the name handed back when a title asks for text and has
-+ * no initial text of its own. Defaults to "ID". */
-+static char s_osk_fallback_name[CELL_OSK_MAX_TEXT_LENGTH + 1] = "ID";
- 
- /* Stored input result (UTF-16) */
- static CellOskDialogChar s_result_text[CELL_OSK_MAX_TEXT_LENGTH + 1];
-@@ -133,11 +189,34 @@ s32 cellOskDialogLoadAsync(u32 container,
- #endif
-     (void)container; (void)dialogParam;
- 
--    if (!s_osk_initialized)
--        return CELL_OSK_ERROR_NOT_INITIALIZED;
-+    /* The title never calls cellOskDialogInit in this port -- and this check
-+     * returned NOT_INITIALIZED *before any printf*, so "the on-screen keyboard
-+     * is never opened" was an artefact of our own early return: the call
-+     * happened, failed silently, and the character-name screen had no way to
-+     * receive a name (docs/FINDINGS.md round 89). Treat LoadAsync as an implicit
-+     * initialise, and say so. */
-+    if (!s_osk_initialized) {
-+        static int _n = 0;
-+        if (_n++ < 4)
-+            fprintf(stderr, "[cellOskDialog] LoadAsync without Init -- "
-+                    "initialising implicitly%c", 10);
-+        s_osk_initialized = 1;
-+    }
- 
--    if (s_osk_loaded)
--        return CELL_OSK_ERROR_DIALOG_ALREADY_LOADED;
-+    /* A stale "loaded" flag made every later LoadAsync fail SILENTLY with
-+     * ALREADY_LOADED -- the early return happens before any print, so the log
-+     * showed no dialog at all. Initial D's character-name screen is exactly the
-+     * place that would then sit there for ever: it asks for a name, gets an
-+     * error, and never advances (docs/FINDINGS.md round 83). Re-arm instead of
-+     * refusing: the previous dialog is by definition gone by the time a title
-+     * asks for a new one. */
-+    if (s_osk_loaded) {
-+        static int _n = 0;
-+        if (_n++ < 8)
-+            printf("[cellOskDialog] LoadAsync while a dialog was still marked "
-+                   "loaded -- re-arming instead of returning ALREADY_LOADED%c", 10);
-+        s_osk_loaded = 0;
-+    }
- 
-     s_osk_loaded = 1;
- 
-@@ -173,6 +252,17 @@ s32 cellOskDialogLoadAsync(u32 container,
-         s_result_length = (u32)strlen(s_default_response);
-         printf("[cellOskDialog] Returning default response: \"%s\"\n",
-                s_default_response);
-+    } else if (s_osk_fallback_name[0] != 0) {
-+        /* A title that asks for a name and gets an EMPTY string back will refuse
-+         * it and re-open the dialog for ever: Initial D's character-name screen
-+         * does exactly that -- ○ opens the on-screen keyboard (one presented
-+         * frame jumps to nonblack=921600), we hand back "", and the screen comes
-+         * straight back (docs/FINDINGS.md round 84). Give it a name. */
-+        osk_ascii_to_utf16(s_osk_fallback_name, s_result_text,
-+                           CELL_OSK_MAX_TEXT_LENGTH);
-+        s_result_length = (u32)strlen(s_osk_fallback_name);
-+        printf("[cellOskDialog] no initial text -> fallback name \"%s\"%c",
-+               s_osk_fallback_name, 10);
-     } else if (init_ea) {
-         /* Copy initial text as the response */
-         memcpy(s_result_text, host_init,
-@@ -182,6 +272,12 @@ s32 cellOskDialogLoadAsync(u32 container,
-         s_result_length = 0;
-     }
- 
-+    /* LOADED now, FINISHED from the guest's next cellSysutilCheckCallback (see
-+     * cellOskDialog_tick): the title must observe LOADED first, and FINISHED
-+     * only once an answer exists. Queueing both immediately, as this port used
-+     * to, delivered the completion before the title had even registered it. */
-+    s_osk_state = 1;          /* opened; the answer lands after OSK_ANSWER_MS */
-+    osk_broadcast(CELL_SYSUTIL_OSKDIALOG_LOADED);
-     return CELL_OK;
- }
- 
-@@ -199,19 +295,46 @@ s32 cellOskDialogUnloadAsync(CellOskDialogCallbackReturnParam* result)
-     printf("[cellOskDialog] UnloadAsync()\n");
- 
-     if (result) {
-+        /* The caller's capacity is in NUMCHARS *before* we overwrite it, and the
-+         * string buffer needs one element more than the stated length for the
-+         * terminator -- writing s_result_length into NUMCHARS and then copying
-+         * s_result_length+1 units, as this port did, overran a caller that sized
-+         * its buffer from the field it passed in. */
-         u32 res_ea = GUEST_EA(result);
-+        const s32 cap = (s32)vm_read32(res_ea + OSKRET_O_NUMCHARS);
-+        u32 n = s_result_length;
-+        if (n > CELL_OSK_MAX_TEXT_LENGTH - 1) n = CELL_OSK_MAX_TEXT_LENGTH - 1;
-+        if (cap >= 0 && n > (u32)cap) n = (u32)cap;
-+        /* What the caller told us about its buffer decides whether the name
-+         * survives: a caller that passes 0 as the capacity would silently get an
-+         * empty string and just re-open the dialog (observed: 55 UnloadAsync
-+         * calls with the boxes still empty). Log it once per call, capped. */
-+        { static int _n = 0;
-+          if (_n++ < 8)
-+              fprintf(stderr, "[cellOskDialog] UnloadAsync cap=%d stored=%u "
-+                      "res_ea=0x%08X str_ea=0x%08X res_before=%d%c",
-+                      (int)cap, s_result_length, res_ea,
-+                      (unsigned)vm_read32(res_ea + OSKRET_O_PRESULTSTRING),
-+                      (int)vm_read32(res_ea + OSKRET_O_RESULT), 10); }
-         vm_write32(res_ea + OSKRET_O_RESULT,
-                    CELL_OSK_DIALOG_INPUT_FIELD_RESULT_OK);
--        vm_write32(res_ea + OSKRET_O_NUMCHARS, s_result_length);
-+        /* Leave numCharsResultString as the CALLER set it: the sibling GT6 port
-+         * does the same and its name entry works. That field is the caller's
-+         * buffer capacity on the way in; the text is NUL-terminated, and
-+         * overwriting the capacity with our length made Initial D treat the
-+         * answer as unusable and re-open the dialog (136 times observed). */
 +
-         u32 str_ea = vm_read32(res_ea + OSKRET_O_PRESULTSTRING);
--        if (str_ea && s_result_length > 0) {
--            /* UTF-16, big-endian in guest memory: one unit at a time. */
--            for (u32 i = 0; i <= s_result_length; i++)
-+        if (str_ea) {
-+            for (u32 i = 0; i < n; i++)   /* UTF-16, big-endian, one unit at a time */
-                 vm_write16(str_ea + i * 2, s_result_text[i]);
-+            vm_write16(str_ea + n * 2, 0);
-         }
-     }
- 
-     s_osk_loaded = 0;
-+    s_osk_state = 0;
-+    osk_broadcast(CELL_SYSUTIL_OSKDIALOG_UNLOADED);
-     return CELL_OK;
- }
- 
++    u32 write = produced < dst_cap ? produced : dst_cap;
++    for (u32 i = 0; i < write; i++) vm_write8(dst_ea + i, dst[i]);
++    if (write < dst_cap) vm_write8(dst_ea + write, 0);
++    free(dst);
++
++    { static int _nu = 0, _ns = 0;
++      int *cnt = src_is_ucs2 ? &_nu : &_ns;
++      if ((*cnt)++ < 8)
++          fprintf(stderr, "[cellL10n] %s src=%u consumed=%u produced=%u "
++                  "wrote=%u first=%02X%02X%02X%02X%c",
++                  src_is_ucs2 ? "UCS2stoUTF8s" : "SJIS<->UTF8",
++                  src_len, consumed, produced, write,
++                  write > 0 ? dst[0] : 0, write > 1 ? dst[1] : 0,
++                  write > 2 ? dst[2] : 0, write > 3 ? dst[3] : 0, 10); }
++    vm_write32(src_len_ea, consumed);
++    vm_write32(dst_len_ea, write);
++    return CELL_OK;
++}
++
++s32 UCS2stoUTF8s(u32 src, u32 src_len, u32 dst, u32 dst_len)
++{
++    return l10n_convert_string(1, src, src_len, dst, dst_len);
++}
++
++s32 SJISstoUTF8s(u32 src, u32 src_len, u32 dst, u32 dst_len)
++{
++    return l10n_convert_string(0, src, src_len, dst, dst_len);
++}
++
++s32 UTF8stoSJISs(u32 src, u32 src_len, u32 dst, u32 dst_len)
++{
++    return l10n_convert_string(0, src, src_len, dst, dst_len);
++}
 diff --git a/libs/misc/osk_native.c b/libs/misc/osk_native.c
-index 2178c22..07d8c73 100644
+index 2178c22..92b0623 100644
 --- a/libs/misc/osk_native.c
 +++ b/libs/misc/osk_native.c
 @@ -17,9 +17,11 @@
@@ -249,17 +140,20 @@ index 2178c22..07d8c73 100644
  }
  
  /* ---------------------------------------------------------------------------
-diff --git a/libs/misc/osk_native.h b/libs/misc/osk_native.h
-index c7a4ef4..59ddb7d 100644
---- a/libs/misc/osk_native.h
-+++ b/libs/misc/osk_native.h
-@@ -19,7 +19,8 @@
- #define PS3RECOMP_OSK_NATIVE_H
- #include <stdint.h>
- 
--#if (!defined(_WIN32) && !defined(__APPLE__) && defined(PS3RECOMP_NATIVE_OSK_HEADLESS) && \
-+#if (defined(PS3RECOMP_NATIVE_OSK_WIN32) && !defined(PS3RECOMP_DISABLE_NATIVE_OSK)) || \
-+    (!defined(_WIN32) && !defined(__APPLE__) && defined(PS3RECOMP_NATIVE_OSK_HEADLESS) && \
-      !defined(PS3RECOMP_DISABLE_NATIVE_OSK)) || defined(PS3RECOMP_TEST_NATIVE_OSK)
- #define PS3RECOMP_NATIVE_OSK 1
- #endif
+@@ -311,6 +320,16 @@ int32_t osk_native_unload(uint32_t ea)
+ {
+     uint64_t token = 0;
+     int32_t result = result_text(ea, 1, &token);
++    /* What the title actually gets back, on the same line as the state it was in:
++     * "the name does not reach the game" has to be split into "unload refused"
++     * (state was not FINISHED / not open) and "unload succeeded but we handed
++     * back an empty text". */
++    { static int _n = 0;
++      if (_n++ < 12)
++          fprintf(stderr, "[cellOskDialog] unload ret=%d state=%d len=%u res=%d "
++                  "cap=%u str=0x%08X%c",
++                  (int)result, (int)s.state, s.length, s.result,
++                  ea ? vm_read32(ea + 4) : 0u, ea ? vm_read32(ea + 8) : 0u, 10); }
+     if (!result) osk_native_close(token);
+     return result;
+ }
