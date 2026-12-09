@@ -4629,3 +4629,59 @@ SPU 消费者第一件事是 `GETLLAR` 后拿 `*(u32*)(q+0x24)` 跟 3 比较。
 | 音频 | ❌ 依赖同一条解码链（ADX 在同一个 MPEG-PS 里）|
 
 下一步只在"解码产出"这一半里做，不必再怀疑渲染。
+
+## 第一百二十一轮（2026-12-09）：找到 RPCS3 源码做对照 —— 修正 LF 队列头
+
+网络这次通了（`curl -sk`），拿到两份**权威定义**：
+
+- `rpcs3/Emu/Cell/Modules/cellSync.h` 里的 `CellSyncLFQueue` struct
+- `rpcs3/Emu/Cell/Modules/cellSpurs.cpp` 里 `_cellSpursLFQueueInitialize` 的实现
+
+### 权威布局（128 字节）
+
+```
+0x00 pop1{h1,h2,h3,h4}   0x08 push1{h5,h6,h7,h8}
+0x10 m_size              0x14 m_depth
+0x18 m_buffer(u64)       0x20 m_bs[4]（四个字节）
+0x24 m_direction         0x28 m_v1
+0x2C init                0x30 push2 / 0x50 pop2
+0x70 m_eaSignal(u64)     0x78 m_v2 / 0x7C m_eq_id
+```
+
+**我们一直把 `+0x24` 当成"消费者自己的槽位状态"，从来没写过它 —— 它是 `m_direction`。**
+代码里原来的注释甚至专门写"不要写这里"，理由是看到那个字每次出队按字节轮转；
+那个轮转其实是 SPU 消费者**读**它的结果，不是它属于消费者。
+
+RPCS3 的初始化在 direction != ANY2ANY 时写：`pop1/push1 归零`、`m_bs[0..3] = -1`、
+`m_v1 = 0`、`push2/pop2 = 0`，并且**无条件写 `m_direction = direction`**。
+
+修正后实测（`ID_WATCH_EA=0x100D4D00`）：
+
+```
++0x00: 00010000 00000001 00010000 00000001
++0x10: 00000010 00000001 00000000 100D4D80
++0x20: FFFFFFFF 00000002 00000000 00000001
+        m_bs=-1  m_direction=2  m_v1=0  init=1
+```
+
+与 RPCS3 对 direction=2 的结果逐字段一致。**这是个真修复**，但它没有解开片头。
+
+### 更重要的发现：RPCS3 的 `_cellSpursLFQueuePushBody` 是空函数
+
+```cpp
+s32 _cellSpursLFQueuePushBody() {
+    cellSpurs.todo("_cellSpursLFQueuePushBody()");
+    return CELL_OK;
+}
+```
+
+RPCS3 上这个函数**什么都不做**，而本作在 RPCS3 上片头能正常播放。
+也就是说：**这条 LF 队列很可能根本不是影片的数据通路**，我们盯了几十轮的
+"只 push 一次"很可能是个旁路现象。
+
+我们把 `ID_LFQ_PUSH_NOOP=1` 做成和 RPCS3 一样（直接返回 CELL_OK）实测：
+仍然只 1 次、仍然 8 次 EventFlagSet、仍然黑屏。**两边一致，进一步说明它不是关键路径。**
+
+于是调查重心应当转向：**PPU 在 5 轮事件标志握手之后为什么不再申请读文件**。
+SPU 侧那两条任务（taskset 0x11400080，image=4）每轮 `ran` 约 15 ms 是真在跑的，
+PPU 侧 `EventFlagWait` 也都能被唤醒（got=0x0002）—— 缺的是"再读一块数据"这个动作。
