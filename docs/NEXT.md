@@ -1,9 +1,11 @@
-# NEXT — 接手先读这里（2026-12-09 晚，第 121 轮后）
+# NEXT — 接手先读这里（2026-12-09 20:00，第 150 轮后）
 
 ## 一句话状态
 
-日版 `BLJM60055` v1.01 能启动到**标题菜单**（`ID_SKIP_OPENING` 用游戏自己的 START 跳过片头），
-画面/输入/存档提示都正常。**片头影片不解码**（黑屏、无声音），**比赛还没进去过**。
+日版 `BLJM60055` v1.01 能启动 → 标题 → 菜单 → **读档进入比赛**，
+赛道/车辆/HUD/计时/导航全部正常渲染，比赛能走到 **RESULTS 结算页**；
+**唯一没解决的是"方向输入"**：比赛里不能转向、角色名确认框选不动 YES。
+（油门 ○ 有效，`✕` 在这个游戏里是**戻る/弃权**，不是油门。）
 
 ## 现在的构建怎么跑
 
@@ -16,129 +18,70 @@ cmake --build port\build_rel -j 10
 ```
 
 ```bash
-bash tools/run.sh 90 <日志名> [VAR=value ...]   # 自动 taskkill、日志写 work/run_<名>.log
+bash tools/run.sh 90 <日志名> [VAR=value ...]      # 自动 taskkill、写 work/run_<名>.log
+python tools/g3_drive.py --seconds 200              # 看画面再决策的驱动器
+python tools/confirm_probe.py 150                   # 只测"确认框会不会动"
 ```
 
-`tools/run.sh` 支持覆盖 `EXE` / `ELF` / `GAME_DIR`（亚洲版对照用：
-`EXE=./port/build_asia/InitialD.exe ELF=work/eboot/EBOOT.elf GAME_DIR='D:\GitHub\InitialD\work\game'`）。
+## 进比赛的可靠路径（重要）
 
-## 片头卡点的精确状态（第 113–121 轮实测）
+**读存档走「ロード」**，不要走「新規作成」：
 
-链条与每一环的实测结论：
+1. 存档放在 `./gamedata/dev_hdd0/home/00000001/savedata/BLJM60055SAVE/`
+   （已从本机 RPCS3 的 `dev_hdd0` 拷贝过来；`gamedata/` 已进 `.gitignore`）；
+2. 标题按 **START** → 菜单按 **RIGHT** 切到「ロード」→ **○** → 选槽位 → **○**；
+3. 进比赛后 **○ 是油门**，`✕` 是戻る/弃权（长按 ✕ 会直接变成 RETIRE）。
 
-| 环节 | 实测 | 结论 |
+## 方向问题：已经确认的事实（别重复排除）
+
+| # | 事实 | 证据位置 |
 |---|---|---|
-| 文件打开 | `movie.sfd` → fd 150 | ✅ |
-| 预读 | 4 次：1MB/1MB/1MB/604KB = **3.75 MB**（`FS_READ_ALL=1` 全量确认）| ✅ 然后**再也不读** |
-| 事件标志握手 | PPU set `0xF60F80`/`0xF61200` → wait `0xF61000`/`0xF61280` 得到 `0x0002` | 跑 **5 轮**后彻底静默 |
-| SPU 任务 | `taskset 0x11400080` task 0/1 每轮 `ran≈15 ms` | ✅ 真跑过 |
-| SPU 消费者 | `img=3 pc=0x0BCF0 GETLLAR ea=0x100D4D00` 自旋 4M 次 | 空转 |
-| 显示通路 | 每帧 720 行（5120 B/行）搬进 RSX；目标缓冲 `0x13B744B0` 被写成 `00 00 00 FF` | ✅ 通路通，**内容是纯黑** |
-| 场景计时 | `[影片对象+0x50]` **冻结在 98,850**（430 秒跑测确认不再增长）| ❌ 不会自己结束 |
+| 1 | 游戏自己的 `CellPadData` 在固定全局 `0xED5C08` | `PAD_EA=1` 打印，整局唯一 |
+| 2 | 按下 DOWN 时 `+0x08` 变成 `0x00400000` 并保持 | `ID_WATCH_EA=0xED5C08` |
+| 3 | 我们的包与 RPCS3 `pad_get_data` 逐字段一致 | 第 142 轮对照表 |
+| 4 | 全局只有一个手柄轮询点 | host 回溯：`0x0D50A0 ← 0x0C100C ← 0x2234EC ← 0x2A6280 ← 0x10368 ← 0x10230` |
+| 5 | 方向在**菜单里有效**（能切到「ロード」进读档）| 多次实测 |
 
-**结论：缺的是解码产出，不是显示。** 且"只 push 一次"这条路已经被证伪为旁路（见下）。
+→ **采集与传输层没有问题**；方向是在游戏把它分发给"比赛输入"和"确认框输入"时被丢弃/屏蔽的。
 
-## 已确认修掉的两个真 bug（别回退）
+### 已知的消费侧结构
 
-1. **ISO 解包文件名**：`tools/iso_extract.py` 现在优先读 **Joliet** 补充卷。
-   主树的 ISO9660 名字会把 `FiT1KMatisseV-B-U.fit` 变成 `FIT1KMATTEV_B_U.FIT`、
-   `SXE10_InteriorFix_genuine_00.ini` 截成 `..._00.IN`，导致整个字体目录打不开、
-   游戏弹「读取文件时发生错误」（而该对话框画不出来 → 看起来也是黑屏）。
-   修好后 `open FAIL = 0`。**多区段文件（COURSE.AFS/INID4.AFS）必须按区段拼接。**
+- `0x0D1F80` 是"输入设备对象"的状态机：`r3+0x1C` 处有 `{current@0, previous@4, delta@8, accum@0xC}`，
+  它先调 `0x46E5C4` 取当前值（那是一个 vtable 跳转表，本作走到的分支是 `0x2A6C20`）；
+- `cellPadGetData` 的调用者只有两个：`0x2A7B40`（栈缓冲）与 `0x2A841C`（raw 数据，
+  对应的 `cellPadGetRawData` **本轮已补实现**，之前是 UNRESOLVED → 返回空数据）。
 
-2. **LF 队列头**：`_cellSpursLFQueueInitialize` 原来从不写 `+0x24`。
-   按 RPCS3 的 `CellSyncLFQueue` 布局，`+0x24` 是 **`m_direction`**、`+0x20` 是 4 字节 `m_bs`、
-   `+0x28 m_v1`、`+0x2C init`。现在按 RPCS3 的初始化补齐（`m_bs=-1`、`m_direction=direction`、
-   `m_v1=0`、`init=1`），`ID_WATCH_EA=0x100D4D00` 抓到的头与 RPCS3 对 direction=2 的结果逐字段一致。
+### 两条可执行的路
 
-## 已经排除的方向（别重复）
+1. **读消费侧**：从 `0x0D1F80` 的 `current/previous/delta` 三个字入手，
+   在比赛里按住 ← 时观察这三个字有没有变（需要先找到那个设备对象的 EA；
+   它的 EA 是 `0x0D50A0` 传进去的 `r3`）。
+2. **拿 RPCS3 对照**：在 RPCS3 上到确认框按 ← 然后 ○，保留 `log/RPCS3.log`，
+   逐条比对我们这边的 HLE 调用序列，看那个界面是不是调了什么我们没实现的东西。
 
-| 方向 | 证据 |
+## 已排除的方向（省时间）
+
+- 包内容（字节/位置/len 三档）—— 与 RPCS3 一致；
+- 传感器模式（`PAD_NO_SENSOR=1`，len 28→24）—— 无行为变化；
+- `cellPadGetRawData` 缺失 —— 已补，但还没能验证到转向；
+- 键盘通道（`{ENTER}`/`N` 注入）—— 该框不读键盘；
+- 存档阻塞 —— 确认框期间没有任何 `cellSaveData` 调用；
+- 手柄端口 —— 整局只轮询 port 0。
+
+## 已验证的能力（可以直接演示）
+
+| 能力 | 证据 |
 |---|---|
-| 版本/构建差异 | 亚洲版 BLAS50053 与日版 BLJM60055 今天行为完全一致（同样 4 次读、同样自旋、同样 8 次 EventFlagSet）|
-| Debug / 慢速 | `port/build_dbg` 实测也是 60 fps、也是 1 次 push |
-| LF 队列 push | **RPCS3 的 `_cellSpursLFQueuePushBody` 是空函数**（`todo(); return CELL_OK;`），本作在 RPCS3 上片头正常；`ID_LFQ_PUSH_NOOP=1` 复刻后结果不变 → 这条队列是旁路 |
-| 槽位种值 | `GCM_LFQ_BS24=3` 消费者能看到（h3 变 0x21），但仍自旋、仍 1 次 push |
-| SPU 图像缺失 | 5 个镜像与亚洲版逐镜像函数数完全相同（2386/2333/277/1886/232）|
-| 未实现指令 | 镜像 4 只有 6 条 `.word`，都在 `"bad allocation"` 字符串区，不在解码路径 |
+| G1 渲染：厂标 → 字体声明 → 免责声明 → 标题 → 菜单 | 多次截图 |
+| G2 菜单可交互 | 标题 START → 菜单 → ロード → 槽位 |
+| G3 进比赛 + 渲染 + HUD + 计时 | `work/shots/g3_race_hud.png`、`g3_race2.png`、`sv_08.png` |
+| 比赛 → RESULTS 结算 | `work/shots/g3_results.png` |
+| 片头**跳过**（不是播放）| `ID_SKIP_OPENING`（默认开），用游戏自己的 START |
+| 音频初始化 | `[cellAudio] PortOpen(8ch) / PortStart / GetPortConfig READY`（环缓冲采样全是 0，未证实有声音）|
 
-## 最新一条硬证据（第 123 轮，从这里接）
+## 片头（暂时搁置）
 
-`ID_WATCH_EA=0x11400080` 抓 taskset 位图，末态稳定在：
-
-```
-running=0   ready=0xC0000000   pending=0   enabled=0   signalled=0xC0000000   waiting=0
-```
-
-**task 0/1 同时"就绪 + 有信号"，但既没在跑（running=0）也没在等（waiting=0）。**
-信号确实送进去了，卡的是"谁来把它们选起来执行"。
-
-所以下一步不是查唤醒，而是查**调度**：`runtime/spu/spu_workload.c` 的
-`spu_taskset_signal_task`（只做 `spu_signalled_update` + 唤醒 parked）之后，
-是谁、在什么条件下把 ready 位的任务真正跑起来；以及
-`runtime/spu/spurs_policy.c` / `spu_lifted_thread.c` 里内核调度循环是否会重新扫描 ready。
-
-## 下一步最值得做的两件事
-
-1. **盯"再读一块"这个动作**：SPU 每轮确实跑了 15 ms、EventFlagWait 也被唤醒，
-   缺的是 PPU 侧的 streamer 在 5 块之后不再申请读。
-   工具：`PS3_FSLOG_READS=150`（只看 fd 150）、`FS_CALLER=1`（谁开的文件）、
-   新增的 `PS3_CALLTRACE_RANGE=<lo>:<hi>`（只记录落在区间的间接调用，两次整数比较，
-   放在昂贵的 guest 回溯**之前**）和 `PS3_CALLTRACE_AFTER=<秒>`（运行 N 秒后才开始记录）。
-   **不要**用 `PS3_CALLTRACE_FROM`：它每次间接调用都做 host 回溯，实测把 60 fps 拖到 3 fps。
-
-2. **拿 RPCS3 源码做对照**（网络需要 `curl -sk`，普通 TLS 会失败）：
-   - `https://raw.githubusercontent.com/RPCS3/rpcs3/master/rpcs3/Emu/Cell/Modules/cellSpurs.cpp`
-   - `https://raw.githubusercontent.com/RPCS3/rpcs3/master/rpcs3/Emu/Cell/Modules/cellSpurs.h`
-   - `https://raw.githubusercontent.com/RPCS3/rpcs3/master/rpcs3/Emu/Cell/Modules/cellSync.h`
-   `CellSpursEventFlag` 的权威布局在 `cellSpurs.h`（events@0x00、spuTaskPendingRecv@0x02、
-   ppuWaitMask@0x04、spuTaskUsedWaitSlots@0x08、spuTaskWaitMask@0x10…）——
-   下一个该逐字段核对的就是我们 `cellSpurs.c` 里的 `EF_*` 宏有没有偏移错。
-
-## 有用的开关（全部有日志，默认关/安全）
-
-| 变量 | 作用 |
-|---|---|
-| `ID_SKIP_OPENING=0` | 关掉片头自动跳过（默认开，用游戏自己的 START）|
-| `ID_WATCH_EA=<hex>` | 每 `ID_WATCHDOG` 秒 dump 96 字节 guest 内存（同时开 `ID_WATCHDOG=<秒>`）|
-| `PS3_FSLOG_READS=<fd>` / `FS_READ_ALL=1` | 单 fd 全量读日志 / 全部读日志 |
-| `PS3_CALLTRACE_RANGE` / `PS3_CALLTRACE_AFTER` | 轻量间接调用追踪（见上）|
-| `GCM_LFQ_BS24=<hex>` | push 前写 `q+0x24` 的实验（默认关）|
-| `ID_LFQ_PUSH_NOOP=1` | 把 LF 队列 push 变成 RPCS3 那样的空操作 |
-| `RESC_FLIP_SLEEP_MS=<ms>` | 给 guest 渲染节奏限速（做时序 A/B 用）|
-| `ID_LFQ_FAKEPOP` / `ID_LFQ_WAKEALL` / `ID_SPU_KICK` / `ID_TASK_REARM` | 早期 SPURS 唤醒相关实验，均已实测无效 |
-
-## 另一个没解决的卡点
-
-角色名确认框「キャラクター名を確定させます。よろしいですか？ YES/NO」里 YES 选不动
-（真手柄、键盘、注入四个方向都无效，○ 有效）。这条挡住 G3 的"新規作成"路径。
-
-## 第 131 轮修掉的关键 bug（下次接手先读这条）
-
-`cellPad.c` 的 `PAD_FILE` 分支里，`held_n` 只在 `data->len > 0` 时递减，而 `len`
-由"掩码是否变化"决定 —— 按住时掩码不变，`len` 恒 0，于是**按键永远不会释放**。
-实测：一次 tap 之后，110 秒内每个包都带着 CIRCLE。
-
-这解释了长期以来的"方向键没反应 / YES 选不动"：
-所有方向测试实际都在测"按住不放的 ○"。菜单接受长按（菜单项会重复触发）所以看着正常，
-只认边沿的确认框则完全无反应。
-
-**已修**（`held_n--` 改为每次轮询都递减）。修复后确认框段从"来回震荡"变为"稳定停留"。
-
-下一步建议（比盲扫可靠）：
-1. 在 confirm 屏按一次 LEFT → 等 2 秒 → 抓帧 → 与按之前逐像素比对 YES/NO 高亮；
-2. 只有确认"高亮确实移动到 YES"之后，再按 ○；
-3. 如果 LEFT 仍不动，再试 RIGHT / 上下 / 摇杆，每次都要等帧刷新后再比对。
-
-## 第 132 轮之后的准确状态（确认框）
-
-- **方向输入能到达这个框**：UP 会让按钮区域变化 1138 个采样点（同一刻屏幕其余部分无动画）。
-  长期流传的"方向键完全没反应"已经被推翻 —— 之前的测试是在 `PAD_FILE` 卡死的
-  前提下做的（见第 131 轮）。
-- **○ 在这个框里是「NO / 取消」**：UP 之后按 ○ 仍然回到 nameentry。
-- **"确认 YES"的键还没找到**：○、✕、START 都已排除。
-
-下一步（单点、可执行）：先按 UP 让高亮停在 YES，再按顺序试
-`○ → ✕ → START → □ → △ → L1 → R1`，**每按一次都要等 2 秒再判断是否离开 confirm 屏**，
-不要连按。驱动器 `tools/g3_drive.py` 的 confirm 分支已经改成"按一次 → 等 → 比对"的形式，
-直接改候选键即可。
+影片解码不产出（`movie.sfd` 只预读 3.75 MB，PPU 在 5 轮事件标志握手后停），
+显示通路已证明是通的（每帧 720 行搬进 RSX，内容是纯黑）。
+这条与 G3 的方向问题**互不相干**，用户已同意先放。
+细节见 `docs/FINDINGS.md` 第 113–125 轮。
