@@ -1,128 +1,98 @@
-# NEXT — 接手先读这里
+# NEXT — 接手先读这里（2026-12-09 晚，第 121 轮后）
 
-## 一句话状态（2026-12-09 晚）
+## 一句话状态
 
-移植能到 **菜单 + 角色名输入（名字能显示）+ 片头动画 + 声音**；
-**进不了比赛**。两个硬卡点（下面按可查性排序）。
+日版 `BLJM60055` v1.01 能启动到**标题菜单**（`ID_SKIP_OPENING` 用游戏自己的 START 跳过片头），
+画面/输入/存档提示都正常。**片头影片不解码**（黑屏、无声音），**比赛还没进去过**。
 
-## 卡点 A：间歇黑屏 —— SPU 流水线不消费电影任务
+## 现在的构建怎么跑
 
-**现象**：启动后画面全黑，`movie.sfd` 被 open 但 **0 次 read**，`total` 停在 2,695,242 字节；
-PPU 阻塞在 `cellSpursEventFlagWait(flagEA=0x00F61000, pattern=0xFFFF)`，
-而该标志**从未被设置**（实测：游戏只 set 了 0xF60F80 与 0xF61200）。
+```bat
+call env.cmd
+cmake -S port -B port/build_rel -G Ninja -DCMAKE_BUILD_TYPE=Release ^
+      -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl ^
+      -DPS3RECOMP_DIR=D:/GitHub/InitialD/ps3recomp
+cmake --build port\build_rel -j 10
+```
 
-**已经排除的四层**（都有实测记录，别重复）：
+```bash
+bash tools/run.sh 90 <日志名> [VAR=value ...]   # 自动 taskkill、日志写 work/run_<名>.log
+```
 
-| 层 | 结论 |
-|---|---|
-| 唤醒对象 | 原代码把 `eaSignal` 当 taskset；已改成唤醒所有 parked 任务 + 保留粘性位 |
-| 粘性唤醒 | 已实现 `spu_kick_note/take`，日志可见生效 |
-| 任务重派发 | `ID_TASK_REARM` 实现了，实测**无效**（返回的那个任务不是解码器） |
-| 假 pop | `ID_LFQ_FAKEPOP=1` 能**解除等待**，但画面仍黑（队列只是链条一环） |
+`tools/run.sh` 支持覆盖 `EXE` / `ELF` / `GAME_DIR`（亚洲版对照用：
+`EXE=./port/build_asia/InitialD.exe ELF=work/eboot/EBOOT.elf GAME_DIR='D:\GitHub\InitialD\work\game'`）。
 
-**下一步**：顺着 `func_003D0718 → func_003D0CD8 → … → func_00395E48` 这条深调用栈读 guest 代码，
-确认「谁应该消费 LF 队列、消费后应该做什么」。
-LF 队列在 `q=0x100D4D00`，`eaSignal@+0x70`。
+## 片头卡点的精确状态（第 113–121 轮实测）
 
-## 卡点 B：角色名确认框的 YES 选不动
+链条与每一环的实测结论：
 
-**现象**：名字输入成功、六个格子能显示（实测出现 `I D`），游戏弹
-`キャラクター名を確定させます。よろしいですか？ YES / NO`，高亮在 NO。
-
-**已排除**：
-- 真手柄、键盘、注入四种方向键 —— **都移不动**（用户实测 + 我们扫描）；
-- 但 **○ 有效**（选 NO，退回名字界面）；
-- `CellPadData` 没有"按键历史位"（RPCS3 `pad_types.h` 可查，第 77 轮的猜测是错的）；
-- 不是 `cellMsgDialog`（本作只调用过一次系统消息框）。
-
-**下一步**：反编译这个确认框的处理函数（它和标题画面的「タイトル画面に戻りますか？」是同一个控件；
-那一处按 ✕ 能关掉，可以从那里逆着找输入分发代码）。
-
-
-## 下一个实验（机械可执行，按顺序）
-
-### A. 谁该消费那个队列？（一次性定案）
-
-1. 给 PPU 侧加一个 ticker：每 5 秒打印 `h1` / `h8`（`GCM_LFQ_WATCH=<ea>` 已有基础，
-   或直接在 `_cellSpursLFQueuePushBody` 附近加）。**预期 h1 恒为 0** —— 已实测两次。
-2. 在 SPU 侧给 `CellSyncLFQueue` 头部的**读**加探针：任何 SPU 任务读 `0x100D4D00`
-   范围内的头部字，就打印 (task, 偏移, 值)。这能回答"它 pop 的是不是这个队列"。
-3. 若它 pop 的是别的 EA → 追查谁把工作推错了队列；
-   若是同一个 EA 但 h1 仍不动 → 说明它的 pop 路径在我们的 lifted 代码里被跳过了
-   （对照 SPU 镜像里对 `_cellSpursLFQueuePopBody` 的调用点）。
-
-### B. 确认框的 YES（独立卡点）
-
-1. `tools/ida_decompile.py` 反编译「タイトル画面に戻りますか？」的**打开点**，
-   顺着找到控件的数据结构与输入分发函数；
-2. 看它的方向输入读的是 `CellPadData` 的哪个字节（DIGITAL1 还是别的）；
-3. 用 `PAD_FILE` 直接构造那个字节验证。
-
-## 已知可用的实验开关
-
-| 开关 | 作用 | 默认 |
+| 环节 | 实测 | 结论 |
 |---|---|---|
-| `ID_LFQ_FAKEPOP=1` | push 时替消费者推进 h1（**能解除 PPU 等待，但画面仍黑**） | 关 |
-| `ID_TASK_REARM=<n>` | 任务返回后重派 n 次 | 0 |
-| `ID_SKIP_MOVIE=1` | 影片重定向到空文件 | 关 |
-| `GCM_LFQ_NOSIG=1` | 关掉 push 后的唤醒 | 关 |
-| `LD_FRAME_DUMP_EVERY` | 上屏面回读间隔（**≥300，否则游戏被拖到十几 fps**） | 300 |
-| `ID_WATCHDOG=<秒>` | 定期 dump 所有 guest 线程 lr + 调用链 | 关 |
-| `PS3_HLE_TOP=<秒>` | HLE 调用排行 | 关 |
-| `SPU_SIG_STATS=1` | SPU 信号速率 | 关 |
-| `OSK_AUTO_CONFIRM_MS=<ms>` | OSK 窗口自动按 OK（无人值守测试用） | 关 |
-| `PS3_OSK_SEED=<最多6字符>` | 名字输入框预填 | `ABC123` |
+| 文件打开 | `movie.sfd` → fd 150 | ✅ |
+| 预读 | 4 次：1MB/1MB/1MB/604KB = **3.75 MB**（`FS_READ_ALL=1` 全量确认）| ✅ 然后**再也不读** |
+| 事件标志握手 | PPU set `0xF60F80`/`0xF61200` → wait `0xF61000`/`0xF61280` 得到 `0x0002` | 跑 **5 轮**后彻底静默 |
+| SPU 任务 | `taskset 0x11400080` task 0/1 每轮 `ran≈15 ms` | ✅ 真跑过 |
+| SPU 消费者 | `img=3 pc=0x0BCF0 GETLLAR ea=0x100D4D00` 自旋 4M 次 | 空转 |
+| 显示通路 | 每帧 720 行（5120 B/行）搬进 RSX；目标缓冲 `0x13B744B0` 被写成 `00 00 00 FF` | ✅ 通路通，**内容是纯黑** |
+| 场景计时 | `[影片对象+0x50]` **冻结在 98,850**（430 秒跑测确认不再增长）| ❌ 不会自己结束 |
 
-## 已有工具（都能用）
+**结论：缺的是解码产出，不是显示。** 且"只 push 一次"这条路已经被证伪为旁路（见下）。
 
-| 工具 | 用途 |
+## 已确认修掉的两个真 bug（别回退）
+
+1. **ISO 解包文件名**：`tools/iso_extract.py` 现在优先读 **Joliet** 补充卷。
+   主树的 ISO9660 名字会把 `FiT1KMatisseV-B-U.fit` 变成 `FIT1KMATTEV_B_U.FIT`、
+   `SXE10_InteriorFix_genuine_00.ini` 截成 `..._00.IN`，导致整个字体目录打不开、
+   游戏弹「读取文件时发生错误」（而该对话框画不出来 → 看起来也是黑屏）。
+   修好后 `open FAIL = 0`。**多区段文件（COURSE.AFS/INID4.AFS）必须按区段拼接。**
+
+2. **LF 队列头**：`_cellSpursLFQueueInitialize` 原来从不写 `+0x24`。
+   按 RPCS3 的 `CellSyncLFQueue` 布局，`+0x24` 是 **`m_direction`**、`+0x20` 是 4 字节 `m_bs`、
+   `+0x28 m_v1`、`+0x2C init`。现在按 RPCS3 的初始化补齐（`m_bs=-1`、`m_direction=direction`、
+   `m_v1=0`、`init=1`），`ID_WATCH_EA=0x100D4D00` 抓到的头与 RPCS3 对 direction=2 的结果逐字段一致。
+
+## 已经排除的方向（别重复）
+
+| 方向 | 证据 |
 |---|---|
-| `play.bat` / `diag.bat` | 双击即玩 / 一键诊断（日志 `work\last_run.log`、`work\diag.log`） |
-| `tools/g3_drive.py` | 反应式驱动器：看画面 → 分类 → 按键，能稳定走到名字界面 |
-| `tools/dirtest.py` | 快速方向测试（`LD_FRAME_DUMP_EVERY=600`，一轮约 1 分钟） |
-| `tools/ida_decompile.py` / `ida_xrefs.py` | 反编译某地址所在函数 / 查任意地址的 xref |
-| `ID_WATCHDOG=<秒>` | 定期 dump 所有 guest 线程的 lr + 调用链 |
-| `PS3_HLE_TOP=<秒>` | HLE 调用排行（找热点与"谁在轮询"） |
-| `SPU_SIG_STATS=1` | SPU 信号速率 |
-| `GCM_LFQDBG=1` / `GCM_LFQ_WATCH=<ea>` | SPURS lock-free 队列头部 dump |
+| 版本/构建差异 | 亚洲版 BLAS50053 与日版 BLJM60055 今天行为完全一致（同样 4 次读、同样自旋、同样 8 次 EventFlagSet）|
+| Debug / 慢速 | `port/build_dbg` 实测也是 60 fps、也是 1 次 push |
+| LF 队列 push | **RPCS3 的 `_cellSpursLFQueuePushBody` 是空函数**（`todo(); return CELL_OK;`），本作在 RPCS3 上片头正常；`ID_LFQ_PUSH_NOOP=1` 复刻后结果不变 → 这条队列是旁路 |
+| 槽位种值 | `GCM_LFQ_BS24=3` 消费者能看到（h3 变 0x21），但仍自旋、仍 1 次 push |
+| SPU 图像缺失 | 5 个镜像与亚洲版逐镜像函数数完全相同（2386/2333/277/1886/232）|
+| 未实现指令 | 镜像 4 只有 6 条 `.word`，都在 `"bad allocation"` 字符串区，不在解码路径 |
 
-## 测试速度的关键
+## 下一步最值得做的两件事
 
-`LD_FRAME_DUMP_EVERY` 别小于 ~300：每帧回读会把游戏压到十几 fps，
-**是它让每轮迭代变成 12 分钟**。设成 600 时，片头 30 秒走完、一轮约 1 分钟。
+1. **盯"再读一块"这个动作**：SPU 每轮确实跑了 15 ms、EventFlagWait 也被唤醒，
+   缺的是 PPU 侧的 streamer 在 5 块之后不再申请读。
+   工具：`PS3_FSLOG_READS=150`（只看 fd 150）、`FS_CALLER=1`（谁开的文件）、
+   新增的 `PS3_CALLTRACE_RANGE=<lo>:<hi>`（只记录落在区间的间接调用，两次整数比较，
+   放在昂贵的 guest 回溯**之前**）和 `PS3_CALLTRACE_AFTER=<秒>`（运行 N 秒后才开始记录）。
+   **不要**用 `PS3_CALLTRACE_FROM`：它每次间接调用都做 host 回溯，实测把 60 fps 拖到 3 fps。
 
-## 已确立的事实（不要再推翻）约 10 分钟）
+2. **拿 RPCS3 源码做对照**（网络需要 `curl -sk`，普通 TLS 会失败）：
+   - `https://raw.githubusercontent.com/RPCS3/rpcs3/master/rpcs3/Emu/Cell/Modules/cellSpurs.cpp`
+   - `https://raw.githubusercontent.com/RPCS3/rpcs3/master/rpcs3/Emu/Cell/Modules/cellSpurs.h`
+   - `https://raw.githubusercontent.com/RPCS3/rpcs3/master/rpcs3/Emu/Cell/Modules/cellSync.h`
+   `CellSpursEventFlag` 的权威布局在 `cellSpurs.h`（events@0x00、spuTaskPendingRecv@0x02、
+   ppuWaitMask@0x04、spuTaskUsedWaitSlots@0x08、spuTaskWaitMask@0x10…）——
+   下一个该逐字段核对的就是我们 `cellSpurs.c` 里的 `EF_*` 宏有没有偏移错。
 
-用 `PS3_HLE_TOP=20` 跑一次驱动器，看**停在名字界面期间** `cellPadGetInfo` 是否还在 top-10：
+## 有用的开关（全部有日志，默认关/安全）
 
-- **还在** → 游戏在轮询手柄却不响应 → 去查 `sub_24D354`（连发触发）调到的动作表，
-  看这个界面注册了哪些动作；
-- **不在** → 游戏已停止轮询手柄，它在等别的（线程/回调/同步）→ 用 `ID_WATCHDOG` 查。
-
-软键盘这条线**已彻底排除**（`LoadAsync` 从未被调用，加了非空回退也没变化）。
-
-## 已确立的事实（不要再推翻）1. 在名字界面按 ○ 的**同一帧**，查主线程走到哪个分支；
-2. 反查 `sub_24D354`（连发触发）调到的动作表，看这个界面注册了哪些动作；
-3. 或者查这个名字界面是否在等某个**线程/回调**（第八十一轮 `ID_WATCHDOG` 的方法）。
-
-## 已确立的事实（不要再推翻）
-
-- **○ 決定 / ✕ 戻る**（日式键位）；
-- 标题 → 菜单要**短按 START**；按住只暂停 attract；
-- 按键要生效，`CellPadData.len` 必须非零（第七十八轮已修）；
-- LF 队列 push/signal/pop 整条链**已经通了**（第八十一轮实测 `h1=1`）；
-- 电影能否开播是**竞态**：驱动器配置 2/2 成功、裸跑 6/6 卡在 2,695,242 字节；
-- `ID_KB_TYPE=<text>` 可以把字符注入 USB 键盘缓冲（第八十二轮新增）。
-
-## 工具
-
-| 工具 | 用途 |
+| 变量 | 作用 |
 |---|---|
-| `tools/g3_drive.py` | 反应式驱动器：看帧 → 分类 → 按键。**目前能稳定走到角色名界面** |
-| `tools/g3_probe.py` | 在某个界面逐键试探（复用 g3_drive 的分类器） |
-| `tools/frame_sheet.py` | 把落盘帧拼成联系表 |
-| `ID_WATCHDOG=<秒>` | 定期 dump 所有 guest 线程的 lr + 调用链 |
-| `ID_BOOTTIME=1` | 启动各阶段耗时（实测 9.6 ms） |
-| `LD_FRAME_DUMP=<dir>` + `_EVERY` | 把上屏面回读成 PPM（`EVERY` 别小于 100，否则拖慢游戏） |
-| `GCM_LFQDBG=1` + `GCM_LFQ_WATCH=<ea>` | SPURS lock-free 队列头部 dump |
-| `PAD_FILE` / `PAD_DBG` | 注入按键 / 打印 guest 实际收到的掩码 |
+| `ID_SKIP_OPENING=0` | 关掉片头自动跳过（默认开，用游戏自己的 START）|
+| `ID_WATCH_EA=<hex>` | 每 `ID_WATCHDOG` 秒 dump 96 字节 guest 内存（同时开 `ID_WATCHDOG=<秒>`）|
+| `PS3_FSLOG_READS=<fd>` / `FS_READ_ALL=1` | 单 fd 全量读日志 / 全部读日志 |
+| `PS3_CALLTRACE_RANGE` / `PS3_CALLTRACE_AFTER` | 轻量间接调用追踪（见上）|
+| `GCM_LFQ_BS24=<hex>` | push 前写 `q+0x24` 的实验（默认关）|
+| `ID_LFQ_PUSH_NOOP=1` | 把 LF 队列 push 变成 RPCS3 那样的空操作 |
+| `RESC_FLIP_SLEEP_MS=<ms>` | 给 guest 渲染节奏限速（做时序 A/B 用）|
+| `ID_LFQ_FAKEPOP` / `ID_LFQ_WAKEALL` / `ID_SPU_KICK` / `ID_TASK_REARM` | 早期 SPURS 唤醒相关实验，均已实测无效 |
+
+## 另一个没解决的卡点
+
+角色名确认框「キャラクター名を確定させます。よろしいですか？ YES/NO」里 YES 选不动
+（真手柄、键盘、注入四个方向都无效，○ 有效）。这条挡住 G3 的"新規作成"路径。
