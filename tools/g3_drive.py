@@ -94,7 +94,27 @@ def classify(path):
     tb //= n
     top = (tr, tg, tb)
 
+    # 比赛 HUD：右下转速表/速度数字是亮白，左上 TIME LEFT 是橙红条。
+    spd = 0
+    for y in range(580, 690, 4):
+        for x in range(930, 1150, 4):
+            r, g, b = px[x, y]
+            if r > 150 and g > 150 and b > 150:
+                spd += 1
+    # ロード列表：右侧有一条竖直滚动条（x≈1124..1132），菜单没有。
+    sb = 0
+    for y in range(200, 640, 4):
+        r, g, b = px[1126, y]
+        if r > 110 and g > 110 and b > 110:
+            sb += 1
     redbar = nb > 200000 and tr >= 50 and tr * 3 >= tg * 4 and tr * 3 >= tb * 4
+    # 具体界面判定（都要求先满足各自的结构特征，避免开机白屏/标题误判）：
+    #   ロード列表 = 红顶栏 + 右侧竖直滚动条
+    #   比赛       = 无红顶栏 + 右下转速表亮 + 非黑像素量落在 HUD 区间 + 无黄色 logo
+    if redbar and sb > 40:
+        return 'loadlist', nb, top
+    if (not redbar) and spd > 80 and 300000 < nb < 800000 and yellow < 150:
+        return 'race', nb, top
     # 名字输入必须比 menu 先判：它也有红顶栏。
     if redbar and slots > 200:
         # The YES/NO confirmation sits on the same screen but darkens everything
@@ -224,29 +244,25 @@ def main():
 
             if kind == 'title':
                 press(START)
-            elif kind == 'menu':
-                if MENU_TEST[0] == 0:
-                    MENU_TEST[0] = 1
-                    print('[drive]   menu: RIGHT (to load)', flush=True)
-                    press(RIGHT, hold_reports=250)
-                else:
-                    MENU_TEST[0] += 1
-                    print('[drive]   menu: CIRCLE', flush=True)
-                    press(CIRCLE)
-                    if MENU_TEST[0] == 3 and ACCEL[0] == 0:
-                        ACCEL[0] = 1
-                        print('[drive]   waiting 18s for the race to start', flush=True)
-                        time.sleep(18)
-                        print('[drive]   holding CROSS 4s (accelerate)', flush=True)
-                        press_hold(CROSS, 3600)
-                        time.sleep(4)
-                        g3 = newest_frame()
-                        if g3:
-                            import shutil
-                            shutil.copyfile(g3, os.path.join(ROOT, 'work', 'shots', 'accel.ppm'))
-                            print('[drive]   saved accel.ppm', flush=True)
-                        press_hold(0, 200)
-                time.sleep(2.0)
+            elif kind == 'race':
+                if RACE[0] == 0:
+                    RACE[0] = 1
+                    print('[drive]   RACE detected: hold CROSS 6s', flush=True)
+                    press_hold(CROSS, 5400)
+                    time.sleep(6.0)
+                    import shutil
+                    g3 = newest_frame()
+                    if g3:
+                        shutil.copyfile(g3, os.path.join(ROOT, 'work', 'shots', 'race_accel.ppm'))
+                        print('[drive]   saved race_accel.ppm', flush=True)
+                    press(0, hold_reports=40)
+                time.sleep(1.0)
+            elif kind != 'black':
+                # Spam ○ through whatever screen is up. This is what the one
+                # successful run did incidentally: the game walks
+                # menu -> load -> slot pick -> race as long as ○ keeps arriving.
+                press(CIRCLE)
+                time.sleep(2.5)
             elif kind == 'confirm':
                 # Long-hold probe: 1.2 s presses did nothing, but a UI that
                 # samples the pad through an auto-repeat accumulator needs the
