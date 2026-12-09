@@ -129,8 +129,15 @@ def classify(path):
             r, g, b = px[x, y]
             if r < 110 and g > 130 and b < 110:
                 grn += 1
+    # 比赛画面左下角有导航图（白色路线）；结算页(RESULTS)没有。
+    nav = 0
+    for y in range(480, 660, 4):
+        for x in range(60, 340, 4):
+            r, g, b = px[x, y]
+            if r > 150 and g > 150 and b > 150:
+                nav += 1
     if (not redbar) and spd > 80 and (adv > 60 or grn > 40) and yellow < 150:
-        return 'race', nb, top
+        return ('race' if nav > 40 else 'results'), nb, top
     # 名字输入必须比 menu 先判：它也有红顶栏。
     if redbar and slots > 200:
         # The YES/NO confirmation sits on the same screen but darkens everything
@@ -319,6 +326,11 @@ def main():
                         except Exception as e:
                             print('[drive]   loadlist diff failed:', e, flush=True)
                     continue
+            if kind == 'results':
+                print('[drive]   RESULTS: press START (next)', flush=True)
+                press(START)
+                time.sleep(2.0)
+                continue
             if kind == 'race':
                 # ○ is the accelerator in this title (✕ is 戻る/brake): the run
                 # that reached 38 km/h was pressing ○, the one that stayed at
