@@ -229,6 +229,21 @@ def main():
                     os.remove(GATE)
                     gate_open_at = 0.0
             elif kind == 'confirm':
+                # Keep a before/after pair the first time the box is up: the
+                # classifier only says "still confirm", so a moved highlight is
+                # invisible to it. Pixels are the only way to tell "the dialog
+                # ignores input" from "it moved but nothing selects".
+                if not os.path.exists(os.path.join(ROOT, 'work', 'shots', 'confirm_a.ppm')):
+                    import shutil
+                    try:
+                        shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'confirm_a.ppm'))
+                        press(LEFT, hold_reports=120)
+                        g2 = newest_frame()
+                        if g2:
+                            shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'confirm_b.ppm'))
+                        print('[drive]   confirm before/after LEFT saved', flush=True)
+                    except Exception as e:
+                        print('[drive]   confirm snapshot failed:', e, flush=True)
                 # The highlight starts on NO. One LEFT then one CIRCLE is the
                 # documented way to pick YES; doing it as a dedicated state (not
                 # part of a blind sweep) means it lands while the box is up.

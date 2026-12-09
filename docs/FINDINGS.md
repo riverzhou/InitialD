@@ -4923,3 +4923,39 @@ nameentry → confirm → nameentry → menu → nameentry → confirm → …
   一进 confirm 分支就 `NameError` 崩掉（这就是为什么以前从没拿到过 confirm 的数据）。
 - 路径改为日版（`work/game_jp` + `work/eboot_jp`）。
 - 加了 `PS3_OSK_SEED` / `OSK_AUTO_CONFIRM_MS`，否则 OSK 永远不 FINISHED。
+
+## 第一百二十九轮（2026-12-09 16:30）：确认框"忽略输入"有了像素级证据
+
+上一轮只知道"按了没反应"。这一轮在确认框出现时抓前后两帧做像素对比
+（`work/shots/confirm_a.png` / `confirm_b.png`，按 LEFT 之前/之后）：
+
+| | YES | NO | 底部说明文字 |
+|---|---|---|---|
+| 按 LEFT 前 | 暗（未选中）| **亮（选中）** | 「キャラクター名設定をやり直します。」|
+| 按 LEFT 后 | 暗（未选中）| **亮（选中）** | 「キャラクター名設定をやり直します。」|
+
+**完全没变。** 而且底部说明是 NO 那一项的说明 —— 高亮确实停在 NO 上没动。
+
+同时这次也确认了：
+
+1. **确认框不是系统对话框**：整局只有 3 行 `cellMsgDialog`，都是自动存档提示；
+   这个 YES/NO 是游戏自己画的。
+2. **OSK 事件链是完整的**：
+   ```
+   LoadAsync → sysutil status=0x502 (LOADED)
+   unload ret=0 state=4 len=2 res=0 cap=512 str=0x0FEFF528
+   → sysutil status=0x503 (FINISHED) → 0x504 (UNLOADED)
+   ```
+   所以名字确实交给了游戏，游戏也据此画出了确认框 —— 不是"OSK 没完成"。
+3. 左右摇杆也在硬左（`PAD_STICK=0,128,128,128`），**摇杆和十字键都推不动它**。
+
+### 这意味着什么
+
+同一个 `cellPadGetData`，在菜单里能让光标移动、能让 ○ 生效，在这个框里却毫无反应。
+所以问题不在"输入到不了游戏"，而在**这个框自己的输入轮询**：它要么没在轮询，
+要么读的是我们没填的字段（压力值/传感器），要么它被某个状态锁住了。
+
+下一步该做的很具体：在确认框显示期间，把**每一次 `cellPadGetData` 调用的返回内容
+（len、button[] 前 8 个字、analog）和它的调用者**打出来。
+如果这个框根本没调用 `cellPadGetData`，那它读的就是别的东西（例如
+`cellPadGetInfo` + 某个系统级按键），问题立刻定位。
