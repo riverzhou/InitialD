@@ -88,6 +88,10 @@ def classify(path):
     redbar = nb > 200000 and tr >= 50 and tr * 3 >= tg * 4 and tr * 3 >= tb * 4
     # 名字输入必须比 menu 先判：它也有红顶栏。
     if redbar and slots > 200:
+        # The YES/NO confirmation sits on the same screen but darkens everything
+        # behind it: its nonblack count is ~886k against the plain entry's ~915k.
+        if 870000 <= nb <= 895000:
+            return 'confirm', nb, top
         return 'nameentry', nb, top
     if redbar:
         return 'menu', nb, top
@@ -197,9 +201,11 @@ def main():
                 # Sanity check: does the D-pad move the menu cursor at all?
                 # Nothing so far has ever confirmed that our direction bits
                 # reach the game.
-                press(DOWN)
-                n_menu_press += 1
-                time.sleep(1)   # let the frame land, then we inspect the cursor
+                # 新規作成 is already highlighted: ○ selects it. (The DOWN test
+                # that lived here for one round only proved directions were
+                # invisible; with patches/0022 the cursor does move, but ○ is
+                # what actually advances this menu.)
+                press(CIRCLE)
                 # Dense capture of the menu: this is where the white flash was
                 # reported, and consecutive frames are what make it measurable.
                 if not os.path.exists(GATE):
@@ -209,6 +215,16 @@ def main():
                 elif gate_open_at and (time.time() - gate_open_at) > 18:
                     os.remove(GATE)
                     gate_open_at = 0.0
+            elif kind == 'confirm':
+                # The highlight starts on NO. One LEFT then one CIRCLE is the
+                # documented way to pick YES; doing it as a dedicated state (not
+                # part of a blind sweep) means it lands while the box is up.
+                # Maybe ○ toggles between YES/NO and only the second press
+                # commits: send it twice, quickly.
+                press(CIRCLE, hold_reports=40)
+                time.sleep(0.25)
+                press(CIRCLE, hold_reports=40)
+                name_step += 1
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
                 name_step += 1
