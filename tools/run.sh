@@ -17,7 +17,7 @@ shift 2
 # EXE / ELF / GAME_DIR can be overridden to run the ASIA (BLAS50053) A/B build.
 EXE=${EXE:-./port/build_rel/InitialD.exe}
 ELF=${ELF:-work/eboot_jp/EBOOT.elf}
-export PS3_VFS_ROOT=${GAME_DIR:-D:\GitHub\InitialD\work\game_jp}
+export PS3_VFS_ROOT="${GAME_DIR:-D:\GitHub\InitialD\work\game_jp}"
 export GCM_CTX_PUTGET=1
 export ID_LIVE_DRAW=1
 for kv in "$@"; do export "$kv"; done
