@@ -3761,3 +3761,37 @@ if ((now_mask != last_mask[p] || now_mask != 0) && data->len == 0)
 1. 谁应该在什么时候 `cellSpursEventFlagSet(0x00F61000)`（guest 侧 xref）；
 2. 那个 SPU 任务为什么没被调度 —— 是没创建、还是被 park 在别的队列上；
 3. `SPU_SIG_STATS=1` / `[spu_workload]` 日志能直接看出任务有没有跑过。
+
+### 第九十九轮补：SPU 任务确实跑过，但只跑了两个就"结束"了
+
+用 `SPU_SIG_STATS=1` + `GCM_LFQDBG=1` 跑 45 秒，日志给出了完整序列：
+
+```
+[cellSpurs] CreateTask(id=0, entry=0x0079D600, ctx=0x1147DC80, ......)
+[spu_workload] dispatch HIT (async) fp=... image=3 -> spawning thread
+[spu_workload] dispatch HIT (async) fp=... image=4 -> spawning thread
+[spu_workload] async image=4 RETURNED rc=0 (job ran to completion, did not loop)
+[spu_workload] WAIT_SIGNAL#10 enter task=0 taskset=0x1147C380 ran=31ms
+[spu_workload] task 0 (taskset 0x1147C380) took a pending kick instead of parking
+```
+
+- 任务**被创建并派发**了（`CreateTask` → `dispatch_async`，两个 SPU 镜像跑起来）；
+- 但 image=4 **"跑完就返回"**，我们的实现随即调用 `spu_taskset_task_exited()` 把它标记为已退出；
+- 之后只剩 task 0 在 park/被踢，**再没有任何 SPU 派发**；
+- 而 PPU 一直在 `cellSpursEventFlagWait(0x00F61000, 0xFFFF)` 上阻塞。
+
+也就是说：**SPURS 任务本该是常驻 worker（内部循环 + WAIT_SIGNAL 干活），我们的实现让它"返回即退出"，于是解码流水线第二拍就断了。**
+
+派发处自己的注释也写了这件事：
+
+> NOTE: dispatch is synchronous (runs to completion inline). That suits
+> create+join task patterns; a workload/taskset whose SPU job waits on
+> concurrent PPU-side signals will want the async lv2 SPU-thread path instead
+
+现在用的是 async 版，但**任务返回后没有重启**，而 guest 期望它一直活着。
+
+### 下一步
+
+1. 查 `entry=0x0079D600` 这个任务函数：它是否应该在 return 之后被重新派发；
+2. 对照 `cellSpursTaskExit` / `ReadyCount` 的语义：任务"返回"在真机上是否等价于"退出"；
+3. 如果 guest 依赖"任务常驻"，就在返回后按 `ReadyCount` 重新派发，而不是标记退出。
