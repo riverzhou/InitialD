@@ -1,138 +1,60 @@
-# NEXT：G1 已完成，下一步是 G2（菜单可交互）
+# NEXT — 接手先读这里
 
-> 2026-12-08：**画面出来了。** cavia 厂标 → 日文字体授权声明 → 「このゲームはフィクションです」
-> 依次真实上屏，主面 `0xA50000` `nonblack=920930/921600`。
-> 根因是三个叠在一起的 bug，见 `docs/FINDINGS.md` 第四十三 / 四十七轮。
+## 一句话状态（2026-12-09 晚）
 
-## 现在跑一次就能看到画面
+移植能到 **菜单 + 角色名输入（名字能显示）+ 片头动画 + 声音**；
+**进不了比赛**。两个硬卡点（下面按可查性排序）。
 
-```bat
-call env.cmd
-set PS3_VFS_ROOT=D:\GitHub\InitialD\work\game
-set ID_LIVE_DRAW=1
-set GCM_CTX_PUTGET=1
-port\build_rel\InitialD.exe work\eboot\EBOOT.elf
-```
+## 卡点 A：间歇黑屏 —— SPU 流水线不消费电影任务
 
-取证（不依赖截屏，D3D12 窗口用 PrintWindow 会死锁）：
+**现象**：启动后画面全黑，`movie.sfd` 被 open 但 **0 次 read**，`total` 停在 2,695,242 字节；
+PPU 阻塞在 `cellSpursEventFlagWait(flagEA=0x00F61000, pattern=0xFFFF)`，
+而该标志**从未被设置**（实测：游戏只 set 了 0xF60F80 与 0xF61200）。
 
-```bat
-set LD_FRAME_DUMP=D:\GitHub\InitialD\work\outs\frames
-set LD_FRAME_DUMP_EVERY=300        :: 把"真正上屏"的那一面读回成 PPM
-set LD_SURF_DUMP=D:\GitHub\InitialD\work\outs\surf
-set LD_SURF_DUMP_FRAME=400         :: 把引擎里每一面的 nonblack 打出来
-```
+**已经排除的四层**（都有实测记录，别重复）：
 
-## G2 已达成（FINDINGS 第五十八轮）
+| 层 | 结论 |
+|---|---|
+| 唤醒对象 | 原代码把 `eaSignal` 当 taskset；已改成唤醒所有 parked 任务 + 保留粘性位 |
+| 粘性唤醒 | 已实现 `spu_kick_note/take`，日志可见生效 |
+| 任务重派发 | `ID_TASK_REARM` 实现了，实测**无效**（返回的那个任务不是解码器） |
+| 假 pop | `ID_LFQ_FAKEPOP=1` 能**解除等待**，但画面仍黑（队列只是链条一环） |
 
-标题画面（`頭文字D EXTREME STAGE` / `PRESS START BUTTON`）→ New Game/Load →
-YES/NO 确认 → 角色名输入，`PAD_FILE` 注入 START/CROSS/DOWN 能推进流程。
+**下一步**：顺着 `func_003D0718 → func_003D0CD8 → … → func_00395E48` 这条深调用栈读 guest 代码，
+确认「谁应该消费 LF 队列、消费后应该做什么」。
+LF 队列在 `q=0x100D4D00`，`eaSignal@+0x70`。
 
-## 下一步优先级
+## 卡点 B：角色名确认框的 YES 选不动
 
-## 当前优先级
+**现象**：名字输入成功、六个格子能显示（实测出现 `I D`），游戏弹
+`キャラクター名を確定させます。よろしいですか？ YES / NO`，高亮在 NO。
 
-### 0. 快照版已做好，等一次肉眼确认（FINDINGS 第六十七轮）
+**已排除**：
+- 真手柄、键盘、注入四种方向键 —— **都移不动**（用户实测 + 我们扫描）；
+- 但 **○ 有效**（选 NO，退回名字界面）；
+- `CellPadData` 没有"按键历史位"（RPCS3 `pad_types.h` 可查，第 77 轮的猜测是错的）；
+- 不是 `cellMsgDialog`（本作只调用过一次系统消息框）。
 
-`LD_PRESENT_SNAP=1`（`patches/0015`）：一块常驻 1280×720 快照纹理，
-每次 present 先 `backbuffer ← 快照`（上一帧）再 `快照 ← 当前面`。默认关闭。
+**下一步**：反编译这个确认框的处理函数（它和标题画面的「タイトル画面に戻りますか？」是同一个控件；
+那一处按 ✕ 能关掉，可以从那里逆着找输入分发代码）。
 
-实测 60 秒：flip 706 次（=60 fps，与基线一致）、间隔主峰 15/16 ms、
-frame 3456、0 次 d3d-fail —— **不掉帧、不报错**。
+## 已有工具（都能用）
 
-**唯一没被数据回答的问题：菜单白闪消不消失。**
-- 消失 → 印证"present 落在清白与画 UI 之间"，设为默认；
-- 仍闪 → 白帧来自别处，回去查 FIFO 里 clear/UI 命令与 flip 标记的先后。
+| 工具 | 用途 |
+|---|---|
+| `play.bat` / `diag.bat` | 双击即玩 / 一键诊断（日志 `work\last_run.log`、`work\diag.log`） |
+| `tools/g3_drive.py` | 反应式驱动器：看画面 → 分类 → 按键，能稳定走到名字界面 |
+| `tools/dirtest.py` | 快速方向测试（`LD_FRAME_DUMP_EVERY=600`，一轮约 1 分钟） |
+| `tools/ida_decompile.py` / `ida_xrefs.py` | 反编译某地址所在函数 / 查任意地址的 xref |
+| `ID_WATCHDOG=<秒>` | 定期 dump 所有 guest 线程的 lr + 调用链 |
+| `PS3_HLE_TOP=<秒>` | HLE 调用排行（找热点与"谁在轮询"） |
+| `SPU_SIG_STATS=1` | SPU 信号速率 |
+| `GCM_LFQDBG=1` / `GCM_LFQ_WATCH=<ea>` | SPURS lock-free 队列头部 dump |
 
-测试：`set LD_PRESENT_SNAP=1` 然后 `play.bat`。
+## 测试速度的关键
 
-## 突破（FINDINGS 第七十八轮）：菜单交互打通了
-
-根因：`cellPadGetInfo` 里 `data->len = 0`（"本包无新数据"）在**注入按键之前**就定了，
-于是注入的按键装在一个 `len==0` 的包里，被游戏整包丢弃。
-修法：写进 guest 前，若本帧掩码与上次不同且 `len==0`，强制 `len = CELL_PAD_LEN_CHANGE_DEFAULT`。
-
-结果：标题 → 「新規作成／ロード New Game / Load」，`新規作成` 高亮，见
-`work/shots/g2_menu_verified.png`。
-
-## 现状：卡在「角色名输入」
-
-流程：标题 →（START）→ 新規作成／ロード →（**CIRCLE**）→ 角色名输入（停在这里）
-
-第八十二/八十三轮排除的：
-- 名字界面**不读键盘**（无 `cellKbGetData`）、**不开软键盘**（无 `LoadAsync`）；
-- 存档系统正常（`AutoLoad2` 各一次，无重试）；
-- 手柄的 ○/✕/START/□/△/SELECT/L1/方向键**逐个试过**，画面都不变；
-- 但主线程确实在每帧跑输入连发逻辑（`sub_24D84C`）—— 输入链路没断，
-  是这个界面**没有对应的处理分支**或者它在等别的线程。
-
-## 当前状态（FINDINGS 第八十五轮）
-
-名字界面期间：`cellPadGetInfo` 540 次/秒（游戏在轮询手柄）、`cellKbGetInfo` 60 次/秒
-但**从不 `cellKbGetData`**、`cellSyncMutexTryLock` 无 BUSY（锁没泄漏）、
-画面 `nonblack` 在 920514/920515 之间跳（有动画，界面是活的）。
-
-已修：`cellPadGetInfo` 报 `status = CONNECTED|CUSTOM_CONTROLLER`（游戏包装函数要求 == 5）。
-**这一改之后画面仍不推进**，所以它只是必要条件，不是充分条件。
-
-## 闪烁：已在全速下否掉"清了没画"（FINDINGS 第八十六轮）
-
-新增 `ID_FLASHCOUNT=1`：present 时若 `last_clear_generation > last_draw_generation`
-就计一次"清了没画"。实测 **55/18181 = 0.3%**，且全部发生在早期；
-**菜单/角色名界面期间为 0**。=> 白闪不是"清了没画"。
-
-**不要再用落盘帧测白闪**：抓帧会把游戏压到 ~3 fps，现象就消失了
-（实测 17 帧连续画面完全一致）。要测就用零成本计数器。
-
-下一轮：统计上屏面 `last_write_kind` 的分布（DRAW/CLEAR/COPY/BLIT），
-看菜单期间是不是大量以 COPY/BLIT 收尾 —— 那是合成路径跟 2D 引擎抢时序的证据。
-
-## 名字界面：根因已修，待用户验证（FINDINGS 第八十九～九十轮）
-
-两个叠在一起的 bug：
-1. `cellOskDialogLoadAsync` 的 `!s_osk_initialized` 早退**在打印之前** ——
-   所以「游戏从不调 LoadAsync」是假观测，游戏一直在调；
-2. 从不发 `CELL_SYSUTIL_OSKDIALOG_LOADED/FINISHED` 事件 ——
-   软键盘是异步的，应用**收到事件才会调 `UnloadAsync` 取文本**，实测 UnloadAsync=0。
-
-已修：LoadAsync 隐式初始化 + 广播 `0x0501`/`0x0502` 事件。
-验证方法：跑 play.bat 走到名字界面（按 ○ 进新規作成），键盘**不会弹出**（我们直接返回 "ID"），
-但界面应自己往下走；`work\last_run.log` 里应出现
-`queued LOADED+FINISHED sysutil events` 与 `UnloadAsync()`。
-
-## 名字界面（旧记录）：**它会响应输入**（FINDINGS 第八十八轮）
-
-按 ✕（CROSS）能从名字界面**退回「新規作成／ロード」菜单**，再按 ○ 又进来 ——
-画面在两者之间来回切。所以这一屏不是死的，`cellPadGetData` 的掩码确实被用到了。
-之前"按什么都没反应"是误判：只是 ○（次へ）因名字为空被拒绝、方向键不移焦点。
-
-**问题收窄成一句话：怎么把名字输进去。**
-- 游戏从不调 `cellOskDialogLoadAsync`（软键盘不会开）；
-- 也从不调 `cellOskDialogInit`（只调了 `SetLayoutMode(5120)`）；
-- 只调 `cellKbGetInfo` 从不调 `cellKbGetData`。
-
-## 下一轮
-
-1. 查 `cellOskDialogInit` 为什么从未被调用 —— 游戏在 Init 前做了什么
-   （`cellSaveData` 那一段）；
-2. 到名字界面按 ○ 之后看 `[HLE]` 调用有没有变化（有 = ○ 触发了一条走到一半失败的路径）；
-3. 反查「次へ」按钮的动作表，看名字为空时走哪条分支。
-
-## 下一轮（按信息量排序）
-
-`cellPadGetInfo` 540 次/秒（在轮询）、`cellKbGetInfo` 60 次/秒但从不 `cellKbGetData`、
-`cellSyncMutexTryLock` 无 BUSY、画面 `nonblack` 在 920514/920515 间跳（有动画）。
-`sub_D37E4` 是**设备变更检查器**（只比 vendor/product_id），不是按键路径。
-**按键走 `cellPadGetData`（PAD_DBG 就在它里面，确实被调用）**，但这一屏不响应。
-
-## 下一轮（按信息量排序）
-
-1. **查 `sub_D37E4` 的比较逻辑**：它把 `CellPadInfo` 与上一次快照比较（`v13+12`、`v13+266`），
-   只有"变了"才返回 true。要确认我们的 `GetInfo` 是否让**按键变化能被看到**
-   （例如它比较的是 `v13` 里的另一份数组，而不是 button 数据）。
-2. **查游戏为何拿到"键盘存在"却不读数据**：可能它在等 `cellKbGetInfo` 里的
-   `mkey`/LED 或某个 capability 字段；对照我们的 `CellKbInfo` 填充。
-3. 如果两者都排除，那就是界面状态机本身的问题，需要读 `sub_24D354` 的动作表。
+`LD_FRAME_DUMP_EVERY` 别小于 ~300：每帧回读会把游戏压到十几 fps，
+**是它让每轮迭代变成 12 分钟**。设成 600 时，片头 30 秒走完、一轮约 1 分钟。
 
 ## 已确立的事实（不要再推翻）约 10 分钟）
 
