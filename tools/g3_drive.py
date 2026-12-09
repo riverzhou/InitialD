@@ -197,13 +197,7 @@ def start_game():
         'set ID_WATCHDOG=15',
         'set PAD_DBG=1',
         'set PAD_RATE=2',
-        'set PAD_SWEEP=2',
         
-        # Left stick hard LEFT. The character grid may be driven by the stick
-        # rather than the D-pad: on the name screen the D-pad and CIRCLE do
-        # nothing while CROSS works, and with no host pad the sticks sit at
-        # centre (docs/FINDINGS.md round 89).
-        'set PAD_STICK=0,128,128,128',
         'set ID_FLASHCOUNT=1',          # 名字输入走 USB 键盘（见 FINDINGS 82）
         'set LD_FRAME_DUMP=' + OUT,
         # 120: every dump allocates a fresh readback resource and waits on a
@@ -248,7 +242,62 @@ def main():
     name_step = 0
     gate_open_at = 0.0
     n_menu_press = 0
+    blind = os.environ.get('DRIVE_BLIND')
     try:
+        if blind:
+            # No screen classification at all: hold ○ (confirm/accelerate --
+            # safe on every screen this title shows) and pulse LEFT/RIGHT so the
+            # car steers whenever a race is up. Classification proved too brittle
+            # (it failed on every known race frame), so remove it from the loop.
+            print('[drive] blind mode: START early, then drive when the race loads', flush=True)
+            # Two facts from the frames: ○ does NOT accelerate (a whole race
+            # went by at 1 km/h with ○ held), and the race is only entered after
+            # the 新規作成/ロード flow. The game's own log tells us the moment the
+            # race loads -- it opens COURSE_DATA.ini -- so the throttle can start
+            # exactly then instead of being guessed from screenshots.
+            while time.time() - t0 < 40:
+                press(START)
+                time.sleep(3.0)
+            raced = False
+            n = 0
+            while time.time() - t0 < args.seconds:
+                n += 1
+                if not raced:
+                    press(CIRCLE, hold_reports=25)
+                    time.sleep(0.5)
+                    try:
+                        with open(LOG, 'r', errors='replace') as lf:
+                            tail = lf.read()[-20000:]
+                        if 'COURSE_DATA.ini' in tail:
+                            raced = True
+                            print('[drive]   race loading detected -> throttle', flush=True)
+                    except Exception:
+                        pass
+                    if n % 4 == 0:
+                        press(LEFT if (n // 4) % 2 == 0 else RIGHT, hold_reports=120)
+                        time.sleep(0.6)
+                else:
+                    # Throttle candidates that need ANALOG pressure: L2/R2 are
+                    # the pedals in this series. PAD_PRESS_FILL=1 makes the
+                    # pressure words non-zero (an A/B earlier proved the game
+                    # reads them), so hold one pedal for 3 s, then the other.
+                    key = L2 if (n // 6) % 2 == 0 else R2
+                    press_hold(key, 300)
+                    time.sleep(0.4)
+                    if n % 2 == 0:
+                        press(LEFT, hold_reports=100)
+                        time.sleep(0.3)
+                        press(key, hold_reports=300)
+                        time.sleep(0.3)
+                if n % 3 == 0:
+                    import shutil
+                    g7 = newest_frame()
+                    if g7:
+                        try:
+                            shutil.copyfile(g7, os.path.join(ROOT, 'work', 'shots', 'bl_%02d.ppm' % (n // 3)))
+                        except Exception:
+                            pass
+            return
         while time.time() - t0 < args.seconds:
             time.sleep(3)
             f = newest_frame()
