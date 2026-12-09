@@ -3857,3 +3857,43 @@ observed"），所以**如果 SPU 任务写了这个标志，我们是能看到�
 电影解码任务的**创建**路径：对照 `cellSpursCreateTask` 的 9 次调用，
 逐一看每个任务的 `entry`/`ctx`，确认哪一个应当处理 `movie.sfd`，
 以及它为什么没有被派发（没创建？创建在没被调度到的 taskset 上？）。
+
+### 第一百零二轮：任务创建与派发的完整账目 —— 全跑了，但没有一个去处理电影
+
+把 `cellSpursCreateTask` 与派发逐条对上（同一次 50 秒的运行）：
+
+```
+CreateTask(id=0, entry=0x0079D600, ctx=0x1147DC80)   -> dispatch image=3   ×1
+CreateTask(id=1, entry=0x007A8180, ctx=0x0FEFD940)   -> dispatch image=4   ×6
+CreateTask(id=2, entry=0x007A8180, ctx=0x0FEFD940)   -> (同一镜像)
+```
+
+- **只创建了 3 个任务**（不是我之前数的 9 —— 那个数字把 `TaskAttributeInitialize` 也算进去了）；
+- 三个都**派发并运行过**（image=3 一次、image=4 六次）；
+- image=4 有 4 次"跑完就返回"的记录。
+
+同时 LF 队列：
+
+```
+[lfq] push#1 q=0x100D4D00 depth=1 h5=0 h8=0 h1=0 blocking=3
+[lfq] pushed, woke 3 parked task(s)
+```
+
+**只 push 过 1 次**，我们唤醒了 **3 个 parked 任务**，但队列的 `h1`（弹出指针）在日志里始终是 0 ——
+没有任何任务去消费这个 job。
+
+### 所以现在的问题精确到一句话
+
+**游戏把第一份工作放进 LF 队列后，没有任何 SPU 任务去取它**，尽管我们已经把三个 parked 任务全部唤醒。
+
+可能性只剩两个：
+1. 该取这个队列的任务**不在那 3 个 parked 任务里**（它停在别的地方，比如自己的 WAIT_SIGNAL 上
+   等一个永远不会来的信号）；
+2. 它被唤醒了，但**它检查队列的方式与我们改的头部字段不一致**（例如它读的是 `_cellSpursLFQueuePopBody`
+   对应的另一组指针，而我们 push 写的是 `h5/h8` 那组）。
+
+### 下一步（很短的一个实验）
+
+在 `_cellSpursLFQueuePushBody` 里把 `h1`（弹出指针）也**强制推进一格**，等价于"标记已被消费"，
+看游戏是否立刻继续（如果继续，说明就是我们 push 写的字段和它读的字段不一致）——
+这是一个明确的、一次就能验证的假设。
