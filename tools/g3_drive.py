@@ -320,17 +320,24 @@ def main():
                             print('[drive]   loadlist diff failed:', e, flush=True)
                     continue
             if kind == 'race':
+                # ○ is the accelerator in this title (✕ is 戻る/brake): the run
+                # that reached 38 km/h was pressing ○, the one that stayed at
+                # 19 km/h was holding ✕. Hold ○ and alternate steering so the
+                # car has a chance of following the road.
                 if RACE[0] == 0:
                     RACE[0] = 1
-                    print('[drive]   RACE: hold CROSS', flush=True)
-                    press_hold(CROSS, 600000)
+                    print('[drive]   RACE: hold CIRCLE (accelerate) + steer', flush=True)
+                    press_hold(CIRCLE, 900000)
                 RACE_N[0] += 1
+                steer = LEFT if (RACE_N[0] // 3) % 2 == 0 else RIGHT
+                if RACE_N[0] % 3 == 0:
+                    press(steer, hold_reports=200)
                 if RACE_N[0] % 4 == 0:
                     import shutil
                     g6 = newest_frame()
                     if g6:
                         try:
-                            shutil.copyfile(g6, os.path.join(ROOT, 'work', 'shots', 'ta_%02d.ppm' % (RACE_N[0] // 4)))
+                            shutil.copyfile(g6, os.path.join(ROOT, 'work', 'shots', 'run_%02d.ppm' % (RACE_N[0] // 4)))
                         except Exception:
                             pass
                 time.sleep(2.0)
