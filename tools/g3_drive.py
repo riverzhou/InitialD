@@ -273,6 +273,16 @@ def main():
             # NO other action. The point is to see the actual screen sequence
             # after loading the save (story narration vs menus) instead of
             # guessing and pressing the accelerator on a text page.
+            if kind == 'nameentry':
+                # Open the OSK once, then LEAVE IT ALONE: OSK_AUTO_CONFIRM_MS
+                # presses OK after 2.5 s, and pressing ○ again during that window
+                # cancels the dialog -- which is why the flow kept bouncing
+                # between the entry screen and the menu instead of reaching the
+                # confirm box.
+                print('[drive]   nameentry: CIRCLE then wait for the OSK', flush=True)
+                press(CIRCLE)
+                time.sleep(7.0)
+                continue
             if kind == 'confirm':
                 # Does the YES/NO box move now? Read the button luma, press LEFT
                 # once, wait, read again. This is the single question the
@@ -371,17 +381,11 @@ def main():
                 time.sleep(1.5)
                 continue
             if kind == 'menu':
-                # The 新規作成 / ロード menu is VERTICAL: LEFT/RIGHT did nothing
-                # (every run that pressed RIGHT still landed on 新規作成 and
-                # walked into the name-entry flow), so select with DOWN.
-                if MENU_TEST[0] == 0:
-                    MENU_TEST[0] = 1
-                    print('[drive]   menu: DOWN (select load)', flush=True)
-                    press(DOWN, hold_reports=300)
-                    time.sleep(1.2)
-                else:
-                    print('[drive]   menu: CIRCLE', flush=True)
-                    press(CIRCLE)
+                # Straight ○ on the default item (新規作成): that is the flow
+                # that reaches the name-entry -> OSK -> confirm box, and the
+                # confirm box is the shortest path to the input question.
+                print('[drive]   menu: CIRCLE', flush=True)
+                press(CIRCLE)
                 time.sleep(1.8)
                 continue
             if kind == 'loadlist':
