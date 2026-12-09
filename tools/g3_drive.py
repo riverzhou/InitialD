@@ -359,18 +359,13 @@ def main():
                 time.sleep(1.5)
                 continue
             if kind == 'menu':
-                # Deterministic selection for a two-item horizontal menu: walk
-                # all the way left, then one step right -> always「ロード」.
-                # A single blind RIGHT proved unreliable (it sometimes got
-                # eaten and ○ then picked 新規作成).
+                # The 新規作成 / ロード menu is VERTICAL: LEFT/RIGHT did nothing
+                # (every run that pressed RIGHT still landed on 新規作成 and
+                # walked into the name-entry flow), so select with DOWN.
                 if MENU_TEST[0] == 0:
                     MENU_TEST[0] = 1
-                    print('[drive]   menu: LEFT x2 then RIGHT (select load)', flush=True)
-                    press(LEFT, hold_reports=250)
-                    time.sleep(0.6)
-                    press(LEFT, hold_reports=250)
-                    time.sleep(0.6)
-                    press(RIGHT, hold_reports=250)
+                    print('[drive]   menu: DOWN (select load)', flush=True)
+                    press(DOWN, hold_reports=300)
                     time.sleep(1.2)
                 else:
                     print('[drive]   menu: CIRCLE', flush=True)
