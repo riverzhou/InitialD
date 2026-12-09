@@ -53,3 +53,4 @@ $RECYCLE.BIN/
 
 # runtime scratch (shader cache, present timings) written by the engine
 scratch/
+gamedata/

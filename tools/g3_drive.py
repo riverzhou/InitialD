@@ -113,7 +113,15 @@ def classify(path):
     #   比赛       = 无红顶栏 + 右下转速表亮 + 非黑像素量落在 HUD 区间 + 无黄色 logo
     if redbar and sb > 40:
         return 'loadlist', nb, top
-    if (not redbar) and spd > 80 and 300000 < nb < 800000 and yellow < 150:
+    # 比赛 HUD 的右上角有一条橙色 ADVANTAGE 条（纯色、高饱和）。灰色剧情讲解页
+    # 也会让"转速表白像素"命中，所以必须再要这一条，否则会误判（用户已指出一次）。
+    adv = 0
+    for y in range(30, 75, 2):
+        for x in range(950, 1270, 4):
+            r, g, b = px[x, y]
+            if r > 140 and 30 < g < 110 and b < 70:
+                adv += 1
+    if (not redbar) and spd > 80 and adv > 60 and yellow < 150:
         return 'race', nb, top
     # 名字输入必须比 menu 先判：它也有红顶栏。
     if redbar and slots > 200:
@@ -174,6 +182,7 @@ def start_game():
         'set ID_WATCHDOG=15',
         'set PAD_DBG=1',
         'set PAD_RATE=2',
+        'set PAD_SWEEP=2',
         
         # Left stick hard LEFT. The character grid may be driven by the stick
         # rather than the D-pad: on the name screen the D-pad and CIRCLE do
@@ -201,6 +210,7 @@ CTRL_CIRCLE = [0]
 LONGHOLD = [0]
 RACE = [0]
 ACCEL = [0]
+RACE_N = [0]
 
 
 def main():
@@ -247,15 +257,19 @@ def main():
             elif kind == 'race':
                 if RACE[0] == 0:
                     RACE[0] = 1
-                    print('[drive]   RACE detected: hold CROSS 6s', flush=True)
-                    press_hold(CROSS, 5400)
-                    time.sleep(6.0)
+                    print('[drive]   RACE: hold CROSS + steer sweep', flush=True)
+                    press_hold(CROSS, 400000)
+                RACE_N[0] += 1
+                if RACE_N[0] % 6 == 0:
                     import shutil
                     g3 = newest_frame()
                     if g3:
-                        shutil.copyfile(g3, os.path.join(ROOT, 'work', 'shots', 'race_accel.ppm'))
-                        print('[drive]   saved race_accel.ppm', flush=True)
-                    press(0, hold_reports=40)
+                        dst = os.path.join(ROOT, 'work', 'shots', 'race_%02d.ppm' % (RACE_N[0] // 6))
+                        try:
+                            shutil.copyfile(g3, dst)
+                            print('[drive]   race frame -> %s' % os.path.basename(dst), flush=True)
+                        except Exception:
+                            pass
                 time.sleep(1.0)
             elif kind != 'black':
                 # Spam ○ through whatever screen is up. This is what the one
