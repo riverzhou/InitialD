@@ -638,6 +638,30 @@ static DWORD WINAPI watchdog_thread(void*)
                   fflush(stderr);
               }
           } }
+        /* ID_SCAN=<hex value>:<lo>:<hi>[:<step>] -- every tick, list the
+         * guest addresses in [lo,hi) whose 32-bit word equals <value>.
+         *
+         * Finding a derived field without knowing the object: hold a d-pad
+         * direction and scan for the mask word the input manager keeps
+         * (0x0D50A0 writes the current mask at object+0x138, pressed at +0x130).
+         * The addresses that light up while the key is held are the candidates. */
+        { static const char* se = (const char*)-1;
+          if (se == (const char*)-1) se = getenv("ID_SCAN");
+          if (se && *se) {
+              unsigned val = 0, lo = 0, hi = 0, step = 4;
+              if (sscanf(se, "%x:%x:%x:%x", &val, &lo, &hi, &step) >= 3) {
+                  unsigned n = 0;
+                  fprintf(stderr, "[scan] value=0x%08X in [0x%08X,0x%08X):", val, lo, hi);
+                  for (unsigned a = lo; a + 4 <= hi && n < 24; a += (step ? step : 4)) {
+                      const unsigned char* q = vm_base + a;
+                      const unsigned w = ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                                         ((unsigned)q[2] << 8) | (unsigned)q[3];
+                      if (w == val) { fprintf(stderr, " 0x%08X", a); n++; }
+                  }
+                  fprintf(stderr, "  (%u hit%s)%c", n, n == 1 ? "" : "s", 10);
+                  fflush(stderr);
+              }
+          } }
         Sleep((DWORD)(wd_period * 1000));
         fprintf(stderr, "[watchdog] ---- guest threads by lr ----%c", 10);        ppu_report_guest_lrs();
         for (unsigned t = 0; t < 64u; t++)
