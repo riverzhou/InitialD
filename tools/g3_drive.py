@@ -211,6 +211,7 @@ LONGHOLD = [0]
 RACE = [0]
 ACCEL = [0]
 RACE_N = [0]
+SURVEY = [0]
 
 
 def main():
@@ -252,36 +253,14 @@ def main():
                 last_kind = kind
                 t_print = time.time()
 
-            if kind == 'title':
-                press(START)
-            elif kind == 'race':
-                if RACE[0] == 0:
-                    RACE[0] = 1
-                    print('[drive]   RACE: hold CROSS + steer sweep', flush=True)
-                    press_hold(CROSS, 400000)
-                RACE_N[0] += 1
-                if RACE_N[0] % 6 == 0:
-                    import shutil
-                    g3 = newest_frame()
-                    if g3:
-                        dst = os.path.join(ROOT, 'work', 'shots', 'race_%02d.ppm' % (RACE_N[0] // 6))
-                        try:
-                            shutil.copyfile(g3, dst)
-                            print('[drive]   race frame -> %s' % os.path.basename(dst), flush=True)
-                        except Exception:
-                            pass
-                time.sleep(1.0)
-            elif kind != 'black':
-                # Spam ○ through whatever screen is up. This is what the one
-                # successful run did incidentally: the game walks
-                # menu -> load -> slot pick -> race as long as ○ keeps arriving.
-                press(CIRCLE)
-                time.sleep(2.5)
-            elif kind == 'confirm':
-                # Long-hold probe: 1.2 s presses did nothing, but a UI that
-                # samples the pad through an auto-repeat accumulator needs the
-                # direction held across several of its own frames. Hold LEFT for
-                # 5 s, then read which button is lit.
+            # SURVEY MODE: press ○ slowly, save one frame every ~6 s, and take
+            # NO other action. The point is to see the actual screen sequence
+            # after loading the save (story narration vs menus) instead of
+            # guessing and pressing the accelerator on a text page.
+            if kind == 'confirm':
+                # Does the YES/NO box move now? Read the button luma, press LEFT
+                # once, wait, read again. This is the single question the
+                # PAD_NO_SENSOR experiment is meant to answer.
                 try:
                     im = Image.open(f).convert('L')
                     yes = im.crop((350, 320, 600, 400))
@@ -289,39 +268,38 @@ def main():
                     my = sum(yes.getdata()) / (yes.size[0] * yes.size[1])
                     mn = sum(no.getdata()) / (no.size[0] * no.size[1])
                     hi = 'YES' if my > mn else 'NO'
-                    print('[drive]   t=%3ds confirm luma YES=%.1f NO=%.1f -> %s'
-                          % (time.time() - t0, my, mn, hi), flush=True)
-                    if hi == 'NO' and LONGHOLD[0] < 3:
-                        LONGHOLD[0] += 1
-                        key = [LEFT, RIGHT, UP][LONGHOLD[0] - 1]
-                        print('[drive]   confirm: long-holding 0x%04X for 5s' % key, flush=True)
-                        press_hold(key, hold_reports=4000)
-                        time.sleep(5.5)
+                    print('[drive]   confirm luma YES=%.1f NO=%.1f -> %s' % (my, mn, hi), flush=True)
+                    if CONFIRM_TRY[0] < 6:
+                        CONFIRM_TRY[0] += 1
+                        press(LEFT, hold_reports=300)
+                        time.sleep(2.0)
+                        g4 = newest_frame()
+                        if g4:
+                            im2 = Image.open(g4).convert('L')
+                            y2 = im2.crop((350, 320, 600, 400))
+                            n2 = im2.crop((720, 320, 900, 400))
+                            m2y = sum(y2.getdata()) / (y2.size[0] * y2.size[1])
+                            m2n = sum(n2.getdata()) / (n2.size[0] * n2.size[1])
+                            print('[drive]   after LEFT: YES=%.1f NO=%.1f -> %s'
+                                  % (m2y, m2n, 'YES' if m2y > m2n else 'NO'), flush=True)
                 except Exception as e:
-                    print('[drive]   confirm luma failed:', e, flush=True)
+                    print('[drive]   confirm probe failed:', e, flush=True)
                 time.sleep(1.0)
-            elif kind == 'nameentry':
-                # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。
-                name_step += 1
-                # LONG hold this time: 2000 guest reports is ~3.7 s at the pad's
-                # ~540 polls/s, so a widget layer polling at 60 Hz cannot miss
-                # the edge the way it can with a 40-report tap.
-                # ✕ 退回菜单已经证明这一屏**会响应输入**（实测 t=448s menu），
-                # 所以 ○ 的「次へ」是被"名字为空"拒绝的。剩下的问题是把焦点
-                # 移到字符格上再按 ○（默认焦点可能在"次へ"按钮上）。
-                # 序列：↑ 把焦点移到字符行 -> ○ 打开输入 -> 再 ○ 确认。
-                press(CIRCLE)
-                name_step += 1
-                if name_step % 7 == 1:
-                    print('[drive]   name entry: cycle %d' % name_step, flush=True)
                 continue
-                if name_step % 5 == 1:
-                    print('[drive]   name entry: pressed CIRCLE x%d' % name_step,
-                          flush=True)
-            elif kind == 'other':
-                # 未知画面（可能是选车/赛道）：○ 是通用的「決定」。
+            SURVEY[0] += 1
+            if SURVEY[0] % 3 == 0 and kind != 'black':
+                import shutil
+                g3 = newest_frame()
+                if g3:
+                    dst = os.path.join(ROOT, 'work', 'shots', 'sv_%02d.ppm' % (SURVEY[0] // 3))
+                    try:
+                        shutil.copyfile(g3, dst)
+                        print('[drive]   survey -> %s (%s)' % (os.path.basename(dst), kind), flush=True)
+                    except Exception:
+                        pass
+            if kind != 'black':
                 press(CIRCLE)
-            # black / disclaimer: 什么都不按（按了会把它们重新计时）
+            time.sleep(2.0)
     finally:
         subprocess.run(['taskkill', '/IM', 'InitialD.exe', '/F'],
                        capture_output=True, check=False)
