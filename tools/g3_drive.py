@@ -360,10 +360,10 @@ def main():
                 # car has a chance of following the road.
                 if RACE[0] == 0:
                     RACE[0] = 1
-                    print('[drive]   RACE: hold CIRCLE+LEFT (accelerate+steer)', flush=True)
+                    print('[drive]   RACE: hold CIRCLE (accelerate only)', flush=True)
                     # One mask holds both: PAD_FILE carries a single mask, so
                     # accelerating and steering at once needs the bits ORed.
-                    press_hold(CIRCLE | LEFT, 900000)
+                    press_hold(CIRCLE, 900000)
                 RACE_N[0] += 1
 
                 if RACE_N[0] % 4 == 0:
