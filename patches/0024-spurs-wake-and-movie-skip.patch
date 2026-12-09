@@ -386,10 +386,64 @@ index 1d3c727..22a9f29 100644
  {
      static int _n = 0;
 diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
-index d884d0e..6b3e0b8 100644
+index d884d0e..62a2144 100644
 --- a/runtime/spu/spu_workload.c
 +++ b/runtime/spu/spu_workload.c
-@@ -1339,6 +1339,50 @@ int spu_taskset_consume_wake(uint32_t taskset_ea)
+@@ -1000,7 +1000,52 @@ static void spu_async_run(spu_async_job* j)
+             fprintf(stderr, "[spu_workload] async image=%d RETURNED rc=%d "
+                     "(job ran to completion, did not loop)\n", j->image_id, rc);
+             spu_serial_release();
+-            if (j->taskset_ea) spu_taskset_task_exited(j->taskset_ea, j->taskid);
++            /* A SPURS task is a PERSISTENT worker: the guest creates it once and
++             * expects it to keep serving its queues. Marking it exited the moment
++             * its lifted code returns ends the pipeline after one job -- measured:
++             * image=4 returned, task_exited() ran, no further SPU dispatch ever
++             * happened, and the PPU sat in cellSpursEventFlagWait(0x00F61000)
++             * waiting for that worker while the screen stayed black.
++             *
++             * Give the worker a bounded number of extra rounds instead: same image,
++             * same args, a short pause between rounds so a task that returns at once
++             * cannot spin. ID_TASK_REARM=<n> sets the budget (default 4, 0 off). */
++            { static int budget = -1;
++              if (budget < 0) { const char* e = getenv("ID_TASK_REARM");
++                                /* Default OFF: measured, re-arming the tasks that
++                                 * return does NOT restart the pipeline (4 rounds
++                                 * ran, the PPU still waited on the same event
++                                 * flag), so it stays an experiment knob rather
++                                 * than a behaviour change. */
++                                budget = e ? atoi(e) : 0; }
++              /* Keyed on (taskset, task) in a table of our own: the persistent-LS
++               * slot only exists when LBP_PERSIST_LS is set, and gating the
++               * re-arm on it silently disabled the whole path. */
++              static struct { uint32_t ts, tk; unsigned n; } rearms[32];
++              int slot = -1, free_slot = -1;
++              for (int s2 = 0; s2 < 32; s2++) {
++                  if (rearms[s2].ts == j->taskset_ea && rearms[s2].tk == j->taskid) {
++                      slot = s2; break;
++                  }
++                  if (!rearms[s2].ts && free_slot < 0) free_slot = s2;
++              }
++              if (slot < 0 && free_slot >= 0) {
++                  slot = free_slot;
++                  rearms[slot].ts = j->taskset_ea;
++                  rearms[slot].tk = j->taskid;
++                  rearms[slot].n = 0;
++              }
++              if (budget > 0 && j->taskset_ea && slot >= 0 &&
++                  rearms[slot].n < (unsigned)budget) {
++                  rearms[slot].n++;
++                  fprintf(stderr, "[spu_workload] image=%d returned; re-arming task %u "
++                          "of taskset 0x%08X (%u/%d)%c", j->image_id, j->taskid,
++                          j->taskset_ea, rearms[slot].n, budget, 10);
++                  Sleep(2);
++                  spu_workload_dispatch_async(j->image, j->image_size, j->args_ea);
++              } else if (j->taskset_ea) {
++                  spu_taskset_task_exited(j->taskset_ea, j->taskid);
++              } }
+         }
+         /* Persistent LS is retained in its taskset slot for the next task; a
+          * per-dispatch LS is freed. */
+@@ -1339,6 +1384,50 @@ int spu_taskset_consume_wake(uint32_t taskset_ea)
   * The guest names its wait object in the WAIT_SIGNAL argument, and for YDKJ`s
   * CRI tasks the flag the PPU sets is exactly wait_obj + 0x80 -- so a Set can
   * address the one task that was waiting for it instead of every parked task. */
@@ -440,7 +494,7 @@ index d884d0e..6b3e0b8 100644
  int spu_taskset_signal_parked_obj(uint32_t taskset_ea, uint32_t wait_obj)
  {
      if (!taskset_ea) return 0;
-@@ -1545,6 +1589,26 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
+@@ -1545,6 +1634,26 @@ int spu_taskset_wait_signal(uint32_t taskset_ea, uint32_t taskId)
                  fprintf(stderr, "[sync-ack] lanes advanced to tickets (sync=0x%08X)\n", b); }
          }
      }

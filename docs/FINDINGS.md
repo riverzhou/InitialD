@@ -3795,3 +3795,32 @@ if ((now_mask != last_mask[p] || now_mask != 0) && data->len == 0)
 1. 查 `entry=0x0079D600` 这个任务函数：它是否应该在 return 之后被重新派发；
 2. 对照 `cellSpursTaskExit` / `ReadyCount` 的语义：任务"返回"在真机上是否等价于"退出"；
 3. 如果 guest 依赖"任务常驻"，就在返回后按 `ReadyCount` 重新派发，而不是标记退出。
+
+### 第一百轮：重派发做了、测了、**不管用** —— 那个返回的任务不是解码器
+
+按上一轮的方向实现了"任务返回后重派发"（`ID_TASK_REARM=<n>`，带预算、带 2ms 间隔、
+按 (taskset,taskid) 记数）。实测：
+
+```
+[spu_workload] image=4 returned; re-arming task 0 of taskset 0x1147C380 (1/4)
+... (共 4 次)
+[cellSpurs] EventFlagWait BLOCKED ... flagEA=0x00F61000   <- 依旧
+movie.sfd read 次数: 0
+```
+
+**重派 4 次之后一切照旧**：同一个任务每次都立刻返回、什么都不做，PPU 还是卡在同一个事件标志上。
+
+结论：**那个返回的任务不是电影解码器**。解码器任务要么根本没被创建，
+要么创建在另一个 taskset 上而从未派发。重派它没有意义。
+
+该改动默认关闭（`ID_TASK_REARM=0`），只作为实验开关保留，不作为行为改变。
+
+### 现在的判断
+
+PPU 等的是 `cellSpursEventFlagSet(0x00F61000)`，而这条链上：
+- 游戏 `CreateTask` 只创建了我们看到的那一两个任务；
+- 它们跑完就返回（说明它们不是常驻 worker，或者我们的入口参数不对，让它们立刻走完）；
+- 没有任何任务去处理电影数据。
+
+下一步应该**从 guest 侧看 0x00F61000 这个事件标志的设置点**：
+反编译引用它的函数，看它属于哪个任务、由哪段代码在什么条件下 set。
