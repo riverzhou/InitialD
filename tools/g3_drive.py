@@ -150,6 +150,7 @@ def start_game():
         'set PS3_HLE_TOP=20',
         'set ID_WATCHDOG=15',
         'set PAD_DBG=1',
+        'set PAD_RATE=1',
         # Left stick hard LEFT. The character grid may be driven by the stick
         # rather than the D-pad: on the name screen the D-pad and CIRCLE do
         # nothing while CROSS works, and with no host pad the sticks sit at
