@@ -1,0 +1,82 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ab241cf..c864757 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1096,6 +1096,31 @@ skip_inject: ;
+       } }
+ 
+     /* Analog sticks */
++
++    /* PAD_DBG=1: report the mask the GUEST actually receives, on change and
++     * once a second. Without this the whole input chain -- keyboard -> host
++     * state -> PAD_AUTOPRESS/PAD_SCRIPT/PAD_FILE -> guest struct -- is only
++     * observable by watching the game react, so "the menu does not move" cannot
++     * be attributed between "the title ignores the pad" and "we never set a
++     * bit". The mask is the same (DIGITAL2 << 8) | DIGITAL1 encoding
++     * PAD_SCRIPT uses. */
++    { static int dbg = -1; static u16 last = 0;
++      static unsigned long long t0 = 0, last_t = 0;
++      if (dbg < 0) dbg = getenv("PAD_DBG") ? 1 : 0;
++      if (dbg && port_no == 0) {
++          const unsigned now = (unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                               ((unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8);
++          extern unsigned long long ps3_ms_now(void);
++          const unsigned long long t = ps3_ms_now();
++          if (!t0) { t0 = t; last_t = t; }
++          if ((u16)now != last || t - last_t >= 1000ull) {
++              last = (u16)now; last_t = t;
++              fprintf(stderr, "[pad] t=%llums buttons=0x%04X D1=0x%02X D2=0x%02X%c",
++                      t - t0, (unsigned)now,
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL1],
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL2], 10);
++          }
++      } }
+     /* PAD_STICK="lx,ly,rx,ry" (0-255, 128 = centred): hold the analog sticks at
+      * fixed positions. Rubber Ducky drives its camera from the sticks and never
+      * moves on its own, so with no host pad the view is frozen wherever it
+@@ -1221,6 +1246,30 @@ emit:
+      * attack firing once.
+      *
+      * PAD_ALWAYS_CHANGE=1 restores the old always-a-packet behaviour. */
++    /* A packet whose button mask CHANGED must not carry len == 0.
++     *
++     * len is the SDK's "what is in this packet" contract: 0 means "no change",
++     * and a title that sees 0 does not look at button[] at all. The freshness
++     * check above sets len = 0 as soon as the host state has been reported once,
++     * and PAD_FILE / PAD_AUTOPRESS / PAD_SCRIPT OR their bits into button[]
++     * AFTER that check -- so an injected press shipped in a len == 0 packet and
++     * was discarded by the title. That is why holding START paused Initial D's
++     * attract loop (the one packet where len was non-zero carried the press) but
++     * could never confirm a menu choice. */
++    { static u16 last_mask[CELL_PAD_MAX_PORT_NUM];
++      const u16 now_mask = (u16)(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                                 (data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8));
++      const unsigned p = (port_no < CELL_PAD_MAX_PORT_NUM) ? (unsigned)port_no : 0u;
++      /* Non-zero len for ANY non-empty mask, not just when it changes.
++       *
++       * A held button used to become a len == 0 packet on the very next poll, and
++       * a title that only reads packets with len != 0 then saw the button for a
++       * single poll and never again -- measured: a held D-pad direction reached
++       * the guest as D1=0x40 on 91 packets and the menu cursor never moved,
++       * while taps (which produce a change) worked. */
++      if ((now_mask != last_mask[p] || now_mask != 0) && data->len == 0)
++          data->len = CELL_PAD_LEN_CHANGE_DEFAULT;
++      last_mask[p] = now_mask; }
+     {
+         unsigned int ea = (unsigned int)(uintptr_t)data_guest;
+         vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */
+@@ -1273,7 +1322,13 @@ s32 cellPadGetInfo(CellPadInfo2* info)
+                   (s_host_state[i].connected || i == 0));
+         vm_write16(gaddr + 0x00C + i * 2, on ? 0x054C : 0);   /* vendor: Sony  */
+         vm_write16(gaddr + 0x10A + i * 2, on ? 0x0268 : 0);   /* product: DS3  */
+-        vm_write8(gaddr + 0x208 + i, (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
++        /* CONNECTED only. Initial D's pad wrapper does test `status == 5`, but
++         * that routine turns out to be a plug/unplug detector that compares
++         * vendor_id/product_id and never looks at buttons (docs/FINDINGS.md
++         * round 85), so reporting CONNECTED|CUSTOM_CONTROLLER bought nothing and
++         * would disagree with RPCS3 for every other title. Kept as CONNECTED. */
++        vm_write8(gaddr + 0x208 + i,
++                  (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
+     }
+     return CELL_OK;
+ }

@@ -169,6 +169,7 @@ def main():
     t_print = time.time()
     name_step = 0
     gate_open_at = 0.0
+    n_menu_press = 0
     try:
         while time.time() - t0 < args.seconds:
             time.sleep(3)
@@ -193,7 +194,12 @@ def main():
             if kind == 'title':
                 press(START)
             elif kind == 'menu':
-                press(CIRCLE)
+                # Sanity check: does the D-pad move the menu cursor at all?
+                # Nothing so far has ever confirmed that our direction bits
+                # reach the game.
+                press(DOWN)
+                n_menu_press += 1
+                time.sleep(1)   # let the frame land, then we inspect the cursor
                 # Dense capture of the menu: this is where the white flash was
                 # reported, and consecutive frames are what make it measurable.
                 if not os.path.exists(GATE):
