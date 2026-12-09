@@ -3408,3 +3408,58 @@ return DefWindowProcA(hwnd, msg, wp, lp);
 2. 增加 `WM_ERASEBKGND` 分支 `return 1;` —— 明确告诉它"擦除已处理"。
 
 两条一起，才保证任何失效都不会把客户区刷白。
+
+---
+
+## 第九十二轮：照着 GT6 移植改对了事件协议 —— `UnloadAsync` 终于被调用了，但游戏仍拒绝这个名字
+
+### 参考项目
+
+`PrimeTimerer/Project-Grand-Tourer-Advanced`（GT6 的 ps3recomp 移植）里有
+`patches/0005-osk-native-input-window-and-sysutil-events.patch`，注释直接点名：
+
+> the stub returned at once and sent none of them, so a title that waits for FINISHED
+> (**Sakatsuku's name entry**) then waited on a black screen
+
+**同一个坑。** 对照之后我错了三处：
+
+| | 我原来 | 正确（参考实现） |
+|---|---|---|
+| 事件码 | `0x0501` / `0x0502` | **`0x0502` LOADED / `0x0503` FINISHED / `0x0504` UNLOADED** |
+| FINISHED 时机 | LoadAsync 里立刻发 | 必须由 guest 下一次 `cellSysutilCheckCallback` 发出 |
+| `UnloadAsync` 写结果 | 先用 `len` 覆写 `numChars`，再拷 `len+1` 个单元（会越界） | 先读调用方容量，`min(len, cap)`，补 0 |
+
+另外确认：**PS3 SDK 里根本没有 `cellOskDialogInit`**，那是本 HLE 自己的测试入口 ——
+所以 `LoadAsync` 必须无条件认为已初始化。
+
+### 改完的效果
+
+```
+[cellSysutil] deliver status=0x0502 slot=0 registered=1   LOADED 投递成功
+[cellSysutil] deliver status=0x0503 slot=0 registered=1   FINISHED 投递成功
+[cellOskDialog] UnloadAsync()            <- 出现 136 次（之前是 0 次）
+[cellOskDialog] UnloadAsync cap=512 stored=2 res_ea=0x106E8BF0 str_ea=0x0FEFF528
+```
+
+**协议通了**：游戏确实来取名字了，而且给了 512 字符的容量，我们写了 `"ID"` + NUL。
+
+### 但游戏仍然拒绝
+
+试过三种写法都不行（名字框依旧为空、反复重开对话框）：
+
+| 写法 | UnloadAsync 次数 |
+|---|---|
+| `numChars = 2`（我们的长度） | 39 |
+| `numChars` 保持 512（参考实现的做法） | 16 |
+| 600 ms 延迟应答（模拟真人打字） | 16 |
+
+所以问题不在"有没有结果"，而在**游戏对结果的判定**。
+
+### 下一步（参考项目已经给了答案）
+
+它除了事件，还实现了**原生输入窗口**（真弹一个 Win32 窗口让玩家打字）。我们现在是
+"自动回答 `"ID"`"，**从来没走过真人输入路径**。下一步应该把它那套
+`osk_native_*`（真窗口 + 键盘输入 + `PS3_OSK_TEXT` 自动填）搬过来，
+用 `PS3_OSK_TEXT=ID` 先验证协议，再交给真人输。
+
+本轮已落盘的修正（事件码/时序/安全写入）都是**必要且正确**的，只是还不够。
