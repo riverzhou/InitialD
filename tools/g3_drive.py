@@ -136,6 +136,7 @@ def start_game():
         'set ID_KB_TYPE=ID',
         'set ID_WATCHDOG=25',
         'set PS3_HLE_TOP=20',
+        'set ID_WATCHDOG=15',
         'set PAD_DBG=1',
         # Left stick hard LEFT. The character grid may be driven by the stick
         # rather than the D-pad: on the name screen the D-pad and CIRCLE do
@@ -219,11 +220,13 @@ def main():
                 # The highlight starts on NO. One LEFT then one CIRCLE is the
                 # documented way to pick YES; doing it as a dedicated state (not
                 # part of a blind sweep) means it lands while the box is up.
-                # Maybe ○ toggles between YES/NO and only the second press
-                # commits: send it twice, quickly.
-                press(CIRCLE, hold_reports=40)
-                time.sleep(0.25)
-                press(CIRCLE, hold_reports=40)
+                # Targeted sweep: only ever pressed while the confirm box is
+                # actually up, two presses per candidate. Whatever makes the
+                # classifier leave 'confirm' is the answer.
+                cands = [LEFT, RIGHT, UP, DOWN, SQUARE, TRIANGLE, L1, R1,
+                         START, CIRCLE, CROSS]
+                press(cands[(name_step // 2) % len(cands)], hold_reports=120)
+                name_step += 1
                 name_step += 1
             elif kind == 'nameentry':
                 # 名字由 ID_KB_TYPE 打进 USB 键盘缓冲；这里只要按 ○（次へ）。

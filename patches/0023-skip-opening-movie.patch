@@ -1,0 +1,43 @@
+diff --git a/libs/filesystem/cellFs.c b/libs/filesystem/cellFs.c
+index 5e72c41..15a25e2 100644
+--- a/libs/filesystem/cellFs.c
++++ b/libs/filesystem/cellFs.c
+@@ -447,6 +447,38 @@ s32 cellFsOpen(const char* path, s32 flags, CellFsFd* fd, const void* arg, u64 s
+     if (!path || !fd)
+         return CELL_EFAULT;
+ 
++    /* ID_SKIP_MOVIE=1: make the opening movie unopenable.
++     *
++     * The first two minutes of this title are a Sofdec movie, and while the
++     * decoder pipeline is still being brought up every test run pays for it --
++     * at the frame-dump cadence the harnesses need, that is ten minutes per
++     * iteration. A title that cannot open its movie takes its own "no movie"
++     * path and goes straight on, which is exactly what we want for testing (and
++     * what a player who has seen the intro wants too). The file itself is only
++     * hidden from this one call: nothing on disk is touched. */
++    { static int skip_movie = -1;
++      /* Default ON: the opening movie costs ~2 minutes of every launch and its
++       * decoder/audio path is still being brought up, so the port goes straight
++       * to the menu. ID_SKIP_MOVIE=0 brings the movie back. */
++      if (skip_movie < 0) {
++          const char* e = getenv("ID_SKIP_MOVIE");
++          skip_movie = (e && e[0] == '0') ? 0 : 1;
++      }
++      if (skip_movie) {
++          const char* gp = gpath(path);
++          size_t gl = gp ? strlen(gp) : 0;
++          if (gl >= 4) {
++              const char* ext = gp + gl - 4;
++              if ((ext[0] == '.' || ext[0] == '.') &&
++                  (ext[1] == 's' || ext[1] == 'S') &&
++                  (ext[2] == 'f' || ext[2] == 'F') &&
++                  (ext[3] == 'd' || ext[3] == 'D')) {
++                  fprintf(stderr, "[cellFs] ID_SKIP_MOVIE: hiding '%s'%c", gp, 10);
++                  return (s32)CELL_ENOENT;
++              }
++          }
++      } }
++
+     char host_path[CELL_FS_MAX_FS_PATH_LENGTH];
+     if (translate_path(gpath(path), host_path, sizeof(host_path)) != 0) {
+         /* gpath(), not the raw parameter: `path` is a GUEST address, and
