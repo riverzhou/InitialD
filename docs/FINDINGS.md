@@ -4742,3 +4742,45 @@ PPU 拿不到帧 → 不再申请读 → 场景计时冻结。
 
 `run_jp39` 那一次在 **frame 22**（还在加载 demo AFS）就停住，70 秒没有任何进展，
 说明启动路径也存在间歇性挂死。不是本次分析对象，但记一笔。
+
+## 第一百二十四轮（2026-12-09）：更正上一轮 —— `enabled=0` 不是证据
+
+上一轮把 "`ready=0xC0000000`、`signalled=0xC0000000`、`running=0`" 当成"没人调度"的铁证。
+**这个结论站不住，必须更正。**
+
+查代码：`enabled` 位（taskset+0x30）在我们的运行时里**只有"清"没有"置"**：
+
+```c
+/* runtime/spu/spu_workload.c 里唯一碰 0x30 的地方，都在退出路径上 */
+ts[0x30 + done_task / 8] &= (uint8_t)~m;          /* 清 */
+if (!(ts[0x30 + t / 8] & m) || (run[t / 8] & m)) continue;   /* 只读 */
+```
+
+`libs/spurs/cellSpurs.c` 也从来不置这一位。也就是说 `enabled` 在我们这套模型里**恒为 0**，
+它不是一个有效的观测点 —— 所以上一轮"任务可运行但没人选"的推断作废。
+
+（顺带发现：`spu_taskset_task_exited()` 里"退出后启动其它 enabled+ready 任务"这段逻辑，
+因为 enabled 永远是 0，**实际上是死代码**。）
+
+### 现在唯一站得住的观测序列
+
+按日志顺序，最后一段是：
+
+```
+EventFlagSet#9  0xF60F80 → signal task 0
+EventFlagSet#10 0xF61200 → signal task 1
+WAIT_SIGNAL#12 enter task=0 tasket=0x11400080 ran=15ms
+WAIT_SIGNAL#13 enter task=1 tasket=0x11400080 ran=15ms
+（之后 200 秒：既没有新的 EventFlagSet，也没有新的 WAIT_SIGNAL）
+```
+
+任务收到了信号、确实跑了 15 ms、又回到 WAIT_SIGNAL 等待 —— **然后 PPU 那边就不再发信号了。**
+所以缺口仍然在 PPU 侧的那段循环：它在等一个来自 SPU 的应答，而那个应答没让它继续。
+
+### 下一轮该做的（只有一个，别再发散）
+
+把 `cellSpursEventFlagWait` 的**返回值/唤醒次数**和 PPU 循环的下一轮 `EventFlagSet`
+按时间对齐打印（现在只有 WAKE 行），确认第 10 次 Set 之后 PPU 到底停在哪一句：
+是还在 `EventFlagWait` 里等，还是已经从循环里退出来了。
+watchdog 显示主线程在翻转循环、没有线程在等 —— 那就说明它是**主动退出**的，
+要找的是那个让循环退出的返回值。
