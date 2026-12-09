@@ -4330,3 +4330,57 @@ SPU 反汇编（`work/spu/spu_0002_at_0078D580/spu_recomp.c` `func_0000BCF0`）�
    定位预读完成后本该写 `0x100D4D00+0x24` 的那段代码，以及它在等什么。
 2. 同时确认 PPU 是否在等一个 SPU 的"就绪"应答（`cellSpurs` 只在打开瞬间发过两次信号，
    之后再也没有）。
+
+## 第一百一十四轮（2026-12-09）：A/B 复现 —— 不是构建差异，是竞态
+
+用**同一套运行时**重新 lift + 编译了亚洲版 `BLAS50053`（`work/recompiled_asia`、
+`port/build_asia`），跟日版跑同一段流程（`tools/run.sh` 支持 `EXE/ELF/GAME_DIR` 覆盖）：
+
+| | 日版 BLJM60055 | 亚洲版 BLAS50053 |
+|---|---|---|
+| `movie.sfd` 读取 | 4 次，共 3,754,496 B | 4 次，共 3,754,496 B |
+| 停止后 SPU 状态 | `img=3 pc=0x0BCF0 GETLLAR ea=0x100D4D00 x4M` | 完全相同 |
+| 控制块 64 字节 | 完全相同 | 同上 |
+
+**两个构建今天的行为完全一致**，所以"上午能播 1–2 次"不是版本差异，
+而是同一处竞态：偶尔能过、多数过不去。
+
+### 那个控制块是我们自己写的 LF 队列
+
+`[lfq] init q=0x100D4D00 size=16 depth=1 dir=2` —— 和 `ID_WATCH_EA` 抓到的内存完全对得上：
+
+```
++0x10 = 0x10 (size)   +0x14 = 1 (depth)   +0x18/+0x1C = u64 buffer 0x100D4D80
+```
+
+这是 `_cellSpursLFQueueInitialize` 写的（buffer 是 u64 大端，所以 +0x18=0、+0x1C=0x100D4D80），
+不是 CRI 私有结构。**深度只有 1**。
+
+### 关键测量：整个运行只发生了 1 次 push
+
+```
+[lfq] push#1 q=0x100D4D00 depth=1 h5=0 h8=0 h1=0 blocking=3
+```
+
+SPU 把它消费掉了（最终 h1=1、h5=1，即队列空），**之后 guest 再也没有调用第二次 push**。
+同一时段 PPU↔SPU 的握手只跑了 5 轮：
+
+```
+EventFlagSet 0xF60F80 (task0) / 0xF61200 (task1) → EventFlagWait 0xF61000 got=0x0002
+EventFlagWait 0xF61280 got=0x0002
+```
+
+5 轮之后彻底安静，也没有任何 `EventFlagWait BLOCKED`。
+所以不是"我们没唤醒它"，而是**guest 自己的驱动循环停在了第 5 轮之后**。
+
+### 影片本身完全可以解码（宿主侧证据）
+
+```
+$ ffprobe movie.sfd
+  Duration 00:01:35.09
+  Audio: adpcm_adx, 48000 Hz, stereo
+  Video: mpeg1video 1280x720, 30 fps
+```
+
+ffmpeg 解出第 5 秒的一帧（`work/shots/movie_t5.png`）：日落海面 + 「原作 しげの秀一」。
+即：**数据没问题，问题只在 guest 的 CRI/SPURS 解码链**。
