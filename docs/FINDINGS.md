@@ -3824,3 +3824,36 @@ PPU 等的是 `cellSpursEventFlagSet(0x00F61000)`，而这条链上：
 
 下一步应该**从 guest 侧看 0x00F61000 这个事件标志的设置点**：
 反编译引用它的函数，看它属于哪个任务、由哪段代码在什么条件下 set。
+
+### 第一百零一轮：事件标志的实测分布 —— PPU 只 set 了另外两个，`0x00F61000` 无人设置
+
+直接看 `cellSpursEventFlagSet` 的每一次调用（我们的 HLE 本来就打印 EA）：
+
+```
+[cellSpurs] EventFlagSet#1 flagEA=0x00F60F80 bits=0x0001 used=0x8000
+[cellSpurs] EventFlagSet#2 flagEA=0x00F61200 bits=0x0001 used=0x8000
+[cellSpurs] EventFlagSet#3 flagEA=0x00F60F80 bits=0x0001 ...
+[cellSpurs] EventFlagSet#4 flagEA=0x00F61200 ...
+```
+
+- 这些标志**每隔 0x80 字节**一个（`0xF60F80`、`0xF61000`、`0xF61080`…），是一族
+  `CellSpursEventFlag`；
+- PPU 侧只 set 了 **`0xF60F80` 和 `0xF61200`**；
+- **`0xF61000` 一次都没有** —— 而 PPU 就阻塞在它上面。
+
+补充：`cellSpursEventFlagWait` 的实现是**轮询 guest 内存**的（注释写得很清楚：
+"Poll-based: ef_wait_timed ticks re-read guest memory, so task-side PUTLLC stores are
+observed"），所以**如果 SPU 任务写了这个标志，我们是能看到的**。
+
+=> 结论锁定：**该把 `0xF61000` 置位的 SPU 任务从来没有运行过**，不是我们看不见它写。
+
+### 为什么静态查不到
+
+`0x00F61000` 是**运行时分配**的地址，用 `ida_xrefs.py` 查 xref 得到 0 条 ——
+它只存在于 guest 的运行期状态里，静态引用的是基址 + 偏移。
+
+### 下一步（唯一剩下的方向）
+
+电影解码任务的**创建**路径：对照 `cellSpursCreateTask` 的 9 次调用，
+逐一看每个任务的 `entry`/`ctx`，确认哪一个应当处理 `movie.sfd`，
+以及它为什么没有被派发（没创建？创建在没被调度到的 taskset 上？）。
