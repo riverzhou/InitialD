@@ -5172,3 +5172,49 @@ RS 左（128,128,0,128）、RS 右（128,128,255,128）**都保持 NO**。
 
 给 `cellPadGetData` 加了按端口的计数器：整局 `ports 183/0/0/0/0/0/0/0`，
 **只轮询 port 0**。所以不是"框读的是另一个端口"。
+
+## 第一百三十六轮（2026-12-09 17:35）：**进到比赛里了** —— 用「ロード」绕过角色名确认
+
+上一轮卡在角色名 YES/NO 确认框，方向怎么按都不动。这一轮换了个思路绕开它：
+**不新建角色，直接读存档。**
+
+### 做法
+
+1. RPCS3 那次运行（本机可完整运行本作）在
+   `dev_hdd0/home/00000001/savedata/BLJM60055SAVE/` 里留下了完整存档：
+   `SYS-DATA`(236,096 B) + `PARAM.SFO` + 图标。
+2. 我们的 `cellSaveData` 存档根默认是
+   `./gamedata/dev_hdd0/home/00000001/savedata/<dirName>/`（`libs/system/cellSaveData.c`）。
+   把 RPCS3 的存档原样拷进去。
+3. 启动后日志立刻变成"有存档"：
+
+```
+[cellSaveData] LOAD dir='BLJM60055SAVE' (new=0)
+[cellSaveData] file op=0 type=0 name='SYS-DATA' off=0 size=236096 -> 236096
+[cellSaveData] LOAD complete for 'BLJM60055SAVE'
+```
+
+4. 画面驱动：标题 → START → 菜单按 **RIGHT 选「ロード」** → ○。
+
+### 结果：进入比赛，HUD 全部渲染
+
+截图 `work/shots/g3_race_hud.png`（来自 `work/outs/frames_drive/frame_003447.ppm`）里可以看到：
+
+| 元素 | 内容 |
+|---|---|
+| 赛道 | 榛名山路段，路面/护栏/树木/天空全部渲染 |
+| 计时 | `TIME LEFT 43`、`TOTAL TIME 00'46"197`、`LAP TIME 1 00'46"197` |
+| 对手 | `RIVAL 武内 樹 / LEVIN SR (AE85)`，`ADVANTAGE -15 17.6m` |
+| 玩家 | `DRIVER あ / TRUENO GT-APEX (AE86)` |
+| 导航 | 左下路线图 + 绿色位置点 |
+| 仪表 | 右下转速表（0–8 ×1000）、档位 `1`、`AT`、速度 `3 km/h` |
+| 提示 | 画面中央红色「逆走」（车没动，方向反了） |
+
+**这意味着 G3 的"进入比赛 + 赛道/车辆渲染 + HUD + 计时"这一半已经成立**，
+而且完全绕开了那个不响应方向的确认框。
+
+### 还差什么
+
+- 车没动（3 km/h、逆走）：还没验证过油门/转向能否驱动车辆 —— 下一步给 ✕ 长按。
+- 复现稳定性：这一次成功，紧接着的一次却在菜单误选了「新規作成」又回到名字输入，
+  说明"按 RIGHT 切到ロード"这一步需要**先验证高亮真的移过去了**再按 ○。

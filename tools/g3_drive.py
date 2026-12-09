@@ -178,6 +178,8 @@ CONFIRM_UP_DONE = [0]
 CONFIRM_TRY = [0]
 MENU_TEST = [0]
 CTRL_CIRCLE = [0]
+LONGHOLD = [0]
+RACE = [0]
 
 
 def main():
@@ -222,42 +224,26 @@ def main():
             if kind == 'title':
                 press(START)
             elif kind == 'menu':
-                # Does LEFT/RIGHT move the 新規作成／ロード highlight? (It is a
-                # horizontal menu.) UP/DOWN already measured as working there;
-                # if LEFT/RIGHT do nothing while DOWN does, the direction bits
-                # are being packed wrong -- and that alone explains why the
-                # YES/NO box never leaves NO.
-                from PIL import Image, ImageChops
-                import shutil
                 stage = MENU_TEST[0]
-                keys = [LEFT, RIGHT]
-                if stage < len(keys):
-                    MENU_TEST[0] = stage + 1
-                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'mv_a.ppm'))
-                    press(keys[stage], hold_reports=300)
-                    time.sleep(2.0)
-                    g2 = newest_frame()
-                    if g2:
-                        shutil.copyfile(g2, os.path.join(ROOT, 'work', 'shots', 'mv_b.ppm'))
-                        try:
-                            a = Image.open(os.path.join(ROOT, 'work', 'shots', 'mv_a.ppm')).convert('RGB')
-                            b = Image.open(os.path.join(ROOT, 'work', 'shots', 'mv_b.ppm')).convert('RGB')
-                            d = ImageChops.difference(a, b)
-                            n = sum(1 for y in range(0, 720, 2) for x in range(0, 1280, 2)
-                                    if sum(d.getpixel((x, y))) > 12)
-                            print('[drive]   menu %s changed=%d'
-                                  % ('LEFT' if stage == 0 else 'RIGHT', n), flush=True)
-                        except Exception as e:
-                            print('[drive]   menu diff failed:', e, flush=True)
+                MENU_TEST[0] = stage + 1
+                if stage == 0:
+                    print('[drive]   menu: RIGHT (select load)', flush=True)
+                    press(RIGHT, hold_reports=200)
                 else:
-                    print('[drive]   menu: pressing CIRCLE', flush=True)
+                    print('[drive]   menu: CIRCLE (load)', flush=True)
                     press(CIRCLE)
-                time.sleep(1.0)
+                time.sleep(2.5)
+            elif kind == 'other' and MENU_TEST[0] >= 2 and RACE[0] == 0:
+                # Past the menus: hold ✕ (accelerate) and see whether the car
+                # moves -- the HUD is already drawn (speedometer, lap times).
+                RACE[0] = 1
+                print('[drive]   race: holding CROSS (accelerate)', flush=True)
+                press_hold(CROSS, 200000)
             elif kind == 'confirm':
-                # MEASURED: this box moves on the ANALOG STICK, not the d-pad.
-                # A stick sweep flipped the highlight to YES (luma YES 107.7 vs
-                # NO 58.1). PAD_STICK holds LS hard left; if that is the YES
-                # side, one CIRCLE should confirm.
+                # Long-hold probe: 1.2 s presses did nothing, but a UI that
+                # samples the pad through an auto-repeat accumulator needs the
+                # direction held across several of its own frames. Hold LEFT for
+                # 5 s, then read which button is lit.
                 try:
                     im = Image.open(f).convert('L')
                     yes = im.crop((350, 320, 600, 400))
@@ -265,25 +251,14 @@ def main():
                     my = sum(yes.getdata()) / (yes.size[0] * yes.size[1])
                     mn = sum(no.getdata()) / (no.size[0] * no.size[1])
                     hi = 'YES' if my > mn else 'NO'
-                    step = '?'
-                    try:
-                        with open(LOG, 'rb') as lf:
-                            lf.seek(0, 2)
-                            lf.seek(max(0, lf.tell() - 4000))
-                            tail = lf.read().decode('utf-8', 'replace')
-                        for ln in tail.splitlines():
-                            if '[PADSWEEP] step' in ln:
-                                step = ln.split('step', 1)[1].strip()[:34]
-                    except Exception:
-                        pass
-                    print('[drive]   t=%3ds confirm luma YES=%.1f NO=%.1f -> %s sweep=%s'
-                          % (time.time()-t0, my, mn, hi, step), flush=True)
-                    if hi == 'YES' and CTRL_CIRCLE[0] == 0:
-                        CTRL_CIRCLE[0] = 1
-                        print('[drive]   confirm: highlight on YES, pressing CIRCLE', flush=True)
-                        press(CIRCLE, hold_reports=120)
-                        time.sleep(2.0)
-                        continue
+                    print('[drive]   t=%3ds confirm luma YES=%.1f NO=%.1f -> %s'
+                          % (time.time() - t0, my, mn, hi), flush=True)
+                    if hi == 'NO' and LONGHOLD[0] < 3:
+                        LONGHOLD[0] += 1
+                        key = [LEFT, RIGHT, UP][LONGHOLD[0] - 1]
+                        print('[drive]   confirm: long-holding 0x%04X for 5s' % key, flush=True)
+                        press_hold(key, hold_reports=4000)
+                        time.sleep(5.5)
                 except Exception as e:
                     print('[drive]   confirm luma failed:', e, flush=True)
                 time.sleep(1.0)
