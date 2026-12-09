@@ -121,7 +121,15 @@ def classify(path):
             r, g, b = px[x, y]
             if r > 140 and 30 < g < 110 and b < 70:
                 adv += 1
-    if (not redbar) and spd > 80 and adv > 60 and yellow < 150:
+    # Time Attack has no orange ADVANTAGE bar; it has green RECORDS/DIFFERENTIAL
+    # bars on the right. Either HUD counts as a race.
+    grn = 0
+    for y in range(40, 120, 3):
+        for x in range(950, 1270, 4):
+            r, g, b = px[x, y]
+            if r < 110 and g > 130 and b < 110:
+                grn += 1
+    if (not redbar) and spd > 80 and (adv > 60 or grn > 40) and yellow < 150:
         return 'race', nb, top
     # 名字输入必须比 menu 先判：它也有红顶栏。
     if redbar and slots > 200:
@@ -311,9 +319,59 @@ def main():
                         except Exception as e:
                             print('[drive]   loadlist diff failed:', e, flush=True)
                     continue
+            if kind == 'race':
+                if RACE[0] == 0:
+                    RACE[0] = 1
+                    print('[drive]   RACE: hold CROSS', flush=True)
+                    press_hold(CROSS, 600000)
+                RACE_N[0] += 1
+                if RACE_N[0] % 4 == 0:
+                    import shutil
+                    g6 = newest_frame()
+                    if g6:
+                        try:
+                            shutil.copyfile(g6, os.path.join(ROOT, 'work', 'shots', 'ta_%02d.ppm' % (RACE_N[0] // 4)))
+                        except Exception:
+                            pass
+                time.sleep(2.0)
+                continue
             if kind == 'title':
                 press(START)
                 time.sleep(1.5)
+                continue
+            if kind == 'menu':
+                if MENU_TEST[0] == 0:
+                    MENU_TEST[0] = 1
+                    print('[drive]   menu: RIGHT (to load)', flush=True)
+                    press(RIGHT, hold_reports=300)
+                else:
+                    print('[drive]   menu: CIRCLE', flush=True)
+                    press(CIRCLE)
+                time.sleep(2.0)
+                continue
+            if kind == 'loadlist':
+                from PIL import Image, ImageChops
+                import shutil
+                if LOADTEST[0] < 2:
+                    LOADTEST[0] += 1
+                    shutil.copyfile(f, os.path.join(ROOT, 'work', 'shots', 'ld_a.ppm'))
+                    press(DOWN, hold_reports=400)
+                    time.sleep(2.0)
+                    g5 = newest_frame()
+                    if g5:
+                        shutil.copyfile(g5, os.path.join(ROOT, 'work', 'shots', 'ld_b.ppm'))
+                        try:
+                            a = Image.open(os.path.join(ROOT, 'work', 'shots', 'ld_a.ppm')).convert('RGB')
+                            b = Image.open(os.path.join(ROOT, 'work', 'shots', 'ld_b.ppm')).convert('RGB')
+                            d = ImageChops.difference(a, b)
+                            n = sum(1 for y in range(0, 720, 2) for x in range(0, 1280, 2)
+                                    if sum(d.getpixel((x, y))) > 12)
+                            print('[drive]   loadlist DOWN changed=%d' % n, flush=True)
+                        except Exception as e:
+                            print('[drive]   loadlist diff failed:', e, flush=True)
+                else:
+                    press(CIRCLE)
+                    time.sleep(1.5)
                 continue
             SURVEY[0] += 1
             if SURVEY[0] % 3 == 0 and kind != 'black':

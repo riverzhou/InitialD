@@ -5432,3 +5432,43 @@ guest 内存，然后**比赛里按住 ← 与不按**各抓一次，直接比�
 
 剧情演出是 **START 跳过**，不是 ○。之前的 survey 只按 ○，所以在标题和演出之间打转。
 下一轮在深色/演出画面按 START，再按 ○ 推进菜单。
+
+## 第一百四十四轮（2026-12-09 19:00）：补上一个**根本没实现**的手柄导入 —— cellPadGetRawData
+
+拿 RPCS3 的 `log/RPCS3.log`（它的 ppu_loader 会把每个导入的 NID 解析出来）对照我们的导入表，
+发现本作 import 里的 `cellPadGetRawData`（NID `0x3f797dff`，stub `0x6ce340`）**我们没有实现**：
+
+| | 结果 |
+|---|---|
+| RPCS3 | `[cellPadGetRawData] (0x3f797dff) -> 0x6ce340`，正常解析 |
+| 我们 | `libs/input/` 里搜不到任何 `cellPadGetRawData`；调用时走"UNRESOLVED -> faking CELL_OK" |
+
+而且它**确实被调用**：反查 lifted 代码，`func_006CE340` 的唯一调用者是 guest `0x002A841C`。
+
+后果：游戏调用它拿"原始手柄数据"，我们返回 CELL_OK 却**一个字节都没写**，
+调用方读到的就是那块内存原来的内容（首次使用时是 0）。
+
+### 已实现
+
+`cellPad.c` 里新增：
+
+```c
+s32 cellPadGetRawData(u32 port_no, CellPadData* data_guest)
+{
+    return cellPadGetData(port_no, data_guest);   /* 同一个结构，同一份数据 */
+}
+```
+
+CMake 的 NID 生成器（`gen_hle_nids.py` 按源码里的函数名哈希）已经把它注册进表：
+
+```
+ps3_hle_register(0x3F797DFFu, "cellPadGetRawData", (void*)cellPadGetRawData);
+```
+
+### 为什么这条值得重视
+
+上一轮已经证明"方向确实写进了 guest 的 `CellPadData`（0xED5C08），但游戏不用"。
+如果**游戏的行为输入（转向）走的是 raw 数据**、而菜单走的是普通 `cellPadGetData`，
+那"按钮灵、方向不灵"就正好对上：raw 那条路我们返回的是空数据。
+
+下一轮要先验这个：进入比赛后长按 ✕ + 按住 ←，看车会不会转向。
