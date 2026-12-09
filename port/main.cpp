@@ -614,7 +614,7 @@ static DWORD WINAPI watchdog_thread(void*)
                   fflush(stderr);
               }
           } }
-        /* ID_WATCH_EA=<hex EA>: hexdump 64 bytes of guest memory each tick.
+        /* ID_WATCH_EA=<hex EA>: hexdump 96 bytes of guest memory each tick.
          *
          * The SPU/PPU deadlocks in this title live in small shared control
          * blocks (a CRI queue header, a cellSpurs taskset instance) that both
@@ -629,7 +629,7 @@ static DWORD WINAPI watchdog_thread(void*)
               if (vm_base && ea) {
                   const unsigned char* m = vm_base + ea;
                   fprintf(stderr, "[wd-mem] 0x%08X:", ea);
-                  for (unsigned o = 0; o < 64u; o += 4u) {
+                  for (unsigned o = 0; o < 96u; o += 4u) {
                       fprintf(stderr, " %08X",
                               ((unsigned)m[o] << 24) | ((unsigned)m[o + 1] << 16) |
                               ((unsigned)m[o + 2] << 8) | (unsigned)m[o + 3]);
