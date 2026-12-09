@@ -3505,3 +3505,58 @@ return DefWindowProcA(hwnd, msg, wp, lp);
    `cellSysutilCheckCallback` 发（不是立刻发）；
 3. 游戏只接受**真人对话框会话**的结果 —— 合成回答会被反复拒绝（39~136 次重开），
    必须有真窗口；而真窗口还要解决焦点。
+
+---
+
+## 第九十四轮：名字"进不了游戏"的第二层 —— `cellL10n` 三个转换函数从未实现
+
+### 证据
+
+对话框协议通了之后（13~70 次完整 LOADED→FINISHED→UNLOADED 循环），日志里有一条关键行：
+
+```
+[hle] UNRESOLVED NID 0x2AD091C6 -> faking CELL_OK (unregistered import; ...)
+[hle]   0x2AD091C6 tid=1   r3 =000000000FEFF528 r4 =000000000FEFF520
+                           r5 =00000000106E89C8 r6 =000000000FEFF524
+```
+
+反编译调用点（`sub_FEBD0`）确认：游戏在 `cellOskDialogUnloadAsync` 之后立刻调它，
+参数正是"结果字符串指针 + 长度指针 + 目标缓冲 + 目标长度"。
+
+反查 NID（用 `nid_database.compute_nid` 对 RPCS3 `cellL10n.cpp` 的 `REG_FUNC` 名单逐个反算）：
+
+| NID | 函数 | 状态 |
+|---|---|---|
+| `0x2AD091C6` | `UCS2stoUTF8s` | **未注册** |
+| `0x33435818` | `SJISstoUTF8s` | **未注册** |
+| `0xDD5EBDEB` | `UTF8stoSJISs` | **未注册** |
+
+三个都是"假返回 CELL_OK、不写任何输出"。于是名字转换成空串，游戏认为没拿到名字，
+**又开一次对话框** —— 这就是循环的真正原因。
+
+### 为什么一直没注册
+
+`gen_hle_nids.py` 的 `DEF_RE` 只扫描 `cell*` / `sys*` / `sce*` 前缀的函数，
+而 **cellL10n 的真实导出是无前缀名**（`UCS2toUTF8`、`SjisZen2Han`、`UCS2stoUTF8s`…）。
+所以整个 cellL10n 模块的导出**从来没被注册过**，全部靠"假 CELL_OK"在跑。
+
+### 修法
+
+1. `libs/font/cellL10n.c` 新增三个导出（UCS-2/UTF-16BE ↔ UTF-8 用现成编解码器；
+   SJIS 按字节透传——ASCII 在两种编码里一致，而角色名字母表全在 ASCII 内）；
+   参数是 guest 地址，用 `vm_read16/vm_write8` 逐单元处理大端内存。
+2. `gen_hle_nids.py` 加 `BARE_EXPORTS` 表，把 cellL10n 的无前缀导出显式列出。
+
+验证：`ppu_hle_nids.cpp` 现在包含
+`ps3_hle_register(0x2AD091C6u, "UCS2stoUTF8s", …)` 等三条。
+
+### 还剩一层
+
+转换函数现在会被调用，但**传入的源长度是 0**（`[cellL10n] src=0 consumed=0`），
+说明游戏拿到的那块结果缓冲还是空的 —— 也就是 `UnloadAsync` 写进去的文本没有被读到。
+同时 `UCS2stoUTF8s` 那条日志一次都没出现（只出现 SJIS 变体），说明**游戏还没走到转换那一步**。
+
+### 顺带修掉一个真 bug
+
+`osk_win32.c` 创建 EDIT 控件时传的是 `L""`，而 `osk_native_open` 把初始文本写进了内部缓冲
+（`s_text`）—— 预填从没到过控件，自动确认读回空串。已改成用 `s_text` 创建。

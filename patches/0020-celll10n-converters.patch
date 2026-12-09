@@ -1,0 +1,129 @@
+diff --git a/libs/font/cellL10n.c b/libs/font/cellL10n.c
+index d1b4b1e..d7dab88 100644
+--- a/libs/font/cellL10n.c
++++ b/libs/font/cellL10n.c
+@@ -9,7 +9,9 @@
+ 
+ #include "cellL10n.h"
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
++#include "../../runtime/ppu/ppu_memory.h"
+ 
+ /* ---------------------------------------------------------------------------
+  * Internal UTF helpers
+@@ -551,3 +553,86 @@ s32 l10n_convert_str(s32 src_code, const void* src, u32* src_len,
+                           (u32)dst_code, dst, out_len, dst_len);
+     return rc;
+ }
++
++/* ---------------------------------------------------------------------------
++ * cellL10n exported string converters (guest ABI)
++ *
++ * Initial D's character-name screen hands the cellOskDialog result to
++ * cellL10nUCS2stoUTF8s and only then keeps the name; with this import
++ * UNRESOLVED the runtime faked CELL_OK, nothing was written, the converted name
++ * came out empty and the game re-opened the dialog for ever (measured: 13
++ * complete LOADED/FINISHED/UNLOADED cycles with the name boxes still empty).
++ *
++ * Arguments are guest addresses; lengths are in/out and counted in
++ * characters for UCS-2 and in bytes for UTF-8/SJIS.
++ * -----------------------------------------------------------------------*/
++static s32 l10n_convert_string(int src_is_ucs2, u32 src_ea, u32 src_len_ea,
++                               u32 dst_ea, u32 dst_len_ea)
++{
++    if (!src_ea || !src_len_ea || !dst_ea || !dst_len_ea)
++        return (s32)CELL_L10N_ERROR_INVALID_PARAM;
++
++    u32 src_len = vm_read32(src_len_ea);
++    u32 dst_cap = vm_read32(dst_len_ea);
++    u8* dst = (u8*)malloc(dst_cap ? dst_cap : 1);
++    if (!dst) return (s32)CELL_L10N_ERROR_INVALID_PARAM;
++
++    u32 consumed = 0, produced = 0;
++    if (src_is_ucs2) {
++        /* UCS-2/UTF-16BE in guest memory, one big-endian unit at a time. */
++        u16* units = (u16*)malloc((src_len + 1) * sizeof(u16));
++        if (!units) { free(dst); return (s32)CELL_L10N_ERROR_INVALID_PARAM; }
++        u32 n = 0;
++        while (n < src_len) {
++            u16 u = vm_read16(src_ea + n * 2);
++            units[n++] = u;
++            if (u == 0) break;
++        }
++        s32 rc = UTF16toUTF8(units, n, dst, &produced);
++        free(units);
++        if (rc != CELL_OK) { free(dst); return rc; }
++        consumed = n;
++    } else {
++        /* SJIS <-> UTF-8: pass bytes through. ASCII (the whole character-name
++         * alphabet) is identical in both; multi-byte SJIS is copied verbatim,
++         * which keeps a name intact rather than dropping it. */
++        for (consumed = 0; consumed < src_len; consumed++) {
++            u8 b = vm_read8(src_ea + consumed);
++            dst[consumed] = b;
++            if (b == 0) break;
++        }
++        produced = consumed;
++    }
++
++    u32 write = produced < dst_cap ? produced : dst_cap;
++    for (u32 i = 0; i < write; i++) vm_write8(dst_ea + i, dst[i]);
++    if (write < dst_cap) vm_write8(dst_ea + write, 0);
++    free(dst);
++
++    { static int _n = 0;
++      if (_n++ < 6)
++          fprintf(stderr, "[cellL10n] %s src=%u consumed=%u produced=%u "
++                  "wrote=%u first=%02X%02X%02X%02X%c",
++                  src_is_ucs2 ? "UCS2stoUTF8s" : "SJIS<->UTF8",
++                  src_len, consumed, produced, write,
++                  write > 0 ? dst[0] : 0, write > 1 ? dst[1] : 0,
++                  write > 2 ? dst[2] : 0, write > 3 ? dst[3] : 0, 10); }
++    vm_write32(src_len_ea, consumed);
++    vm_write32(dst_len_ea, write);
++    return CELL_OK;
++}
++
++s32 UCS2stoUTF8s(u32 src, u32 src_len, u32 dst, u32 dst_len)
++{
++    return l10n_convert_string(1, src, src_len, dst, dst_len);
++}
++
++s32 SJISstoUTF8s(u32 src, u32 src_len, u32 dst, u32 dst_len)
++{
++    return l10n_convert_string(0, src, src_len, dst, dst_len);
++}
++
++s32 UTF8stoSJISs(u32 src, u32 src_len, u32 dst, u32 dst_len)
++{
++    return l10n_convert_string(0, src, src_len, dst, dst_len);
++}
+diff --git a/tools/gen_hle_nids.py b/tools/gen_hle_nids.py
+index ac13929..c493163 100644
+--- a/tools/gen_hle_nids.py
++++ b/tools/gen_hle_nids.py
+@@ -32,12 +32,23 @@ DEF_RE = re.compile(
+     re.M)
+ 
+ 
++# cellL10n exports its functions WITHOUT the module prefix (UCS2toUTF8,
++# SjisZen2Han, UCS2stoUTF8s, ...), so DEF_RE never sees them and every one of them
++# stayed unregistered -- the dispatcher then faked CELL_OK, wrote no output, and
++# Initial D's character-name conversion came out empty. List them explicitly.
++BARE_EXPORTS = {
++    "cellL10n.c": ["UCS2stoUTF8s", "SJISstoUTF8s", "UTF8stoSJISs"],
++}
++
++
+ def scan(c_path):
+     txt = open(c_path, encoding="latin1").read()
+     out = []
+     for m in DEF_RE.finditer(txt):
+         name = m.group(1)
+         out.append((compute_nid(name), name))
++    for name in BARE_EXPORTS.get(os.path.basename(c_path), []):
++        out.append((compute_nid(name), name))
+     return out
+ 
+ 
