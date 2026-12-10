@@ -716,11 +716,34 @@ static DWORD WINAPI watchdog_thread(void*)
                     return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
                            ((unsigned)q[2] << 8) | (unsigned)q[3];
                 };
+                /* Is the object the pad manager owns the same one the car and
+                 * the name-confirm box read? They go through the accessor at
+                 * 0x004DAD04, which reads **(TOC-0x6988) + 0x146.  Dump that
+                 * pointer next to ours: if they differ, every direction bit we
+                 * watch here is irrelevant to the consumer that matters. */
+                auto rd_ea = [](unsigned ea) {
+                    const unsigned char* q = vm_base + ea;
+                    return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                           ((unsigned)q[2] << 8) | (unsigned)q[3];
+                };
+                const unsigned car_holder = rd_ea(0x8636E8u);
+                const unsigned car_obj = car_holder ? rd_ea(car_holder) : 0u;
                 fprintf(stderr, "[inp] pressed=%08X cur=%08X rep=%08X dev=%08X "
-                        "an0=%02X an1=%02X an2=%02X ready=%02X analog=%02X%c",
+                        "an0=%02X an1=%02X an2=%02X ready=%02X analog=%02X "
+                        "carobj=%08X%c",
                         w32(0x130), w32(0x138), w32(0x140), w32(0x178),
                         (unsigned)b[0x144], (unsigned)b[0x145], (unsigned)b[0x146],
-                        (unsigned)b[0x191], (unsigned)b[0x17C], 10);
+                        (unsigned)b[0x191], (unsigned)b[0x17C], car_obj, 10);
+                if (car_obj && car_obj != g_id_input_obj) {
+                    const unsigned char* c = vm_base + car_obj;
+                    fprintf(stderr, "[inp] CAR pressed=%08X cur=%08X an0=%02X "
+                            "an1=%02X an2=%02X%c",
+                            ((unsigned)c[0x130] << 24) | ((unsigned)c[0x131] << 16) |
+                            ((unsigned)c[0x132] << 8) | (unsigned)c[0x133],
+                            ((unsigned)c[0x138] << 24) | ((unsigned)c[0x139] << 16) |
+                            ((unsigned)c[0x13A] << 8) | (unsigned)c[0x13B],
+                            (unsigned)c[0x144], (unsigned)c[0x145], (unsigned)c[0x146], 10);
+                }
                 fflush(stderr); }
           } }
 

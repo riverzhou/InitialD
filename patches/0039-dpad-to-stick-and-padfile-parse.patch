@@ -1,0 +1,106 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1227,33 +1227,44 @@
+                       int n = (int)strtol(rest, 0, 0);
+                       /* Optional third/fourth numbers: "mask count lx ly".
+                        * PAD_STICK/PAD_SWEEP are fixed at launch, so accelerating
+-                       * (left stick UP -- this title's throttle) and steering
+-                       * (left stick X) could never happen together. */
+-                      { char* r2 = rest;
+-                        (void)strtol(r2, &r2, 0);          /* skip the count */
+-                        long v1 = strtol(r2, &r2, 0);
+-                        long v2 = strtol(r2, &r2, 0);
++                       * (left stick UP) and steering (left stick X) could never
++                       * happen together.
++                       *
++                       * The presence test must be "two more numbers were
++                       * actually consumed", not "the cursor moved past the
++                       * count": a plain "0x0080 40" has no stick fields, and
++                       * the old test still accepted it with v1=v2=0, silently
++                       * pinning the stick to the top-left on every button
++                       * command. That poisoned every direction experiment
++                       * (LEFT+UP arrived together) and made the name-confirm
++                       * box look deaf to directions. */
++                      { char* p = rest;
++                        (void)strtol(p, &p, 0);               /* skip the count */
++                        char* const after_count = p;
++                        long v1 = strtol(after_count, &p, 0);
++                        char* const after_v1 = p;
++                        long v2 = strtol(after_v1, &p, 0);
+                         /* Optional 5th/6th numbers set the RIGHT stick too:
+                          * "mask hold lx ly rx ry". Some titles put the
+                          * throttle on the right stick, and PAD_STICK is fixed
+                          * at launch, so this is the only way to test it while
+                          * still navigating menus with the left stick. */
+-                        { char* r3p = r2;
++                        { char* r3p = p;
+                           long w1 = strtol(r3p, &r3p, 0);
+                           long w2 = strtol(r3p, &r3p, 0);
+-                          if (r3p != r2 && w1 >= 0 && w1 <= 255 && w2 >= 0 && w2 <= 255) {
++                          if (r3p != p && w1 >= 0 && w1 <= 255 && w2 >= 0 && w2 <= 255) {
+                               s_file_rx = (unsigned char)w1;
+                               s_file_ry = (unsigned char)w2;
+                               s_file_rstick = 1;
+                           } else {
+                               s_file_rstick = 0;
+                           } }
+-                        const int has_stick = (r2 != rest) && v1 >= 0 && v1 <= 255 &&
++                        const int has_stick = (p != after_count) && (p != after_v1) &&
++                                              v1 >= 0 && v1 <= 255 &&
+                                               v2 >= 0 && v2 <= 255;
+                         s_file_lx = has_stick ? (unsigned char)v1 : 128;
+                         s_file_ly = has_stick ? (unsigned char)v2 : 128;
+                         s_file_stick = has_stick; }
+-
+                       if (m) { held_mask = m; held_n = n > 0 ? n : 40;
+                                printf("[cellPad] PAD_FILE press 0x%04X\n", m); fflush(stdout); }
+                   }
+@@ -1351,26 +1362,35 @@
+                 fprintf(stderr, "[PADSWEEP] step %d: l=(%u,%u) r=(%u,%u)%c", k,
+                         steps[k][0], steps[k][1], steps[k][2], steps[k][3], 10); } }
+         } } }
+-    data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
+-    data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
+-    data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
+-    /* PAD_DPAD_TO_STICK=1: mirror digital direction bits onto the analog axes.
++    /* D-pad / arrow keys -> left-stick mirror.
+      *
+-     * Two places in this title ignore the D-pad but do react to the stick: the
+-     * character-name YES/NO box and the car's steering. On a real DualShock the
+-     * D-pad and the stick are separate, so a consumer that only looks at the
+-     * stick would look broken on hardware too -- which is why this is opt-in
+-     * rather than the default. It is the quickest way to establish whether the
+-     * stick is what those two consumers read. */
++     * Initial D drives the car and the character-name YES/NO box from the
++     * ANALOG left stick: a D-pad press only sets digital bits, which is exactly
++     * the reported symptom ("direction keys do nothing, throttle/brake work").
++     * Mirroring the D-pad onto the stick makes both input styles behave the
++     * same. Default ON (PAD_DPAD_TO_STICK=0 restores stock behaviour; =2 also
++     * mirrors UP/DOWN onto Y, off by default because this title maps the Y axis
++     * to R1/TRIANGLE and a D-pad UP would then also press those in menus).
++     *
++     * This block MUST run before the analog words below are written. It used to
++     * run after button[LEFT_X] had already been stored, so the X mirror was a
++     * silent no-op (the Y half only worked because button[LEFT_Y] is written
++     * later, in the s_file_stick else-branch). */
+     { static int s_d2s = -1;
+-      if (s_d2s < 0) s_d2s = getenv("PAD_DPAD_TO_STICK") ? 1 : 0;
++      if (s_d2s < 0) { const char* e = getenv("PAD_DPAD_TO_STICK");
++                       s_d2s = e ? (int)strtol(e, NULL, 0) : 1; }
+       if (s_d2s) {
+           const unsigned d1 = (unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL1];
+           if (d1 & 0x80) hs->analog_lx = 0;         /* LEFT  */
+           else if (d1 & 0x20) hs->analog_lx = 255;  /* RIGHT */
+-          if (d1 & 0x10) hs->analog_ly = 0;         /* UP    */
+-          else if (d1 & 0x40) hs->analog_ly = 255;  /* DOWN  */
++          if (s_d2s >= 2) {
++              if (d1 & 0x10) hs->analog_ly = 0;         /* UP    */
++              else if (d1 & 0x40) hs->analog_ly = 255;  /* DOWN  */
++          }
+       } }
++    data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
++    data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
++    data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
+     if (s_file_rstick) {
+         hs->analog_rx = s_file_rx;
+         hs->analog_ry = s_file_ry;
