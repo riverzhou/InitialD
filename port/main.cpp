@@ -973,6 +973,62 @@ static DWORD WINAPI perf_threads_thread(LPVOID)
 #endif
 
 #ifdef _WIN32
+/* ID_CAM_GATE=<file>: when the gate appears, sample the race object's camera
+ * list and print each camera's dir/pos/up + matrix for ~2 s.  The race object
+ * address and offsets come from the page-guard run
+ * (r27=0x100A8D90, camera list at +0x570, targets at +0x65C+0xC*i). */
+static DWORD WINAPI cam_dump_thread(LPVOID)
+{
+    const char* gate = getenv("ID_CAM_GATE");
+    if (!gate) return 0;
+    for (;;) {
+        Sleep(200);
+        FILE* f = fopen(gate, "rb");
+        const int on = f != NULL;
+        if (f) fclose(f);
+        if (!on) continue;
+        extern uint8_t* vm_base;
+        if (!vm_base) continue;
+        for (int n = 0; n < 15; n++) {
+            Sleep(120);
+            const uint32_t r = 0x100A8D90u;
+            const uint32_t list = *(volatile uint32_t*)(vm_base + r + 0x570);
+            fprintf(stderr, "[camdump] n=%d list=0x%08X", n, list);
+            for (int i = 0; i < 4; i++) {
+                const uint32_t t = *(volatile uint32_t*)(vm_base + r + 0x65C + 0xC * i);
+                (void)t;
+                const float* tf = (const float*)(vm_base + r + 0x65C + 0xC * i);
+                fprintf(stderr, " t%d=(%.3f,%.3f,%.3f)", i,
+                        __builtin_bswap32(*(const uint32_t*)&tf[0]),
+                        __builtin_bswap32(*(const uint32_t*)&tf[1]),
+                        __builtin_bswap32(*(const uint32_t*)&tf[2]));
+            }
+            fprintf(stderr, "%c", 10);
+            if (list >= 0x800000u && list < 0x14000000u) {
+                for (int i = 0; i < 4; i++) {
+                    const uint32_t o = *(volatile uint32_t*)(vm_base + list + 4 * i);
+                    if (o < 0x800000u || o >= 0x14000000u) continue;
+                    const float* q = (const float*)(vm_base + o);
+                    float m0 = __builtin_bswap32(*(const uint32_t*)&q[0x04 / 4]);
+                    float m1 = __builtin_bswap32(*(const uint32_t*)&q[0x08 / 4]);
+                    float d0 = __builtin_bswap32(*(const uint32_t*)&q[0x78 / 4]);
+                    float d1 = __builtin_bswap32(*(const uint32_t*)&q[0x7C / 4]);
+                    float d2 = __builtin_bswap32(*(const uint32_t*)&q[0x80 / 4]);
+                    float p0 = __builtin_bswap32(*(const uint32_t*)&q[0x84 / 4]);
+                    float p1 = __builtin_bswap32(*(const uint32_t*)&q[0x88 / 4]);
+                    float p2 = __builtin_bswap32(*(const uint32_t*)&q[0x8C / 4]);
+                    fprintf(stderr, "[camdump]   obj[%d]=0x%08X m04=(%.3f,%.3f) dir=(%.3f,%.3f,%.3f) pos=(%.3f,%.3f,%.3f)%c",
+                            i, o, m0, m1, d0, d1, d2, p0, p1, p2, 10);
+                }
+            }
+            fflush(stderr);
+        }
+        return 0;
+    }
+}
+#endif
+
+#ifdef _WIN32
 /* ID_GUARD_EA=<hex> ID_GUARD_GATE=<file>: when the gate appears, arm the
  * runtime's page guard on the 4 KB page holding that guest address.  Every
  * write to the page then logs the writing guest function and a guest call
@@ -1016,6 +1072,23 @@ static DWORD WINAPI guard_gate_thread(LPVOID)
                   const uint8_t before = *(volatile uint8_t*)(vm_base + pea);
                   *(volatile uint8_t*)(vm_base + pea) = (uint8_t)pv;
                   fprintf(stderr, "[poke] 0x%08X: %u -> %u\n", pea, before, pv);
+                  fflush(stderr);
+              }
+          } }
+        /* ID_CAM_POKE=<i>: negate the target-table vector (race+1568+12*i)
+         * so camera i looks the opposite way.  If the rendered view flips,
+         * that camera object is the one the renderer uses. */
+        { const char* cp = getenv("ID_CAM_POKE");
+          if (cp) {
+              extern uint8_t* vm_base;
+              const uint32_t i = (uint32_t)strtoul(cp, NULL, 0);
+              const uint32_t tea = 0x100A8D90u + 1568u + 12u * i;
+              if (vm_base) {
+                  for (int k = 0; k < 3; k++) {
+                      uint32_t b = *(volatile uint32_t*)(vm_base + tea + 4 * k);
+                      *(volatile uint32_t*)(vm_base + tea + 4 * k) = b ^ 0x80000000u;
+                  }
+                  fprintf(stderr, "[campoke] target table cam%u negated at 0x%08X\n", i, tea);
                   fflush(stderr);
               }
           } }
@@ -1125,6 +1198,8 @@ int main(int argc, char** argv)
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
 #ifdef _WIN32
+    if (getenv("ID_CAM_GATE"))
+        CreateThread(NULL, 256u * 1024, cam_dump_thread, NULL, 0, NULL);
     if (getenv("ID_GUARD_GATE"))
         CreateThread(NULL, 256u * 1024, guard_gate_thread, NULL, 0, NULL);
     if (getenv("ID_VM_DUMP_GATE"))
