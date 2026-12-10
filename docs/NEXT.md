@@ -82,3 +82,19 @@ PYTHONPATH="C:\Program Files\IDA Professional 9.4\idalib\python" .venv/Scripts/p
 `tools/trace_calls.py`（guest 调用追踪）。
 **注意**：IDA 的"函数名/地址"在本作里偶有 ±0x20~0x30 的偏移，
 遇到可疑调用点**一律以 `work/recompiled/*.cpp` 里的 lifted 代码为准**。
+
+## 接手提醒（第 211-212 轮新增，重要）
+
+**"guest libpad 状态对象"的地址尚未坐实**：
+
+- 游戏 TOC（`0x86A070`）下位移 `-0x11BC` → `0x868EB4` → `*(...) = 0xED48A4`（我一直 dump 的这块，全 0）；
+- libpad 模块用**自己的 TOC**（thunk 里 `r2 += 0x10000 - 0xD4` → `0x879F9C`），
+  同一位移 → `0x868DE0` → `*(...) = 0x71E170`，而那块内容看起来是**字符串**（"ame\0"/"vato"），
+  不可能是状态对象。
+
+⇒ 说明 `-0x11BC` 这个位移在 libpad 里对应的基址并不是 `r2`（TOC），
+或者 `sub_428388`/`sub_428710` 用的不是同一块。**下一步先在运行时打印
+`ctx->gpr[2]`（实际 TOC）与相关寄存器**，把"状态对象到底在哪"确认下来，
+再谈"它有没有被 open"。
+
+在那之前，**不要再基于 `0xED48A4` 下结论**（包括"从未 open"这条）。
