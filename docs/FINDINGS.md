@@ -7592,3 +7592,33 @@ sub_D50A0（每帧 poll）
 相关探针与实现都已入库（默认关闭，不影响可用基线）：
 `PAD_NIDDBG` / `PAD_LENIENT_SYNC` / `ID_FAKE_PAD_DEVICE` / `ID_WATCH_PADOBJ` /
 `ID_WATCH_PADGLOB` / `PS3_HLE_NIDDBG` / `PS3_HLE_FOLLOW`，以及 cellUsbd 的虚拟 DS3 + 延迟 attach。
+
+## 第二百零九轮（2026-12-10 23:4x）：状态设置函数也没被调用；新线索 = guest 的 `.ctors`
+
+两条实测：
+
+1. `PS3_CALLTRACE_TO=0x00429AD4`（把 libpad 状态推到 "2" 的函数）跑 30 秒 → **0 命中**；
+2. 全量静态扫描：libpad 模块（`0x42xxxx`）里那些函数**只被模块内部调用**，
+   游戏代码（`0x0Cxxxx`–`0x2Fxxxx`）从来没有直接调用它们；对外只通过一个 getter
+   thunk（`0x46EE68 → 0x428710`）。
+
+于是"谁把 `0xED48A4+0x34` 置成 2"在这个构建里**根本不存在**。
+
+### 新线索：guest 的静态构造器可能从未执行
+
+`EBOOT.elf` 的节表里有 `.ctors` / `.dtors`（ELFv1 的构造/析构数组），
+但 `ppu_loader.py` / `ppu_lifter.py` / 运行时里**没有任何处理它们的代码**
+（`grep ctors` 只有无关命中）。如果 guest 的 `.ctors` 从来没有被遍历执行过，那么
+**所有靠静态初始化建立的模块状态都会是 0** —— 包括 libpad 的状态对象。
+这能解释为什么这个对象"该是 2 却是 0、而且没有任何代码去写它"。
+
+### 下一轮第一步（便宜且判定性强）
+
+1. 用 IDA 读 `.ctors` 里登记的函数地址，看里面有没有 libpad 模块的初始化函数
+   （`0x428xxx`/`0x429xxx`），特别是有没有写 `+0x34` 的；
+2. 再看这些构造器在运行时**有没有被执行**：在 `ppu_loader` 里临时给
+   `.ctors` 里第一个函数加一行日志（或用 `PS3_CALLTRACE_TO=<ctor>` 追），
+   有/无就能定性；
+3. 如果确实没执行 → 在启动时按 ELFv1 语义**手动遍历 `.ctors`**（`__CTOR_LIST__`
+   以 `-1` 开头、以 0 结尾，元素是函数 OPD），用 `ps3_invoke_guest()` 逐个调用。
+   这可能一次性修好不止一个问题（任何依赖静态初始化的模块都会受益）。
