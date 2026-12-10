@@ -1,0 +1,58 @@
+diff --git a/libs/sync/cellSync.c b/libs/sync/cellSync.c
+index 0a0c854..ffe88bc 100644
+--- a/libs/sync/cellSync.c
++++ b/libs/sync/cellSync.c
+@@ -90,6 +90,16 @@ static int sync_cas(CellSyncMutex* m, uint32_t ea, uint32_t* expected, uint32_t
+ s32 cellSyncMutexInitialize(CellSyncMutex* mutex)
+ {
+     unsigned int _ea = (unsigned int)(uintptr_t)mutex;
++    /* PAD_LENIENT_SYNC=1: an EA below the first mapped page is not a sync
++     * object. Initial D's pad-subsystem init calls this import (NID
++     * 0x91F2B7B0) with the bare value 0x1C and treats anything other than
++     * success / 0x80012003 as "give up", which aborts the whole pad init and
++     * leaves the car without analog input. Returning success for such a call
++     * is a probe, not a fix: it answers "is this the only thing in the way".
++     * docs/FINDINGS.md round 201. */
++    { static int lenient = -1;
++      if (lenient < 0) lenient = getenv("PAD_LENIENT_SYNC") ? 1 : 0;
++      if (lenient && _ea < 0x10000u) return CELL_OK; }
+     mutex = GUEST_PTR(mutex, CellSyncMutex*);
+     if (!mutex)
+         return CELL_SYNC_ERROR_NULL_POINTER;
+@@ -152,8 +162,16 @@ s32 cellSyncMutexTryLock(CellSyncMutex* mutex)
+     uint32_t g   = sync_bswap32(raw);
+     uint16_t freed = (uint16_t)(g >> 16), order = (uint16_t)g;
+ 
+-    if (freed != order)                             /* someone holds it */
++    if (freed != order) {                           /* someone holds it */
++        /* Who holds it, and how often: a mutex left locked by a thread that will
++         * never run again turns every later TryLock into BUSY for ever, which
++         * looks exactly like "the title polls its pad and ignores it". */
++        static int _n = 0;
++        if (_n++ < 8)
++            fprintf(stderr, "[SYNC] TRYLOCK busy ea=0x%08X word=%08X tid=%lu%c",
++                    _ea, g, SYNC_TID(), 10);
+         return CELL_SYNC_ERROR_BUSY;
++    }
+ 
+     uint32_t ng = ((uint32_t)freed << 16) | (uint16_t)(order + 1);
+     if (sync_cas(mutex, _ea, &raw, sync_bswap32(ng))) {
+@@ -165,6 +183,18 @@ s32 cellSyncMutexTryLock(CellSyncMutex* mutex)
+ 
+ s32 cellSyncMutexUnlock(CellSyncMutex* mutex)
+ {
++    /* PAD_NIDDBG=1: Initial D's pad-subsystem init calls import stub 0x6CDFE0
++     * with the single value 0x1C and compares the result against 0x80012003
++     * (CELL_SYSMODULE_ERROR_ALREADY_LOADED). That stub is paired with this
++     * function in the import table, which cannot be what the title means: a
++     * sync mutex at EA 0x1C is nonsense. Log the call so the dispatch is
++     * visible (docs/FINDINGS.md 197/198). */
++    { static int d = -1;
++      if (d < 0) d = getenv("PAD_NIDDBG") ? 1 : 0;
++      if (d) { static int n = 0;
++        if (PS3_LOG_FIRST(n, 8))
++            fprintf(stderr, "[padnid] cellSyncMutexUnlock(ea=0x%08X)%c",
++                    (unsigned)(uintptr_t)mutex, 10); } }
+     unsigned int _ea = (unsigned int)(uintptr_t)mutex;
+     mutex = GUEST_PTR(mutex, CellSyncMutex*);
+     if (!mutex)

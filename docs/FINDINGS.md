@@ -7266,7 +7266,8 @@ cellSyncMutexUnlock**：紧随其后的 0x80012003 常数是 cellSysmodule 的�
 python ps3recomp	ools\ppu_loader.py work\eboot_jp\EBOOT.elf -o work\out_jp
 python ps3recomp	ools\ppu_lifter.py work\eboot_jp\EBOOT.elf ^
     --functions work\out_jp\EBOOT.functions.json ^
-    --hle-stubs work\out_jp\EBOOT.imports.json -o workecompiled -j 10
+    --hle-stubs work\out_jp\EBOOT.imports.json -o work
+ecompiled -j 10
 cmake --build portuild_rel -j 10
 ```
 
@@ -7276,3 +7277,56 @@ cmake --build portuild_rel -j 10
 - padobj 的槽是否出现 `-1`（init 副作用）。
 
 这一步是**机械的、可验证的**，而且能顺带消掉"两张盘映射混用"这一整类隐患。
+
+## 第二百零一轮（2026-12-10 20:2x）：干净重 lift 做完了，但它改变了行为 —— 保留做 A/B
+
+### 做了什么
+
+```bat
+python ps3recomp\tools\ppu_loader.py work\eboot_jp\EBOOT.elf -o work\out_jp   (重生成，279 条导入)
+python ps3recomp\tools\ppu_lifter.py work\eboot_jp\EBOOT.elf ^
+    --functions work\out_jp\EBOOT.functions.json ^
+    --hle-stubs work\out_jp\EBOOT.imports.json -o work\recompiled_new -j 10
+cmake --build port\build_rel -j 10
+```
+
+耗时：loader 几秒、lift **1 分 42 秒**（49896 个函数）、全量重编 ~4 分钟。
+
+新树里那两处争议 stub 确实变成了**日版**映射：
+
+```
+func_006CDFE0 -> ps3_hle_call(0x91F2B7B0)   /* cellSyncMutexUnlock */
+func_006CEFA0 -> ps3_hle_call(0x2AD091C6)   /* UCS2stoUTF8s */
+```
+
+（旧树里分别是亚版的 `0x5A59E258` cellSysmoduleIsLoaded 和 `0xD0E766FE` cellUsbdInit。）
+
+### 但换上日版树后，手柄子系统 init 连"被尝试"都没有了
+
+- 旧树（亚版映射）：`PS3_HLE_FOLLOW=5A59E258,1C` 能在 `lr=0x000D3540` 抓到
+  `IsLoaded(0x1C)` → 走 `LoadModule(0x1C)` 分支（日志里确实出现
+  `LoadModule(id=0x001C 'CELL_SYSMODULE_USBD')`），门 1 通过；门 2 落到
+  `cellUsbdInit`（我们未实现 → 假 CELL_OK）也通过；
+- 新树（日版映射）：`PS3_HLE_FOLLOW=91F2B7B0` 只在**正常 cellSync 调用**上触发
+  （`lr=0x0043C8BC`），`lr=0x000D3540` 那条**根本不出现** —— 说明
+  `sub_D4D50` 这次没被调用，输入管理器 init 在更早的地方就走了别的分支。
+
+额外的探针 `PAD_LENIENT_SYNC=1`（`cellSyncMutexUnlock` 对非法 EA 返回成功）
+在新树上也没有改变结果，padobj 依旧全 0、`_sys_heap_malloc` 依旧 0 次。
+
+### 结论与处置
+
+- 日版树"表上更干净"，但**改变了游戏行为**，而旧树能完整跑通（厂标→标题→菜单→比赛→结算、
+  音频正常）。不能在没做全量回归的情况下替换；
+- 已**回退到旧树**（`work/recompiled_jp` 保留日版 lift 供 A/B），强制重编后用
+  `cellResc adopted / cellPad Init / cellAudio Init` 三条日志确认回到可用基线。
+
+### 下一轮（A/B 计划）
+
+1. 用日版树跑一次完整流程（boot → 标题 → 菜单 → 进比赛），确认它是否也能跑通；
+   若不能，说明"亚版映射"在这几个 stub 上反而更接近本作的实际 SDK；
+2. 在**日版树**上跟一下输入管理器 init（`sub_D6994`）的前几次 HLE 调用
+   （`PS3_HLE_FOLLOW` 逐个跟），看它在哪一步与旧树分叉 —— 分叉点就是"这个版本真正需要的
+   那个导入语义"；
+3. 一旦定位到具体那一个 stub，就可以用 `port/stubs.cpp` 做**游戏级覆盖**
+   （只对本作生效，不动框架），这是最干净的收敛方式。
