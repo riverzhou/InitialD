@@ -46,3 +46,4 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0043-confirm-drops-held-direction.patch` | `cellPad.c`：确认键（○/✕）**新按下**的那一包把方向位清零（模拟轴回中），让“按住方向再按确认”也能选中高亮项 | 第 222 轮：`タイトル画面に戻りますか？` 选中 YES 后按住左再按 ○ 会被当成 NO；先松开再按 ○ 才回标题。加保护后“按住左 + ○”实测回到标题 |
 | `0044-xinput-ab-swap.patch` | `cellPad.c`：XInput 手柄默认 **A=○(確認)/B=✕(返回)**（`PAD_SWAP_AB=0` 恢复 PS3 位置布局） | 第 223 轮：用户日志里每次“按 ○”实际发出的是 `d1=0x4000`（CROSS=✕），游戏当然以 NO 关闭；Xbox 玩家按标签理解 A=确认 |
 | `0045-revert-ab-swap-rpcs3-layout.patch` | 撤销 `0044`：恢复 **RPCS3 同款布局** A=✕、B=○（用户要求与 RPCS3 保持一致，不做自定义交换） | 第 224 轮：RPCS3 默认 pad handler 就是 A=Cross、B=Circle；因此本作提示里的“○”在手柄上应 **按 B**，A 是取消 |
+| `0046-pad-raw-axis.patch` | `cellPad.c`：新增 `PAD_RAW_AXIS=1`，摇杆按 RPCS3 的线性映射（无死区、不把剩余行程重新拉满） | 第 225 轮：用户反馈手感与 RPCS3 不一致；默认路径有 7849 死区且重拉伸，小幅度更“冲” |

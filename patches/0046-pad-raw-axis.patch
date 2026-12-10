@@ -1,0 +1,24 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -414,6 +414,21 @@
+ 
+ static u8 pad_xinput_stick_to_u8(short raw, short deadzone)
+ {
++    /* PAD_RAW_AXIS=1: map the axis linearly the way RPCS3's default pad handler
++     * does -- no deadzone, no re-stretch of the remaining travel.  The stock
++     * path below removes a 7849 deadzone and than rescales the surviving range
++     * back to full 0..255, so a small deflection already produces a large
++     * steering value; players switching from RPCS3 notice exactly that. */
++    static int raw_mode = -1;
++    if (raw_mode < 0) { const char* e = getenv("PAD_RAW_AXIS");
++                        raw_mode = (e && e[0] && e[0] != '0') ? 1 : 0; }
++    if (raw_mode) {
++        int v = ((int)raw + 32768) * 255 / 65535;
++        if (v < 0) v = 0;
++        if (v > 255) v = 255;
++        return (u8)v;
++    }
++
+     float normalized;
+     if (raw > deadzone)
+         normalized = (float)(raw - deadzone) / (float)(32767 - deadzone);
