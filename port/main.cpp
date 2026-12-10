@@ -755,6 +755,14 @@ static DWORD WINAPI watchdog_thread(void*)
                * registration loop goes through) both bail out unless
                * state+0x34 == 2, and the loop needs state+0x2C > port.
                * docs/FINDINGS.md 194. */
+              /* Two different TOC slots point at "the libpad state": the game's
+               * own TOC (0x86A070) uses -0x11BC -> 0x868EB4, but the libpad
+               * module runs with its own TOC (0x879F9C), whose -0x11BC is
+               * 0x868DE0. Dump BOTH: whichever is non-zero/opened is the one
+               * the getter actually tests. */
+              { const unsigned st2 = rd(0x868DE0u);
+                fprintf(stderr, "[padobj] libpad(alt) st=0x%08X +2C=%08X +34=%08X%c",
+                        st2, st2 ? rd(st2 + 0x2C) : 0u, st2 ? rd(st2 + 0x34) : 0u, 10); }
               { const unsigned st = rd(0x868EB4u);
                 if (st) {
                     fprintf(stderr, "[padobj] libpad st=0x%08X +20=%08X +2C=%08X "
