@@ -8376,3 +8376,24 @@ RPCS3 的真实管线是：raw → `NormalizeStickInput` 归一化到 **±255** 
 配合 `ID_PERF_THREADS=1`：比赛时 ppu main ~110%，其中约 1/3 是 RSX 方法翻译，2/3 是游戏自身逻辑。
 → 即便把渲染翻译完全移到别的线程（真机 GPU 的异步模型），主线程最多也就快 ~35%（25fps → ~34fps），
   仍到不了 60；要 60 必须同时优化游戏自身的 PPU 代码。
+
+## 第二百三十九轮（2026-12-10 23:0x）：比赛里被采样的 720p surface 都是“上下颠倒”的 RT
+
+`LD_ALIAS_DBG=1` 打印纹理到 surface 的别名命中，比赛段稳定出现：
+
+```
+[alias-hit] tex 0x01E70000 fmt=0xA5 1280x720 -> surface[7]
+[alias-hit] tex 0x01730000 fmt=0xA5 1280x720 -> surface[11]
+[alias-hit] tex 0x02810000 512x256 -> surface[4]
+[alias-hit] tex 0x02250000 256x256 -> surface[6]
+[alias-hit] tex 0x02AF0000/0x02B65300 400x300 -> surface[9]/[10]
+```
+
+把 surface[11]（0x01730000）dump 出来（`surfv_11.png`）是**上下颠倒的完整场景**：
+路面在上、天空在下。这是 GCM render-to-texture 的正常朝向（采样时由 shader 翻转 V），
+说明主场景/反射是“先渲到 720p RT，再采样合成”。
+
+这解释了为什么后视镜和主画面“完全一致”：
+如果镜子的采样源和主画面是**同一块 RT**（surface[7] 或 [11]），两者当然一样。
+下一步：确认镜子 quad 采样的 offset 是 0x01E70000 还是 0x01730000，以及这两块 RT
+各自是用哪个相机渲染的（需要把两块 RT 的视图矩阵对比）。
