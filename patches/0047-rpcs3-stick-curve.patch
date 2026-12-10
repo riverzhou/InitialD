@@ -1,0 +1,95 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -412,36 +412,44 @@
+     return 0;
+ }
+ 
+-static u8 pad_xinput_stick_to_u8(short raw, short deadzone)
+-{
+-    /* PAD_RAW_AXIS=1: map the axis linearly the way RPCS3's default pad handler
+-     * does -- no deadzone, no re-stretch of the remaining travel.  The stock
+-     * path below removes a 7849 deadzone and than rescales the surviving range
+-     * back to full 0..255, so a small deflection already produces a large
+-     * steering value; players switching from RPCS3 notice exactly that. */
+-    static int raw_mode = -1;
+-    if (raw_mode < 0) { const char* e = getenv("PAD_RAW_AXIS");
+-                        raw_mode = (e && e[0] && e[0] != '0') ? 1 : 0; }
+-    if (raw_mode) {
+-        int v = ((int)raw + 32768) * 255 / 65535;
+-        if (v < 0) v = 0;
+-        if (v > 255) v = 255;
+-        return (u8)v;
+-    }
+-
+-    float normalized;
+-    if (raw > deadzone)
+-        normalized = (float)(raw - deadzone) / (float)(32767 - deadzone);
+-    else if (raw < -deadzone)
+-        normalized = (float)(raw + deadzone) / (float)(32767 - deadzone);
+-    else
+-        normalized = 0.0f;
+-
+-    /* Map -1.0..1.0 to 0..255 with center at 128 */
+-    int val = (int)(normalized * 127.0f) + 128;
+-    if (val < 0) val = 0;
+-    if (val > 255) val = 255;
+-    return (u8)val;
++/* Exact port of RPCS3's PadHandlerBase::NormalizeStickDeadzone + ConvertAxis
++ * (rpcs3/Emu/Io/PadHandler.cpp), with the XInput handler's defaults:
++ *   thumb_max      = 32767
++ *   deadzone       = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE = 7849
++ *   anti_deadzone  = 13% of thumb_max = 4259
++ * The deadzone is RADIAL (on the vector magnitude) and the travel beyond it is
++ * mapped from 13%..100% -- the anti-deadzone lift -- instead of being
++ * re-stretched from 0.  That is the curve RPCS3 players are used to; the old
++ * per-axis 7849 + full re-stretch made small deflections much stronger.
++ * Y is inverted by the caller (PS3 Y grows downwards). */
++static void pad_xinput_stick_to_u8(short rx, short ry, u8* out_x, u8* out_y)
++{
++    const float dz_max  = 32767.0f;
++    const float dz      = 7849.0f / dz_max;
++    const float anti_dz = 4259.0f / dz_max;
++
++    float x = (float)rx / 255.0f;
++    float y = (float)ry / 255.0f;
++    float mag = sqrtf(x * x + y * y);
++    if (mag > 1.0f) mag = 1.0f;
++
++    if (mag > 0.0f) {
++        float pos;
++        if (dz <= 0.0f || mag > dz)
++            pos = anti_dz + (1.0f - anti_dz) * ((mag - dz) / (1.0f - dz));
++        else
++            pos = anti_dz * (mag / dz);
++        const float scale = pos / mag;
++        x *= scale;
++        y *= scale;
++    }
++
++    int vx = (int)((x + 1.0f) * 127.5f);
++    int vy = (int)((y + 1.0f) * 127.5f);
++    if (vx < 0) vx = 0; else if (vx > 255) vx = 255;
++    if (vy < 0) vy = 0; else if (vy > 255) vy = 255;
++    *out_x = (u8)vx;
++    *out_y = (u8)vy;
+ }
+ 
+ /* XInputGetState on a slot with nothing plugged in costs about 140 us (2 us on
+@@ -507,10 +515,13 @@
+          * 128 (256 - x), NOT 255 - x: the latter turns a centered stick into 127,
+          * whose bits (0x7F) alias SELECT+START and can make the guest self-exit.
+          * (via sagemono, PR #42) */
+-        s_host_state[i].analog_lx = pad_xinput_stick_to_u8(gp->sThumbLX, PAD_STICK_DEADZONE);
+-        s_host_state[i].analog_ly = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbLY, PAD_STICK_DEADZONE));
+-        s_host_state[i].analog_rx = pad_xinput_stick_to_u8(gp->sThumbRX, PAD_STICK_DEADZONE);
+-        s_host_state[i].analog_ry = (u8)(256 - pad_xinput_stick_to_u8(gp->sThumbRY, PAD_STICK_DEADZONE));
++        { u8 lx, ly, rx, ry;
++          pad_xinput_stick_to_u8(gp->sThumbLX, gp->sThumbLY, &lx, &ly);
++          pad_xinput_stick_to_u8(gp->sThumbRX, gp->sThumbRY, &rx, &ry);
++          s_host_state[i].analog_lx = lx;
++          s_host_state[i].analog_ly = (u8)(255 - ly);   /* RPCS3: m_sticks[1] = 255 - ly */
++          s_host_state[i].analog_rx = rx;
++          s_host_state[i].analog_ry = (u8)(255 - ry); }
+ 
+         /* Triggers */
+         s_host_state[i].trigger_l2 = gp->bLeftTrigger;

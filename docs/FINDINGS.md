@@ -8169,3 +8169,24 @@ Xbox A = Cross (✕)     Xbox B = Circle (○)     X = Square     Y = Triangle
 默认路径先扣 7849 死区，再把剩余行程**重新拉满 0..255**，所以小幅度打方向就接近满舵；
 RPCS3 默认是**线性轴、无死区**。新增 `PAD_RAW_AXIS=1` 走线性映射（`(raw+32768)*255/65535`）。
 另外两条差异本来就有开关：`PAD_DPAD_TO_STICK=0` 关掉十字键→摇杆镜像。
+
+## 第二百二十六轮（2026-12-10 20:4x）：摇杆曲线按 RPCS3 原样复刻
+
+RPCS3 本地源码 `D:\GitHub\rpcs3` 里的实际实现（`rpcs3/Emu/Io/PadHandler.cpp`）：
+
+```cpp
+NormalizeStickDeadzone(x, y, deadzone, anti_deadzone):
+    X = x/255; Y = y/255; mag = min(|(X,Y)|, 1)
+    dz = deadzone/32767; anti = anti_deadzone/32767
+    if (mag > dz) pos = lerp(anti, 1, (mag-dz)/(1-dz))
+    else          pos = lerp(0, anti, mag/dz)
+    scale = pos/mag
+ConvertAxis(v) = (v + 1) * 127.5
+```
+XInput 默认：`thumb_max=32767`、`deadzone=7849`、`anti_deadzone=0.13*32767=4259`；
+Y 轴输出 `255 - ly`（PS3 Y 向下）。
+
+我们原来的实现是**逐轴**死区 7849 + 剩余行程重新拉满 0..255，小幅度更“冲”。
+本轮把 `pad_xinput_stick_to_u8` 换成上面的径向公式（含 anti-deadzone），默认生效；
+`PAD_RAW_AXIS` 取消。十字键→摇杆镜像保留（本作没有它就无法用十字键转向/选 YES-NO），
+但它只影响十字键，不影响摇杆曲线。
