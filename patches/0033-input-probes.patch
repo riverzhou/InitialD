@@ -1,0 +1,143 @@
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 341b710..9155804 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -24,6 +24,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <chrono>
+ #include <vector>
+ #include <atomic>
+ #ifdef _WIN32
+@@ -46,7 +47,10 @@
+ #include <sys/mman.h>   /* the guest-pointer trap reserves the low 4 GB */
+ #include <signal.h>
+ #include <unistd.h>
++
+ #endif
++
++unsigned g_id_input_obj = 0;   /* pad-manager object, captured in ps3_indirect_call */
+ extern "C" uint32_t ppu_prof_resolve_host(void* ra);
+ 
+ /* Resolve the GUEST function on the host stack (closest lifted entry below
+@@ -2811,6 +2815,81 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+ #endif
+     uint32_t addr = (uint32_t)ctx->ctr;
+     if (g_icall_target_set) { addr = g_icall_target; g_icall_target_set = 0; }
++    /* ID_INPUT_OBJ=1: the title's pad manager (guest 0x0D50A0) is entered via a
++     * vtable, so this is the cheap place to capture the object pointer it is
++     * handed. That object holds the game's own input state:
++     *   +0x130 pressed = mask & ~prev, +0x134 released, +0x138 current mask,
++     *   +0x140 processed mask, +0x13C ~mask
++     * With the pointer printed once, ID_WATCH_EA=<obj+0x120> makes every frame's
++     * mask visible -- the only way to tell "direction never reaches the game's
++     * state" from "it arrives and the consumer drops it". */
++    { static int s_io = -1;
++      if (s_io < 0) s_io = getenv("ID_INPUT_OBJ") ? 1 : 0;
++      if (addr == 0x000D50A0u) {
++          /* Remember the pad-manager object every frame: ID_WATCH_EA is fixed at
++           * launch, and the manager lives on the heap, so a hard-coded address
++           * may belong to something else after a restart. The watchdog dumps
++           * g_id_input_obj + 0x120 so the observation always follows the object. */
++          ::g_id_input_obj = (unsigned)ctx->gpr[3];
++          /* ID_FORCE_READY=1: probe, not a fix. The title's analog path sits
++           * behind two bytes it recomputes every frame -- +0x191 "controller
++           * ready" (a count of registered pad devices, 0 here because its pad
++           * subsystem never registers one) and +0x17C "analog mapping on". The
++           * poll below rebuilds the mask from them, so writing them HERE, right
++           * before the poll, is the only place a write survives long enough to
++           * be observed. Proves whether everything downstream of the gate is
++           * already correct (docs/FINDINGS.md round 193). */
++          { static int fr = -1;
++            if (fr < 0) fr = getenv("ID_FORCE_READY") ? 1 : 0;
++            if (fr && vm_base) {
++                const unsigned o = (unsigned)ctx->gpr[3];
++                /* Fake ONE registered pad device in the subsystem the flag is
++                 * recomputed from, so sub_D3E88() counts it (see FINDINGS 193):
++                 *   ptr = *(0x8667B0); base = ptr + 0x9A44
++                 *   base+4 bit0 = "initialised", base+12 = device count,
++                 *   slot0+0x1C = device id (!= -1), slot0+0x30 = type
++                 * Writing the flag itself is pointless: sub_D61B8 overwrites it
++                 * from this count inside the very poll that is about to run. */
++                auto rd = [](unsigned ea) {
++                    const unsigned char* q = (const unsigned char*)vm_base + ea;
++                    return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
++                           ((unsigned)q[2] << 8) | (unsigned)q[3];
++                };
++                auto wr = [](unsigned ea, unsigned v) {
++                    unsigned char* q = (unsigned char*)vm_base + ea;
++                    q[0] = (unsigned char)(v >> 24);
++                    q[1] = (unsigned char)(v >> 16);
++                    q[2] = (unsigned char)(v >> 8);
++                    q[3] = (unsigned char)v;
++                };
++                const unsigned g = rd(0x8667B0u);
++                if (g) {
++                    const unsigned base = g + 0x9A44u;
++                    wr(base + 4u, rd(base + 4u) | 1u);
++                    wr(base + 12u, 1u);
++                    wr(base + 0x1Cu, 0u);       /* slot0+28: device id 0 */
++                    wr(base + 0x30u, 0u);       /* slot0+48: type 0 */
++                }
++                vm_base[o + 0x191u] = 1;
++                vm_base[o + 0x17Cu] = 1;
++            } }
++      }
++      if (s_io && addr == 0x000D50A0u) {
++          /* Print every DISTINCT object, and re-print if the pointer changes:
++           * the title may switch to a second pad-manager instance when it goes
++           * from its front-end UI to the in-game screens, and that would explain
++           * why directions work in menus but not in a race. */
++          static uint32_t seen[8]; static int nseen;
++          const uint32_t r3v = (uint32_t)ctx->gpr[3];
++          int dup = 0;
++          for (int i = 0; i < nseen; i++) if (seen[i] == r3v) { dup = 1; break; }
++          if (!dup && nseen < 8) {
++              seen[nseen++] = r3v;
++              fprintf(stderr, "[inputobj] #%d 0x0D50A0 r3=0x%08X (state at 0x%08X)%c",
++                      nseen, r3v, r3v + 0x120u, 10);
++              fflush(stderr);
++          } } }
++
+     /* PS3_CALLTRACE=N: log the first N indirect calls (target + r3/r4) --
+      * generic visibility into vtable/callback dispatch (e.g. which job body a
+      * JobManager worker runs). */
+@@ -2834,6 +2913,37 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
+       if (only_to == -2) { const char* e = getenv("PS3_CALLTRACE_TO");
+                            only_to = e ? (int64_t)strtoul(e, 0, 16) : -1; }
+       if (only_to >= 0 && addr != (uint32_t)only_to) goto skip_calltrace;
++      /* PS3_CALLTRACE_RANGE=<lo>:<hi> (hex): only calls landing inside a range.
++       *
++       * Why a range and not TO: the CRI job dispatcher is a jump table -- each
++       * case is its own entry point inside one block, and callers `bctr` into
++       * it, so the interesting target is "somewhere in this block", not one
++       * address. This check is two integer compares placed BEFORE the
++       * guest-backtrace filter, which costs a full host stack walk per indirect
++       * call and dropped the title to 3 fps. */
++      static int64_t only_lo = -2, only_hi = -2;
++      if (only_lo == -2) { const char* e = getenv("PS3_CALLTRACE_RANGE");
++                           if (e && *e) { char* end = 0;
++                               only_lo = (int64_t)strtoull(e, &end, 16);
++                               only_hi = (end && *end == ':') ? (int64_t)strtoull(end + 1, 0, 16)
++                                                              : only_lo + 0x1000; }
++                           else { only_lo = -1; only_hi = -1; } }
++      if (only_lo >= 0 && ((int64_t)addr < only_lo || (int64_t)addr >= only_hi))
++          goto skip_calltrace;
++      /* PS3_CALLTRACE_AFTER=<seconds>: start recording only once the process has
++       * been up that long. An unfiltered trace spends its whole budget on boot,
++       * and the interesting dispatch only starts when the movie scene does. */
++      static int64_t only_after = -2;
++      if (only_after == -2) { const char* e = getenv("PS3_CALLTRACE_AFTER");
++                              only_after = e ? (int64_t)atol(e) * 1000 : 0; }
++      if (only_after > 0) {
++          static unsigned long long t0 = 0;
++          const unsigned long long nowms = (unsigned long long)
++              std::chrono::duration_cast<std::chrono::milliseconds>(
++                  std::chrono::steady_clock::now().time_since_epoch()).count();
++          if (!t0) t0 = nowms;
++          if (nowms - t0 < (unsigned long long)only_after) goto skip_calltrace;
++      }
+       static int64_t only_from = -2;
+       if (only_from == -2) { const char* e = getenv("PS3_CALLTRACE_FROM");
+                              only_from = e ? (int64_t)strtoul(e, 0, 16) : -1; }
