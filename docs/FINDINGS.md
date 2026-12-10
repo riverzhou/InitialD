@@ -6487,3 +6487,31 @@ frame_001591  msg=50.6  highlight=153.7
 代价是 1 帧延迟）。若无竞争，闪烁应消失；若仍闪，则是游戏自己在闪。
 
 （本轮也确认 `RESC_FLIP_COALESCE` 从未触发，双 flip 这条已排除。）
+
+## 第一百七十九轮（2026-12-10 14:35）：双 flip 确实存在（4–6 ms），合并已生效但仍有残留
+
+重新看日志（这次看对了文件），`RESC_FLIP_COALESCE` **确实触发**：
+
+```
+[cellResc] coalesced a second flip 6.12 ms after the last present
+[cellResc] coalesced a second flip 5.32 ms after the last present
+[cellResc] coalesced a second flip 5.02 ms after the last present
+[cellResc] coalesced a second flip 4.75 ms after the last present
+[cellResc] coalesced a second flip 4.00 ms after the last present
+```
+
+所以本作**确实存在同一 vblank 内的第二次 flip（4–6 ms 间隔）**，合并逻辑把它们挡住了
+（上一轮"从未触发"的结论是看错了日志文件，已纠正）。
+
+但**合并之后仍有单帧掉字**（消息窗 50.6 → 35.3 → 50.6 那次是在合并默认开启时测到的）。
+
+### 结构上的原因
+
+`cellResc SetSrc(index=0)` 被调用 3362 次，**始终是同一块 0xA50000，只有一个显示缓冲**。
+呈现线程在 vsync tick 时读这块 surface 上屏，而 guest 线程**同时**已经在画下一帧——
+单缓冲 + 跨线程读写，天然会偶发"读到画了一半的帧"。
+
+### 正解（下一步）
+
+**在 flip 发生时把 surface 拷一份快照**（3.6 MB memcpy，代价可接受），呈现线程只读快照。
+这样呈现的永远是"flip 那一刻已完成的帧"，从结构上消除这类单帧缺损。
