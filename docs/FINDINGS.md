@@ -7071,3 +7071,58 @@ stub 0x6CEFA0 -> library cellL10n, NID 0x2AD091C6 -> 我们注册成 UCS2stoUTF8
    就会整体错位。
 3. 判据：`0x6CEFA0` 的真实身份应该是"无参、返回 0 = 成功"的固件调用（`cellSysutilCheckCallback`
    这类）。对上了，手柄初始化就能往下走。
+
+## 第一百九十七轮（2026-12-10 18:0x）：把门定位到两条指令，且调用被分派到了 cellSync
+
+### 门就是这个函数
+
+```asm
+0x000D352C  li   r3, 0x1C            ; 只有一个参数：28
+0x000D353C  bl   sub_6CDFE0          ; 导入 stub
+0x000D3544  lis  r0, -0x7FFF
+0x000D354C  ori  r0, r0, 0x2003      ; r0 = 0xFFFFFFFF80012003  ← cellSysmodule「已加载」
+0x000D3550  li   r3, 0x1C
+0x000D3554  cmpw cr7, r9, r0
+0x000D3558  bne  loc_D3568           ; 不是"已加载"就带着返回值返回
+0x000D355C  bl   sub_6CDFC0          ; 是"已加载"→ 再调另一个 stub(28)，用它的返回值
+```
+
+`sub_D352C()` 必须返回 0，`sub_D4D50` 才会继续走到 `sub_46EE98`（libpad open）。
+实测 `_sys_heap_malloc` 一次都没被调用 ⇒ open 没进去 ⇒ **`sub_D352C()` 返回了非 0**。
+
+### 问题：`sub_6CDFE0` 落在 cellSync 上
+
+`work/out_jp/EBOOT.imports.json` 里这个 stub 的配对是：
+
+```
+stub 0x6CDF80  cellSysmodule 0x112A5EE9   (= cellSysmoduleUnloadModule, 名字哈希核对一致)
+stub 0x6CDFA0  cellSysmodule 0x32267A31   (= cellSysmoduleLoadModule,   一致)
+stub 0x6CDFC0  cellSysmodule 0x5A59E258
+stub 0x6CDFE0  cellSync      0x91F2B7B0   (= cellSyncMutexUnlock,       一致)
+```
+
+也就是：**pad init 把 28 当作"模块 id"传给了一个 `cellSyncMutexUnlock`**。
+我们这边的 `cellSyncMutexUnlock(0x1C)` 走 `GUEST_PTR` 判空 → 返回 `CELL_SYNC_ERROR_*`（非 0）
+→ pad 子系统初始化直接中止 → 设备数 0 → `+0x191` 0 → 模拟量/方向全 0。
+
+而在真机上 `cellSyncMutexUnlock(28)` 同样会失败，所以**这个 stub 的真实身份几乎肯定不是
+cellSyncMutexUnlock**：紧随其后的 0x80012003 常数是 cellSysmodule 的错误码
+（`CELL_SYSMODULE_ERROR_ALREADY_LOADED`），说明游戏期待的是 `cellSysmoduleLoadModule(id)`。
+
+### 现在只剩两种可能（下一轮二选一验证）
+
+1. **`EBOOT.imports.json` 的 stub↔NID 配对错位**（至少这一段）：loader 从
+   `.lib.stub` 取 stub 地址、从 `.rodata.sceNid` 按顺序取 NID，两者的顺序/分组如果对不上，
+   就会出现"某几个 stub 名字张冠李戴"。验证方式：直接解析 ELF 的两张表比长度与顺序
+   （`.lib.stub` 的 `stub_header` 里有 `num_stubs` / `num_funcs`，可与 sceNid 段大小对照）。
+2. **游戏自己就把 28 当成 cellSync 对象在用**：那我们只需要让 `cellSyncMutexUnlock`
+   对"未初始化/非法 EA"返回 **0** 而不是错误码，pad init 就能继续。
+   （这条改动很小，但语义上不干净 —— 只在确认 1 不成立时做。）
+
+### 这轮还确认的事
+
+- `sysPrxForUser` 的 24 个导入 NID 与 RPCS3 的官方名字表**逐一核对，0 处不一致**
+  （`0x35168520=_sys_heap_malloc`、`0xB2FCF2C8=_sys_heap_create_heap` 都对）。
+  所以此前的"sysPrxForUser 错位"怀疑可以撤销。
+- `0x91F2B7B0 = cellSyncMutexUnlock`、`0x32267A31 = cellSysmoduleLoadModule` 都是
+  用与固件一致的 SHA1 名字哈希复算出来的，名字表可信；可疑的是**stub 配对**。
