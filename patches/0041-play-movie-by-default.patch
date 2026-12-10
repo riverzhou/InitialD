@@ -1,0 +1,63 @@
+--- a/libs/filesystem/cellFs.c
++++ b/libs/filesystem/cellFs.c
+@@ -447,18 +447,21 @@
+     if (!path || !fd)
+         return CELL_EFAULT;
+ 
+-    /* ID_SKIP_MOVIE=1 (default): redirect every movie open to an EMPTY file.
++    /* Movie playback is ON by default: the Sofdec intro decodes and renders
++     * correctly (2026-12-10, measured frame by frame -- cavia logo, the
++     * "原作 しげの秀一" title card, the AE86/FD shots). It used to be skipped
++     * because the decode path looked dead, but the real reason the last tests
++     * read nothing was ID_SKIP_OPENING's auto-START: the opening was skipped
++     * the moment the file opened.
+      *
+-     * Hiding the file does not work -- the title keeps waiting for the playback
+-     * it asked for and the screen stays black (measured by the user). An empty
+-     * file does: the Sofdec reader gets EOF on its first read, ends the stream
+-     * and the title moves on to the next state. The redirect only changes which
+-     * host path this open resolves to; the game's data is untouched.
+-     * ID_SKIP_MOVIE=0 restores real playback. */
++     * ID_SKIP_MOVIE=1 redirects every movie open to an EMPTY file for fast
++     * boot/iteration. Hiding the file does not work (the title keeps waiting
++     * for the playback it asked for); an empty file makes the Sofdec reader
++     * hit EOF on its first read, end the stream and move on. */
+     static int skip_movie = -1;
+     if (skip_movie < 0) {
+         const char* e = getenv("ID_SKIP_MOVIE");
+-        skip_movie = (e && e[0] == '0') ? 0 : 1;
++        skip_movie = (e && e[0] != '0') ? 1 : 0;
+     }
+ 
+     char host_path[CELL_FS_MAX_FS_PATH_LENGTH];
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1083,13 +1083,12 @@
+     }
+ skip_inject: ;
+ 
+-    /* ID_SKIP_OPENING (default on): this title's opening movie cannot be
+-     * decoded by the port yet -- the CRI/Sofdec SPU task waits on a control
+-     * block the PPU side never advances (docs/FINDINGS.md). The game ships its
+-     * own skip: pressing START during the movie scene leaves it through the
+-     * normal scene transition, which lands on the title menu with working
+-     * rendering, sound and input. So while the guest has movie.sfd open, pulse
+-     * START.
++    /* ID_SKIP_OPENING (default OFF since 2026-12-10): pulse START while the
++     * guest has movie.sfd open, which uses the game's own skip and lands on the
++     * title menu. The opening now plays correctly, so this is opt-in
++     * (ID_SKIP_OPENING=1) for fast boot/iteration.  Turning it on by default
++     * was also what hid the movie from every previous "does it play?" test:
++     * the START pulse skipped it before the first read.
+      *
+      * Scope: exactly the lifetime of that file descriptor. cellFsClose clears
+      * it, so a START press cannot survive into the menu and press something
+@@ -1099,7 +1098,7 @@
+      * a fresh press, and a permanently held button reads as "already down". */
+     { static int s_skip = -1;
+       if (s_skip < 0) { const char* e = getenv("ID_SKIP_OPENING");
+-                        s_skip = (e && e[0] == '0') ? 0 : 1; }
++                        s_skip = (e && e[0] && e[0] != '0') ? 1 : 0; }
+       extern int g_id_movie_fd;
+       extern unsigned long long g_id_movie_open_ms;
+       if (s_skip && g_id_movie_fd >= 0 && port_no < PAD_MAX_HOST_PORTS) {

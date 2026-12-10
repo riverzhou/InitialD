@@ -8012,3 +8012,47 @@ int8_t func_004DAD04(void) {
 - `cellPad.c`：**键盘从"无手柄才轮询"改成"始终合并"**（`pad_poll_keyboard(merge)`）。
   之前插着手柄时方向键完全不读，和"方向键无效"的现象一模一样。
 - 新增 `tools/box_probe.py`（金框判据 + 无摇杆字段注入）与 `tools/race_dpad.py`（进比赛测十字键）。
+
+## 第二百二十轮（2026-12-10 18:0x）：**片头动画其实一直是好的** —— 是默认的“自动跳过”把它藏了
+
+### 结论
+
+`ID_SKIP_MOVIE=0` **并且** `ID_SKIP_OPENING=0` 时，片头完整播放并走到标题：
+
+```
+frame  300  cavia 厂标
+frame  900  「原作 しげの秀一／講談社 週刊ヤングマガジン連載」标题卡
+frame 1000  AE86 车尾特写
+frame 1590  夜间漂移镜头（AE86 / FD）
+frame 2600  标题画面（頭文字D EXTREME STAGE）
+```
+
+截图：`work/shots/movie_0900.png`、`work/shots/full_last.png`（夜跑）、
+`work/shots/full2_2600.png`（标题）。
+
+### 为什么之前所有“影片不播”的结论都错了
+
+`patch 0027` 加了 **`ID_SKIP_OPENING`（默认开）**：只要 `g_id_movie_fd >= 0`，
+每 1.5 秒脉冲一次 START，用游戏自己的跳过功能离开影片场景。于是：
+
+```
+cellFsOpen(movie.sfd) -> fd 150，g_id_movie_fd 发布
+   -> 同一帧 ID_SKIP_OPENING 注入 START
+   -> 游戏立刻跳过影片场景
+   -> fd 150 一次 read 都没有（这就是“打开后不读”的真相）
+```
+
+之前每次“打开 `ID_SKIP_MOVIE=0` 看看能不能播”都**没有同时关 `ID_SKIP_OPENING`**，
+所以看到的永远是“打开、零读取、黑屏”。第 111–121 轮基于这个现象的
+“CRI/Sofdec 解码器卡死”判断需要作废：解码器没卡，是输入注入把片子跳了。
+
+### 修改（`patches/0041`）
+
+- `cellFs.c`：`ID_SKIP_MOVIE` 默认 **0**（播放）；只有显式 `=1` 才把影片重定向到空文件
+  （快速迭代用）。
+- `cellPad.c`：`ID_SKIP_OPENING` 默认 **0**（不自动按 START）；显式 `=1` 才跳过。
+
+### 已知口径
+
+片头目前是**能播但比真机慢**：解码是 PPU+SPU 软件 Sofdec，live-draw 下 20–30 fps，
+整段片头墙钟时间约 100 秒。要“按原速播”需要继续提帧率，不是解码正确性问题。
