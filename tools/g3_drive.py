@@ -214,6 +214,8 @@ def start_game():
         'set LD_FRAME_DUMP=' + OUT,
         'set LD_FRAME_DUMP_EVERY=30',
         'set LD_FRAME_DUMP_GATE=' + GATE,
+        'set LD_SURF_DUMP=' + os.path.join(ROOT, 'work', 'outs', 'surf'),
+        'set LD_SURF_DUMP_GATE=' + os.path.join(ROOT, 'work', 'surfgate'),
         'start /b "" "' + exe + '" work' + os.sep + 'eboot_jp' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
     ]
@@ -244,12 +246,45 @@ def _corrupt(path):
         return True
 
 
-def snapshot(tag, tries=5):
-    """Grab the game window without touching focus, cropped to 1280x720.
+SURF_DIR = os.path.join(ROOT, 'work', 'outs', 'surf')
+SURF_GATE = os.path.join(ROOT, 'work', 'surfgate')
 
-    capture_window.ps1 calls SetForegroundWindow, and the user asked not to steal
-    focus, so this uses the PrintWindow variant. Corrupted captures are retried.
+
+def _surface_shot(tag):
+    """Capture through LD_SURF_DUMP: touch the gate, every live surface is
+    written once, and surface 01 (0xA50000) is the clean presented frame.
+
+    This works during a race, where PrintWindow returns green noise and the flip
+    dumper stops writing entirely -- so it is the primary capture now.
     """
+    try:
+        open(SURF_GATE, 'w').close()
+    except Exception:
+        return None
+    time.sleep(0.25)
+    try:
+        os.remove(SURF_GATE)
+    except OSError:
+        pass
+    fs = glob.glob(os.path.join(SURF_DIR, '*surf_01_00A50000_1280x720.ppm'))
+    if not fs:
+        return None
+    fs.sort(key=lambda p: os.path.getmtime(p))
+    dst = os.path.join(SHOTS, 'snap_%s.png' % tag)
+    try:
+        im = Image.open(fs[-1]).convert('RGB')
+        im.save(dst)
+    except Exception:
+        return None
+    return dst
+
+
+def snapshot(tag, tries=5):
+    """Live frame for the driver's decisions: surface dump first, PrintWindow as
+    a fallback (focus-free). Corrupted captures are retried."""
+    p = _surface_shot(tag)
+    if p and not _corrupt(p):
+        return p
     dst = os.path.join(SHOTS, 'snap_%s.png' % tag)
     for k in range(tries):
         raw = os.path.join(SHOTS, 'snap_%s_%d_000s.png' % (tag, k))
