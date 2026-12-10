@@ -665,16 +665,75 @@ static DWORD WINAPI watchdog_thread(void*)
           if (wi < 0) wi = getenv("ID_WATCH_INPUT") ? 1 : 0;
           if (wi && g_id_input_obj) {
               const unsigned ea = g_id_input_obj + 0x120u;
+              /* 128 bytes, i.e. up to object+0x19F: the controller-ready gate
+               * that decides whether d-pad/stick become direction bits at all
+               * lives at +0x191 (see docs/FINDINGS.md 182), 18 bytes past the
+               * 96 this used to print. */
               fprintf(stderr, "[inp] ea=0x%08X:", ea);
-              for (int i = 0; i < 96; i += 4) {
+              for (int i = 0; i < 128; i += 4) {
                   const unsigned char* q = vm_base + ea + i;
                   fprintf(stderr, " %08X",
                           ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
                           ((unsigned)q[2] << 8) | (unsigned)q[3]);
               }
-              fprintf(stderr, "%c", 10);
-              fflush(stderr);
+              /* The four numbers that decide the input question, decoded, so a
+               * menu-vs-race comparison is a grep and not an offset exercise:
+               *   pressed(+0x130) current(+0x138) repeat(+0x140)
+               *   stick bytes(+0x144..146) device mask(+0x178) ready(+0x191)
+               *   analog-mode(+0x17C)                                             */
+              { const unsigned char* b = vm_base + g_id_input_obj;
+                auto w32 = [&](unsigned off) {
+                    const unsigned char* q = b + off;
+                    return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                           ((unsigned)q[2] << 8) | (unsigned)q[3];
+                };
+                fprintf(stderr, "[inp] pressed=%08X cur=%08X rep=%08X dev=%08X "
+                        "an0=%02X an1=%02X an2=%02X ready=%02X analog=%02X%c",
+                        w32(0x130), w32(0x138), w32(0x140), w32(0x178),
+                        (unsigned)b[0x144], (unsigned)b[0x145], (unsigned)b[0x146],
+                        (unsigned)b[0x191], (unsigned)b[0x17C], 10);
+                fflush(stderr); }
           } }
+
+        /* ID_FORCE_READY=1: diagnostic only. Sets the two gate bytes the
+         * analog path in front of it (manager+0x191 "controller ready" and
+         * manager+0x17C "analog mapping on") so the rest of the chain can be
+         * observed without first fixing the pad-subsystem registration.
+         * This is a probe, not a fix: it writes guest state every tick. */
+        { static int fr = -1;
+          if (fr < 0) fr = getenv("ID_FORCE_READY") ? 1 : 0;
+          if (fr && g_id_input_obj && vm_base) {
+              vm_base[g_id_input_obj + 0x191u] = 1;
+              vm_base[g_id_input_obj + 0x17Cu] = 1;
+          } }
+
+        /* ID_WATCH_PADOBJ=1: the pad subsystem object the "controller ready"
+         * gate is computed from (docs/FINDINGS.md 193): TOC-0x38C0 holds a
+         * pointer, +0x9A44 into it is an array of four 80-byte device slots,
+         * and sub_D3E88() counts the slots that are occupied and whose type is
+         * not 17/18. That count is what makes +0x191 non-zero, and +0x191 is
+         * the gate in front of the analog stick bytes the car reads. */
+        { static int pj = -1;
+          if (pj < 0) pj = getenv("ID_WATCH_PADOBJ") ? 1 : 0;
+          if (pj) {
+              auto rd = [](unsigned ea) {
+                  const unsigned char* q = vm_base + ea;
+                  return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                         ((unsigned)q[2] << 8) | (unsigned)q[3];
+              };
+              const unsigned g = rd(0x8667B0u);
+              if (g) {
+                  const unsigned base = g + 0x9A44u;
+                  fprintf(stderr, "[padobj] base=0x%08X hdr:", base);
+                  for (int i = 0; i < 8; i++) fprintf(stderr, " %08X", rd(base + i * 4));
+                  for (int sl = 0; sl < 4; sl++) {
+                      const unsigned o = base + (unsigned)sl * 80u;
+                      fprintf(stderr, " | slot%d port=%08X cnt=%d id=%08X type=%08X",
+                              sl, rd(o + 4), (int)rd(o + 12), rd(o + 28), rd(o + 48));
+                  }
+                  fprintf(stderr, "%c", 10);
+                  fflush(stderr);
+              } } }
 
         { static const char* se = (const char*)-1;
           if (se == (const char*)-1) se = getenv("ID_SCAN");

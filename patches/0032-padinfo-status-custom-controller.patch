@@ -1,0 +1,469 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index ab241cf..e2d92e5 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -855,6 +855,7 @@ s32 cellPadEnd(void)
+ {
+     printf("[cellPad] End()\n");
+ 
++
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+@@ -880,10 +881,101 @@ void cellPad_poll(void)
+  * were fixed.) These used to be redeclared here with a 64-bit address
+  * parameter, which conflicts with the header now that it is included. */
+ 
++/* cellPadGetRawData (NID 0x3F797DFF) — the unprocessed twin of cellPadGetData.
++ *
++ * The title imports it (RPCS3's loader log shows the same stub 0x6ce340 bound
++ * to 0x3f797dff) and CALLS it from guest 0x2A841C. There is no handler for it
++ * anywhere in this tree, so the runtime answered CELL_OK and left the caller's
++ * buffer untouched -- the caller then reads whatever was there before (zeros on
++ * first use). CellPadData is the same structure, so filling it from the same
++ * source is the honest implementation; menu input reaches us through
++ * cellPadGetData, and anything reading raw data got nothing at all. */
++s32 cellPadGetRawData(u32 port_no, CellPadData* data_guest)
++{
++    /* PAD_NIDDBG=1: Initial D calls the import stub 0x6CE340 (NID 0x3F797DFF)
++     * from three sites, and all three pass a single pointer to a GLOBAL buffer
++     * -- the shape of cellPadGetInfo, not of cellPadGetRawData(port, data).
++     * This line settles which one the guest really reaches. */
++    { static int d = -1;
++      if (d < 0) d = getenv("PAD_NIDDBG") ? 1 : 0;
++      if (d) { static int n = 0;
++        if (PS3_LOG_FIRST(n, 8))
++            fprintf(stderr, "[padnid] GetRawData(port=0x%08X data=0x%08X)%c",
++                    port_no, (unsigned)(uintptr_t)data_guest, 10); } }
++    return cellPadGetData(port_no, data_guest);
++}
++
+ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+ {
++    /* PAD_EA=1: print the guest EA the title hands us. That EA IS the title's
++     * own buffer -- if it is a fixed global, the input state the game sees is
++     * exactly this memory and can be watched with ID_WATCH_EA while keys are
++     * pressed. */
++    { static int s_ea = -1; static int n;
++      if (s_ea < 0) s_ea = getenv("PAD_EA") ? 1 : 0;
++      if (s_ea) {
++          static uint32_t seen[16]; static int nseen2;
++          const uint32_t ea2 = (uint32_t)(uintptr_t)data_guest;
++          int dup = 0;
++          for (int i = 0; i < nseen2; i++) if (seen[i] == ea2) { dup = 1; break; }
++          if (!dup && nseen2 < 16) {
++              seen[nseen2++] = ea2;
++              fprintf(stderr, "[padea] #%d data_guest=0x%08X%c", nseen2, ea2, 10);
++          }
++      } }
++
++    /* PAD_CALLER=1: print the guest function that polls the pad, once per
++     * distinct caller. Menus respond to directions while the race and the
++     * name-confirm box do not; if those screens read the pad from a DIFFERENT
++     * guest function, that function is the one to decompile -- and it may well
++     * read a field we never fill. */
++    { static int s_caller = -1; static char seen[16][64]; static int nseen;
++      if (s_caller < 0) s_caller = getenv("PAD_CALLER") ? 1 : 0;
++      if (s_caller) {
++          extern void ppu_guest_caller(char* out, size_t n);
++          char who[64] = "?"; ppu_guest_caller(who, sizeof who);
++          int dup = 0;
++          for (int i = 0; i < nseen; i++) if (!strcmp(seen[i], who)) { dup = 1; break; }
++          /* The immediate caller is always the HLE trampoline, so also sample
++           * the full host stack every 20 s: that is what names the guest
++           * subsystem polling the pad at each screen. */
++          { static unsigned long long t0; const unsigned long long now = GetTickCount64();
++            if (!t0) t0 = now;
++            static int n;
++            if (now - t0 >= 20000ull * (unsigned)(n + 1) && n < 20) {
++                n++;
++                extern void ydkj_host_bt(const char* tag);
++                ydkj_host_bt("padbt");
++            } }
++          if (!dup && nseen < 16) {
++              memset(seen[nseen], 0, sizeof seen[nseen]);
++              strncpy(seen[nseen], who, sizeof seen[nseen] - 1);
++              nseen++;
++              fprintf(stderr, "[padcaller] %s (port %u)%c", who, port_no, 10);
++          } } }
+     { static int _once = 0;
+       if (!_once++) printf("[cellPad] GetData polling begins (port %u)\n", port_no); }
++    /* PAD_RATE=1: guest pad polls in 5-second buckets (port 0 only).
++     * The name-confirm box ignores every injected input, while the menu right
++     * before it moves on the same injections. First question: does the box poll
++     * the pad at all? A zero rate while it is up means its input comes from
++     * somewhere else and the search moves there (FINDINGS round 129). */
++    { static int s_rate = -1; static unsigned n; static unsigned long long t0;
++      static unsigned nport[8];
++      if (s_rate < 0) s_rate = getenv("PAD_RATE") ? 1 : 0;
++      if (s_rate) {
++          const unsigned long long now = GetTickCount64();
++          if (!t0) t0 = now;
++          if (port_no < 8) nport[port_no]++;
++          n++;
++          if (now - t0 >= 5000ull) {
++              fprintf(stderr, "[padrate] %u polls in %llums; ports %u/%u/%u/%u/%u/%u/%u/%u%c",
++                      n, now - t0,
++                      nport[0], nport[1], nport[2], nport[3],
++                      nport[4], nport[5], nport[6], nport[7], 10);
++              n = 0; t0 = now;
++              for (int q = 0; q < 8; q++) nport[q] = 0;
++          } } }
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+@@ -948,6 +1040,33 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+     }
+ skip_inject: ;
+ 
++    /* ID_SKIP_OPENING (default on): this title's opening movie cannot be
++     * decoded by the port yet -- the CRI/Sofdec SPU task waits on a control
++     * block the PPU side never advances (docs/FINDINGS.md). The game ships its
++     * own skip: pressing START during the movie scene leaves it through the
++     * normal scene transition, which lands on the title menu with working
++     * rendering, sound and input. So while the guest has movie.sfd open, pulse
++     * START.
++     *
++     * Scope: exactly the lifetime of that file descriptor. cellFsClose clears
++     * it, so a START press cannot survive into the menu and press something
++     * there. A hard 25 s cap covers a guest that leaves the file open.
++     *
++     * It is a PULSE (300 ms down, 1200 ms up), not a hold: the title looks for
++     * a fresh press, and a permanently held button reads as "already down". */
++    { static int s_skip = -1;
++      if (s_skip < 0) { const char* e = getenv("ID_SKIP_OPENING");
++                        s_skip = (e && e[0] == '0') ? 0 : 1; }
++      extern int g_id_movie_fd;
++      extern unsigned long long g_id_movie_open_ms;
++      if (s_skip && g_id_movie_fd >= 0 && port_no < PAD_MAX_HOST_PORTS) {
++          const unsigned long long el = GetTickCount64() - g_id_movie_open_ms;
++          if (el < 25000ull && (el % 1500ull) < 300ull) {
++              s_host_state[port_no].buttons |= 0x0008u;   /* CELL_PAD_CTRL_START */
++              s_host_state[port_no].connected = 1;
++          }
++      } }
++
+     if (port_no >= PAD_MAX_HOST_PORTS || (!s_host_state[port_no].connected && port_no != 0)) {
+         goto emit;   /* data stays zeroed -> len=0 */
+     }
+@@ -1068,6 +1187,10 @@ skip_inject: ;
+      *   echo 0x0040 4 > pad.txt  # DOWN for 4 reports (menus auto-repeat a
+      *                            # long hold; the default is 40)
+      */
++    static unsigned char s_file_lx = 128, s_file_ly = 128;
++    static unsigned char s_file_rx = 128, s_file_ry = 128;
++    static int s_file_rstick = 0;
++    static int s_file_stick = 0;
+     { static int s_pf = -1; static char pf_path[512];
+       static unsigned held_mask = 0; static int held_n = 0;
+       if (s_pf < 0) { const char* e = getenv("PAD_FILE");
+@@ -1082,6 +1205,34 @@ skip_inject: ;
+                       char* rest;
+                       unsigned m = (unsigned)strtoul(buf, &rest, 0);
+                       int n = (int)strtol(rest, 0, 0);
++                      /* Optional third/fourth numbers: "mask count lx ly".
++                       * PAD_STICK/PAD_SWEEP are fixed at launch, so accelerating
++                       * (left stick UP -- this title's throttle) and steering
++                       * (left stick X) could never happen together. */
++                      { char* r2 = rest;
++                        (void)strtol(r2, &r2, 0);          /* skip the count */
++                        long v1 = strtol(r2, &r2, 0);
++                        long v2 = strtol(r2, &r2, 0);
++                        /* Optional 5th/6th numbers set the RIGHT stick too:
++                         * "mask hold lx ly rx ry". Some titles put the
++                         * throttle on the right stick, and PAD_STICK is fixed
++                         * at launch, so this is the only way to test it while
++                         * still navigating menus with the left stick. */
++                        { char* r3p = r2;
++                          long w1 = strtol(r3p, &r3p, 0);
++                          long w2 = strtol(r3p, &r3p, 0);
++                          if (r3p != r2 && w1 >= 0 && w1 <= 255 && w2 >= 0 && w2 <= 255) {
++                              s_file_rx = (unsigned char)w1;
++                              s_file_ry = (unsigned char)w2;
++                              s_file_rstick = 1;
++                          } else {
++                              s_file_rstick = 0;
++                          } }
++                        const int has_stick = (r2 != rest) && v1 >= 0 && v1 <= 255 &&
++                                              v2 >= 0 && v2 <= 255;
++                        s_file_lx = has_stick ? (unsigned char)v1 : 128;
++                        s_file_ly = has_stick ? (unsigned char)v2 : 128;
++                        s_file_stick = has_stick; }
+                       if (m) { held_mask = m; held_n = n > 0 ? n : 40;
+                                printf("[cellPad] PAD_FILE press 0x%04X\n", m); fflush(stdout); }
+                   }
+@@ -1090,12 +1241,48 @@ skip_inject: ;
+               }
+           }
+           if (held_n > 0) {
+-              if (data->len > 0) held_n--;
++              /* Count down on EVERY poll, not only on polls that carry
++               * data->len != 0.
++               *
++               * len is set by the freshness rule further down from a CHANGE of
++               * the mask. While a PAD_FILE press is held the mask is constant,
++               * so len stays 0 -- and decrementing only on len > 0 meant the
++               * count never left 40 and THE BUTTON STAYED DOWN FOR THE REST OF
++               * THE RUN. Measured: [paddump] showed CIRCLE (0x2000) asserted on
++               * every packet for 110 s after one tap. That is why the
++               * name-confirm box ignored every "direction" press: it was never
++               * receiving a direction, only a permanently-held CIRCLE. */
++              held_n--;
+               data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(held_mask & 0xFF);
+               data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF); }
+       } }
+ 
+     /* Analog sticks */
++
++    /* PAD_DBG=1: report the mask the GUEST actually receives, on change and
++     * once a second. Without this the whole input chain -- keyboard -> host
++     * state -> PAD_AUTOPRESS/PAD_SCRIPT/PAD_FILE -> guest struct -- is only
++     * observable by watching the game react, so "the menu does not move" cannot
++     * be attributed between "the title ignores the pad" and "we never set a
++     * bit". The mask is the same (DIGITAL2 << 8) | DIGITAL1 encoding
++     * PAD_SCRIPT uses. */
++    { static int dbg = -1; static u16 last = 0;
++      static unsigned long long t0 = 0, last_t = 0;
++      if (dbg < 0) dbg = getenv("PAD_DBG") ? 1 : 0;
++      if (dbg && port_no == 0) {
++          const unsigned now = (unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                               ((unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8);
++          extern unsigned long long ps3_ms_now(void);
++          const unsigned long long t = ps3_ms_now();
++          if (!t0) { t0 = t; last_t = t; }
++          if ((u16)now != last || t - last_t >= 1000ull) {
++              last = (u16)now; last_t = t;
++              fprintf(stderr, "[pad] t=%llums buttons=0x%04X D1=0x%02X D2=0x%02X%c",
++                      t - t0, (unsigned)now,
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL1],
++                      data->button[CELL_PAD_BTN_OFFSET_DIGITAL2], 10);
++          }
++      } }
+     /* PAD_STICK="lx,ly,rx,ry" (0-255, 128 = centred): hold the analog sticks at
+      * fixed positions. Rubber Ducky drives its camera from the sticks and never
+      * moves on its own, so with no host pad the view is frozen wherever it
+@@ -1146,10 +1333,51 @@ skip_inject: ;
+     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
+     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
+     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
+-    data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
++    /* PAD_DPAD_TO_STICK=1: mirror digital direction bits onto the analog axes.
++     *
++     * Two places in this title ignore the D-pad but do react to the stick: the
++     * character-name YES/NO box and the car's steering. On a real DualShock the
++     * D-pad and the stick are separate, so a consumer that only looks at the
++     * stick would look broken on hardware too -- which is why this is opt-in
++     * rather than the default. It is the quickest way to establish whether the
++     * stick is what those two consumers read. */
++    { static int s_d2s = -1;
++      if (s_d2s < 0) s_d2s = getenv("PAD_DPAD_TO_STICK") ? 1 : 0;
++      if (s_d2s) {
++          const unsigned d1 = (unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL1];
++          if (d1 & 0x80) hs->analog_lx = 0;         /* LEFT  */
++          else if (d1 & 0x20) hs->analog_lx = 255;  /* RIGHT */
++          if (d1 & 0x10) hs->analog_ly = 0;         /* UP    */
++          else if (d1 & 0x40) hs->analog_ly = 255;  /* DOWN  */
++      } }
++    if (s_file_rstick) {
++        hs->analog_rx = s_file_rx;
++        hs->analog_ry = s_file_ry;
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = s_file_rx;
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = s_file_ry;
++    } else {
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
++    }
++    if (s_file_stick) {
++        hs->analog_lx = s_file_lx;
++        hs->analog_ly = s_file_ly;
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X] = s_file_lx;
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y] = s_file_ly;
++    } else {
++        data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
++    }
+ 
+     /* Pressure-sensitive buttons (only meaningful if PRESS_ON) */
+-    if (setting & CELL_PAD_SETTING_PRESS_ON) {
++    /* The pressure words are written even when the title never asked for
++     * PRESS_ON, because a DS3 always reports them and several engines read the
++     * L/R pressure pair as an ANALOG STEERING axis instead of the d-pad bits --
++     * which is exactly the shape of this title's symptom: the accelerator (a
++     * digital bit) works while both directions do nothing. Zero pressures then
++     * mean "no steering" no matter which direction key is held. */
++    { static int s_pf = -1;
++      if (s_pf < 0) s_pf = getenv("PAD_PRESS_FILL") ? 1 : 0;   /* opt-in: see FINDINGS 158 */
++      if (s_pf) {
+         data->button[CELL_PAD_BTN_OFFSET_PRESS_RIGHT]    = hs->press_right;
+         data->button[CELL_PAD_BTN_OFFSET_PRESS_LEFT]     = hs->press_left;
+         data->button[CELL_PAD_BTN_OFFSET_PRESS_UP]       = hs->press_up;
+@@ -1183,7 +1411,7 @@ skip_inject: ;
+         for (unsigned k = 0; k < sizeof pm / sizeof pm[0]; k++)
+             if ((data->button[pm[k].word] & pm[k].bit) && data->button[pm[k].off] < 255)
+                 data->button[pm[k].off] = 255;
+-    }
++      } }
+ 
+     /* Sensor data (only meaningful if SENSOR_ON) */
+     if (setting & CELL_PAD_SETTING_SENSOR_ON) {
+@@ -1221,6 +1449,55 @@ emit:
+      * attack firing once.
+      *
+      * PAD_ALWAYS_CHANGE=1 restores the old always-a-packet behaviour. */
++    /* A packet whose button mask CHANGED must not carry len == 0.
++     *
++     * len is the SDK's "what is in this packet" contract: 0 means "no change",
++     * and a title that sees 0 does not look at button[] at all. The freshness
++     * check above sets len = 0 as soon as the host state has been reported once,
++     * and PAD_FILE / PAD_AUTOPRESS / PAD_SCRIPT OR their bits into button[]
++     * AFTER that check -- so an injected press shipped in a len == 0 packet and
++     * was discarded by the title. That is why holding START paused Initial D's
++     * attract loop (the one packet where len was non-zero carried the press) but
++     * could never confirm a menu choice. */
++    { static u16 last_mask[CELL_PAD_MAX_PORT_NUM];
++      const u16 now_mask = (u16)(data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |
++                                 (data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8));
++      const unsigned p = (port_no < CELL_PAD_MAX_PORT_NUM) ? (unsigned)port_no : 0u;
++      /* Non-zero len for ANY non-empty mask, not just when it changes.
++       *
++       * A held button used to become a len == 0 packet on the very next poll, and
++       * a title that only reads packets with len != 0 then saw the button for a
++       * single poll and never again -- measured: a held D-pad direction reached
++       * the guest as D1=0x40 on 91 packets and the menu cursor never moved,
++       * while taps (which produce a change) worked. */
++      if ((now_mask != last_mask[p] || now_mask != 0) && data->len == 0)
++          data->len = CELL_PAD_LEN_CHANGE_DEFAULT;
++      last_mask[p] = now_mask; }
++    /* PAD_RATE=2: dump the packet the guest is about to receive, but only while
++     * a button is down. The confirm box polls (~170/5 s, measured in round 130)
++     * yet ignores every press, so the remaining question is what the packet
++     * looks like -- compare these lines during the MENU (where the same presses
++     * work) with the ones during the confirm box. */
++    { static int s_dump = -1;
++      if (s_dump < 0) { const char* e = getenv("PAD_RATE"); s_dump = e ? atoi(e) : 0; }
++      if (s_dump >= 2 && port_no == 0) {
++          static unsigned long long last, t0d;
++          const unsigned long long now = GetTickCount64();
++          if (!t0d) t0d = now;
++          /* DIGITAL1 lives in the LOW byte of button[2]; DIGITAL2 in the low
++           * byte of button[3]. The old expression shifted button[2] the wrong
++           * way, so a D-pad-only press produced d1 == 0 and the dump never
++           * fired for directions -- which is exactly the case under suspicion. */
++          const u16 d1 = (u16)((data->button[2] & 0xFF) | ((data->button[3] & 0xFF) << 8));
++          if (d1 && now - last > 150ull) {
++              last = now;
++              fprintf(stderr, "[paddump] t=%llums len=%d d1=0x%04X b2=%02X b3=%02X "
++                      "lx=%u ly=%u p18=%u p19=%u%c",
++                      now - t0d, data->len, d1, data->button[2], data->button[3],
++                      data->button[6], data->button[7],
++                      data->button[18], data->button[19], 10);
++          } } }
++
+     {
+         unsigned int ea = (unsigned int)(uintptr_t)data_guest;
+         vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */
+@@ -1240,6 +1517,11 @@ emit:
+ s32 cellPadGetInfo(CellPadInfo2* info)
+ {
+     uint32_t gaddr = (uint32_t)(uintptr_t)info;
++    { static int d = -1;
++      if (d < 0) d = getenv("PAD_NIDDBG") ? 1 : 0;
++      if (d) { static int n = 0;
++        if (PS3_LOG_FIRST(n, 8))
++            fprintf(stderr, "[padnid] GetInfo(info=0x%08X)%c", gaddr, 10); } }
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+     if (!gaddr)
+@@ -1257,6 +1539,39 @@ s32 cellPadGetInfo(CellPadInfo2* info)
+      * not detected", took the auto-OK, and opened it again -- forever, before
+      * it ever finished booting. Both entry points describe the same hardware
+      * and have to answer the same way. */
++    /* PAD_CONNECT_DELAY_MS=<n>: report the pad as NOT connected for the first
++     * n milliseconds after cellPadInit.
++     *
++     * Initial D registers a pad device only when its plug/unplug detector sees
++     * a CHANGE (status + vendor + product vs its cached copy), and it accepts a
++     * port only when status == CONNECTED|CUSTOM_CONTROLLER. A pad that is
++     * already connected on the very first query never produces a change, so its
++     * pad subsystem stays empty, "controller ready" (+0x191) stays 0, and the
++     * analog stick bytes the car reads are never filled -- while the digital
++     * path the menus use keeps working. Reporting the port as absent for a
++     * moment and then present matches what the console looks like to a title
++     * that starts before the pad reports in. */
++    static int s_connect_delay_ms = -1;
++    static ULONGLONG s_first_query;
++    if (s_connect_delay_ms < 0) {
++        const char* e = getenv("PAD_CONNECT_DELAY_MS");
++        s_connect_delay_ms = e ? atoi(e) : 0;
++        if (s_connect_delay_ms < 0) s_connect_delay_ms = 0;
++    }
++    { const ULONGLONG now = GetTickCount64();
++      if (!s_first_query) s_first_query = now;
++      if (s_connect_delay_ms && (now - s_first_query) < (ULONGLONG)s_connect_delay_ms) {
++          vm_write32(gaddr + 0x00, s_max_connect);
++          vm_write32(gaddr + 0x04, 0);
++          vm_write32(gaddr + 0x08, 0);
++          for (u32 i = 0; i < CELL_PAD_MAX_PORT_NUM; i++) {
++              vm_write16(gaddr + 0x00C + i * 2, 0);
++              vm_write16(gaddr + 0x10A + i * 2, 0);
++              vm_write8(gaddr + 0x208 + i, 0);
++          }
++          return CELL_OK;
++      } }
++
+     u32 connected = 0;
+     for (u32 i = 0; i < s_max_connect && i < PAD_MAX_HOST_PORTS; i++)
+         if (s_host_state[i].connected || i == 0) connected++;
+@@ -1273,7 +1588,25 @@ s32 cellPadGetInfo(CellPadInfo2* info)
+                   (s_host_state[i].connected || i == 0));
+         vm_write16(gaddr + 0x00C + i * 2, on ? 0x054C : 0);   /* vendor: Sony  */
+         vm_write16(gaddr + 0x10A + i * 2, on ? 0x0268 : 0);   /* product: DS3  */
+-        vm_write8(gaddr + 0x208 + i, (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
++        /* CONNECTED only. Initial D's pad wrapper does test `status == 5`, but
++         * that routine turns out to be a plug/unplug detector that compares
++         * vendor_id/product_id and never looks at buttons (docs/FINDINGS.md
++         * round 85), so reporting CONNECTED|CUSTOM_CONTROLLER bought nothing and
++         * would disagree with RPCS3 for every other title. Kept as CONNECTED. */
++        /* CONNECTED | CUSTOM_CONTROLLER = 5, and never ASSIGN_CHANGES.
++         *
++         * This is exactly what RPCS3 reports (pad_thread.cpp: the default port
++         * status is CONNECTED|ASSIGN|CUSTOM, and cellPadGetInfo clears ASSIGN
++         * before writing status, leaving 5). Initial D's pad wrapper requires
++         * status == 5 to accept a port: with plain CONNECTED (1) it treats the
++         * pad as absent, never registers a device in its pad subsystem, leaves
++         * "controller ready" at 0, and therefore never fills the analog stick
++         * bytes -- which is why the car could not be steered while the menus
++         * (digital path) worked fine. docs/FINDINGS.md round 193. */
++        vm_write8(gaddr + 0x208 + i,
++                  (u8)((on ? (CELL_PAD_STATUS_CONNECTED |
++                              CELL_PAD_STATUS_CUSTOM_CONTROLLER) : 0) |
++                       (pad_status_take(i) & ~CELL_PAD_STATUS_ASSIGN_CHANGES)));
+     }
+     return CELL_OK;
+ }
+@@ -1445,6 +1778,14 @@ s32 cellPadInfoSensorMode(u32 port_no)
+         return CELL_PAD_ERROR_NOT_OPENED;
+     if (port_no >= CELL_PAD_MAX_PORT_NUM)
+         return CELL_PAD_ERROR_INVALID_PARAMETER;
++    /* PAD_NO_SENSOR=1 reports "no sensors", so the title never turns SENSOR_ON
++     * and the packet length stays at the digital/press size instead of 28.
++     * Several engines size their CellPadData copy from what they asked for; if
++     * this title's gameplay/confirm input path only accepts the shorter packet,
++     * that alone would explain "buttons work, directions never do". */
++    { static int nos = -1;
++      if (nos < 0) nos = getenv("PAD_NO_SENSOR") ? 1 : 0;
++      if (nos) return 0; }
+     return 1;                                  /* supported */
+ }
+ 
+diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
+index d0b6871..f197466 100644
+--- a/libs/input/cellPad.h
++++ b/libs/input/cellPad.h
+@@ -56,6 +56,7 @@ extern "C" {
+ #define CELL_PAD_STATUS_DISCONNECTED    0
+ #define CELL_PAD_STATUS_CONNECTED       1
+ #define CELL_PAD_STATUS_ASSIGN_CHANGES  2
++#define CELL_PAD_STATUS_CUSTOM_CONTROLLER 4
+ 
+ /* Device type */
+ #define CELL_PAD_DEV_TYPE_STANDARD      0
