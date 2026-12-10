@@ -37,10 +37,13 @@ rem On by default so one run leaves evidence: work\audio_user.f32 is the final
 rem stereo mix (raw f32le 48 kHz x2). AUDIO_RATE prints blocks/s + silent% +
 rem ring holes every 5 s; AUDIO_PEAK prints the mixed peak and the port ring map.
 rem Set AUDIO_DIAG=0 to turn all of it off.
-if not "%AUDIO_DIAG%"=="0" (
+rem OFF by default: writing 10 KB per 5.33 ms block through stdio is enough to
+rem make the mix thread miss its deadline on a busy disk, which sounds like
+rem crackle. AUDIO_DIAG=1 turns the dumps on when evidence is what you want.
+if "%AUDIO_DIAG%"=="1" (
     set "AUDIO_WAV=%~dp0work\audio_user.f32"
+    set "AUDIO_RAW=%~dp0work\audio_user_raw.f32"
     set "AUDIO_RATE=1"
-    set "AUDIO_PEAK=1"
 )
 rem AUDIO_GAIN scales the whole mix (1.0 = unchanged) before the soft limiter.
 rem set "AUDIO_GAIN=0.8"

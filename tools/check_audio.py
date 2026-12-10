@@ -41,6 +41,7 @@ def main():
         'set AUDIO_GAIN=' + os.environ.get('AUDIO_GAIN', ''),
         'set AUDIO_LFE=' + os.environ.get('AUDIO_LFE', ''),
         'set AUDIO_WAV=' + os.path.join(ROOT, 'work', 'audio_chk.f32'),
+        'set AUDIO_RAW=' + os.path.join(ROOT, 'work', 'audio_raw.f32'),
         'set AUDIO_RATE=1',
         'set PS3_EVT_RECV=all',
         'set PAD_FILE=' + os.path.join(ROOT, 'work', 'pad.txt'),
