@@ -203,7 +203,7 @@ def start_game():
         'set OSK_AUTO_CONFIRM_MS=2500',
         'set ID_WATCHDOG=25',
         'set PS3_HLE_TOP=20',
-        'set PAD_RATE=2',
+        'set PAD_RATE=' + os.environ.get('PAD_RATE', '2'),
         'set PAD_PRESS_FILL=1',
         # Optional passthroughs used by the input experiments.
         'set PAD_NO_SENSOR=' + os.environ.get('PAD_NO_SENSOR', ''),
