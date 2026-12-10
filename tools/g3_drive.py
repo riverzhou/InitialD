@@ -277,6 +277,11 @@ def main():
         while time.time() - t0 < args.seconds:
             n += 1
             time.sleep(1.0)
+            if n % 25 == 0 and not raced:
+                # Safety net: some runs sit on an unrecognised screen (the boot
+                # sequence or the attract loop) and never move again. A START
+                # every 25 frames either starts the game or does nothing.
+                press(START)
 
             # The race load is visible in the game's own log: it opens
             # data/COURSE/COURSE_DATA.ini as the battle starts. Pixel
@@ -342,12 +347,14 @@ def main():
                 # Steering sweep: alternate a few seconds of straight with a few
                 # of left and right, so the captures show whether the view
                 # rotates at all. Throttle (ly=0) is held throughout.
+                # Accelerator: ○ HELD (measured 64 km/h in 3 s). Pulsing it was
+                # why every earlier "○ should accelerate" test sat at 1-2 km/h.
                 phase = (n // 6) % 4
                 lx = 128 if phase in (0, 2) else (60 if phase == 1 else 196)
                 const = os.environ.get('STEER_CONST')
                 if const:
                     lx = int(const)          # hold one steering value for the whole run
-                drive(lx, 0, hold=400)
+                pad(CIRCLE, 500, (lx, 128), settle=0.0, release=False)
                 if n % 3 == 0:
                     snapshot('st%d' % n)
                 continue
@@ -378,8 +385,10 @@ def main():
                 time.sleep(5.0)
             elif kind == 'results':
                 press(START)        # "▶ START : 次へ"
-            elif kind in ('menu', 'loadlist', 'other', 'disclaimer'):
+            elif kind in ('menu', 'loadlist', 'other'):
                 press(CIRCLE)
+            elif kind in ('disclaimer', 'black'):
+                pass    # boot sequence: let it play, pressing keys can restart it
     finally:
         subprocess.run(['taskkill', '/IM', 'InitialD.exe', '/F'], capture_output=True, check=False)
         print('[drive] done', flush=True)
