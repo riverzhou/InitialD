@@ -760,7 +760,7 @@ static DWORD WINAPI watchdog_thread(void*)
                * module runs with its own TOC (0x879F9C), whose -0x11BC is
                * 0x868DE0. Dump BOTH: whichever is non-zero/opened is the one
                * the getter actually tests. */
-              { const unsigned st2 = rd(0x868DE0u);
+              { const unsigned st2 = rd(0x868DC0u);
                 fprintf(stderr, "[padobj] libpad(alt) st=0x%08X +2C=%08X +34=%08X%c",
                         st2, st2 ? rd(st2 + 0x2C) : 0u, st2 ? rd(st2 + 0x34) : 0u, 10); }
               { const unsigned st = rd(0x868EB4u);
