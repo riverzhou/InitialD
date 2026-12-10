@@ -1,0 +1,28 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1384,6 +1384,25 @@
+                 fprintf(stderr, "[PADSWEEP] step %d: l=(%u,%u) r=(%u,%u)%c", k,
+                         steps[k][0], steps[k][1], steps[k][2], steps[k][3], 10); } }
+         } } }
++    /* Confirm guard: a fresh CIRCLE/CROSS pressed while a direction is still
++     * held is meant to confirm the highlighted YES/NO.  This title's dialog
++     * re-reads the direction on the confirm frame and picks the default (NO)
++     * instead -- measured: "タイトル画面に戻りますか?" with YES highlighted and
++     * LEFT+CIRCLE in one report closes as NO, while LEFT, release, then CIRCLE
++     * returns to the title.  Drop the direction for the single report that
++     * carries the fresh confirm, so the latched selection is what gets
++     * confirmed. */
++    { static u16 s_prev_btn[8];
++      const unsigned _cur = ((unsigned)data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8) |
++                            data->button[CELL_PAD_BTN_OFFSET_DIGITAL1];
++      const unsigned _fresh = _cur & ~(unsigned)s_prev_btn[port_no & 7];
++      s_prev_btn[port_no & 7] = (u16)_cur;
++      if (_fresh & (CELL_PAD_CTRL_CIRCLE | CELL_PAD_CTRL_CROSS)) {
++          data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] &= (u16)~0x00F0u;
++          hs->analog_lx = hs->analog_ly = 128;
++          hs->analog_rx = hs->analog_ry = 128;
++      } }
++
+     /* D-pad / arrow keys -> left-stick mirror.
+      *
+      * Initial D drives the car and the character-name YES/NO box from the

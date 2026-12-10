@@ -43,3 +43,4 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0040-keyboard-always-merged.patch` | `cellPad.c`：键盘从“无手柄时才轮询”改为**始终合并**（`pad_poll_keyboard(merge)`）：手柄连着时方向键仍然生效；合并模式不改 focus 丢失时的手柄状态 | 第 219 轮：用户反馈“方向键无效、油门有效”；旧逻辑 `if (!s_host_state[0].connected) pad_poll_keyboard()` 在有手柄时完全跳过键盘，而本作方向读的是摇杆轴 |
 | `0041-play-movie-by-default.patch` | `cellFs.c` + `cellPad.c`：**默认播放片头**。`ID_SKIP_MOVIE` 默认改为 0（只有显式 `=1` 才把影片重定向到空文件）；`ID_SKIP_OPENING` 默认改为 0（不再在 movie.sfd 打开期间自动按 START） | 第 220 轮：片头其实能播 —— 逐帧抓到 cavia、原作标题卡、AE86/FD 镜头并走到标题；此前“0 读取”是 `ID_SKIP_OPENING` 的自动 START 在打开瞬间就跳过了影片 |
 | `0042-osk-numberplate-seeds.patch` | `osk_win32.c`：原生 OSK 按提示语选种子（`ナンバープレート`→数字、`ひらがな`→あ，车牌字段自动确认 1.5 s；编辑上限跟随 `req->limit`） | 第 221 轮：车牌流程的三次 OSK 都被填了名字种子，游戏拒收后字段为空、○ 无法前进（ひらがな步还会反复重开 OSK） |
+| `0043-confirm-drops-held-direction.patch` | `cellPad.c`：确认键（○/✕）**新按下**的那一包把方向位清零（模拟轴回中），让“按住方向再按确认”也能选中高亮项 | 第 222 轮：`タイトル画面に戻りますか？` 选中 YES 后按住左再按 ○ 会被当成 NO；先松开再按 ○ 才回标题。加保护后“按住左 + ○”实测回到标题 |
