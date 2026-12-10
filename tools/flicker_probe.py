@@ -54,7 +54,11 @@ def main():
             except Exception:
                 continue
             if kind in ('menu', 'nameentry', 'loadlist'):
-                print('[fl] reached %s at t=%ds; dense burst' % (kind, time.time() - t0), flush=True)
+                print('[fl] reached %s at t=%ds; idle 3 s, then dense burst' % (kind, time.time() - t0), flush=True)
+                # Send NOTHING for a few seconds first: pressing ○ re-triggers the
+                # selection fade-in, which looks exactly like a flicker and would
+                # be measured as one.
+                time.sleep(3.0)
                 open(g.GATE, 'w').close()
                 time.sleep(3.0)
                 os.remove(g.GATE)
