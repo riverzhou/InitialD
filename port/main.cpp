@@ -661,6 +661,35 @@ static DWORD WINAPI watchdog_thread(void*)
          * every tick. The object lives on the heap, so this is the only way to
          * be sure the watched address is still the input state and not a stale
          * one from a previous process layout. */
+        /* ID_WATCH_PADGLOB=1: report every change of the TOC global that holds
+         * the pad-subsystem container (0x8667B0). The init runs on
+         * *(that)+0x9A44 once, and the per-frame poll reads it again -- if the
+         * value changes in between, the poll sees an uninitialised container
+         * and "controller ready" stays 0 (docs/FINDINGS.md 202). */
+        { static int pg = -1; static unsigned last = 0; static unsigned f = 0;
+          if (pg < 0) pg = getenv("ID_WATCH_PADGLOB") ? 1 : 0;
+          if (pg) {
+              auto rd = [](unsigned ea) {
+                  const unsigned char* q = (const unsigned char*)vm_base + ea;
+                  return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                         ((unsigned)q[2] << 8) | (unsigned)q[3];
+              };
+              /* The object handed to the pad init is *(*0x8667B0) + 0x9A44 --
+               * two loads, not one (the lifted call site does
+               * lwz r29,-0x38C0(r2); lwz r3,0(r29); addi r3,r3,0x9A44). So the
+               * thing that gets swapped is the INNER pointer. */
+              const unsigned outer = rd(0x8667B0u);
+              const unsigned v = outer ? rd(outer) : 0;
+              if (v != last) {
+                  fprintf(stderr, "[padglob] outer=0x%08X inner 0x%08X -> 0x%08X "
+                          "(obj 0x%08X) at tick=%u%c",
+                          outer, last, v, v + 0x9A44u, f, 10);
+                  fflush(stderr);
+                  last = v;
+              }
+              f++;
+          } }
+
         { static int wi = -1;
           if (wi < 0) wi = getenv("ID_WATCH_INPUT") ? 1 : 0;
           if (wi && g_id_input_obj) {
