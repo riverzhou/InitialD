@@ -59,13 +59,18 @@ STICK_CENTRE = (128, 128)
 # --------------------------------------------------------------------------
 # Input
 # --------------------------------------------------------------------------
+THROTTLE = [128, 128]          # left-stick position kept by every command
+
+
 def pad(mask=0, hold=40, stick=None, settle=0.35, release=None):
     """Send one PAD_FILE command: a button mask and (optionally) the left stick.
 
     hold is in guest reports (~30-60/s); release=0 leaves the command in place
     so the next call can change only the stick (used while driving).
     """
-    lx, ly = stick if stick else STICK_CENTRE
+    if stick:
+        THROTTLE[0], THROTTLE[1] = stick
+    lx, ly = THROTTLE
     with open(PAD, 'w') as f:
         f.write('0x%04X %d %d %d\n' % (mask, hold, lx, ly))
     if hold > 0 and release is not False:
@@ -267,6 +272,7 @@ def main():
     n = 0
     raced = False
     base_course = 0
+    CALLS = {}
     try:
         while time.time() - t0 < args.seconds:
             n += 1
@@ -307,14 +313,43 @@ def main():
                     raced = True
                     print('[drive] race HUD on screen -> driving', flush=True)
 
+            if not raced and time.time() - t0 > 55:
+                # Hold the throttle (left stick up) BEFORE the race starts: a
+                # race only begins after the menus, and by the time the HUD is
+                # detected the 90 s clock is already ticking down, so waiting for
+                # detection wasted entire races.
+                THROTTLE[0], THROTTLE[1] = 128, 0
+
+            # Leaving the race (results screen, menus, black) must hand control
+            # back to the flow: the "driving" branch used to stay latched for the
+            # rest of the run, so every capture after the first race was the
+            # RESULTS screen with the throttle still held -- and the run never
+            # advanced to the next race.
+            if raced:
+                if kind in ('results', 'other', 'menu', 'black'):
+                    off_race = CALLS.get('off', 0) + 1
+                    CALLS['off'] = off_race
+                    if off_race >= 3:
+                        raced = False
+                        CALLS['off'] = 0
+                        print('[drive] left the race -> back to the flow', flush=True)
+                else:
+                    CALLS['off'] = 0
+
             if raced:
                 # Throttle = left stick UP, steering = left stick X. One command
                 # holds both; split the road time into gentle left/right phases.
-                phase = (n // 8) % 4
-                lx = 128 if phase in (0, 2) else (70 if phase == 1 else 186)
-                drive(lx, 0, hold=300)
-                if n % 6 == 0:
-                    snapshot('race%02d' % (n // 6))
+                # Steering sweep: alternate a few seconds of straight with a few
+                # of left and right, so the captures show whether the view
+                # rotates at all. Throttle (ly=0) is held throughout.
+                phase = (n // 6) % 4
+                lx = 128 if phase in (0, 2) else (60 if phase == 1 else 196)
+                const = os.environ.get('STEER_CONST')
+                if const:
+                    lx = int(const)          # hold one steering value for the whole run
+                drive(lx, 0, hold=400)
+                if n % 3 == 0:
+                    snapshot('st%d' % n)
                 continue
 
             if kind == 'title':
@@ -341,7 +376,9 @@ def main():
             elif kind == 'nameentry':
                 press(CIRCLE)
                 time.sleep(5.0)
-            elif kind in ('menu', 'loadlist', 'other', 'disclaimer', 'results'):
+            elif kind == 'results':
+                press(START)        # "▶ START : 次へ"
+            elif kind in ('menu', 'loadlist', 'other', 'disclaimer'):
                 press(CIRCLE)
     finally:
         subprocess.run(['taskkill', '/IM', 'InitialD.exe', '/F'], capture_output=True, check=False)
