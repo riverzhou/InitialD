@@ -732,6 +732,25 @@ static DWORD WINAPI watchdog_thread(void*)
                             "+34=%08X +38=%08X%c", st, rd(st + 0x20), rd(st + 0x2C),
                             rd(st + 0x34), rd(st + 0x38), 10);
                 } }
+              /* If the pad subsystem object pointer was still NULL when
+               * sub_D4D50() ran, its init wrote to 0x9A44 (pointer 0 + 0x9A44)
+               * instead of the real object. Dump both so the two cases are
+               * distinguishable at runtime. docs/FINDINGS.md 202. */
+              { const unsigned lit = 0x9A44u;
+                fprintf(stderr, "[padobj] lowmem 0x%08X: +0=%08X +4=%08X +C=%08X "
+                        "+10=%08X +14=%08X +1C=%08X +50=%08X%c",
+                        lit, rd(lit), rd(lit + 4), rd(lit + 0xC), rd(lit + 0x10),
+                        rd(lit + 0x14), rd(lit + 0x1C), rd(lit + 0x50), 10); }
+              /* The object sub_D4D50() was handed at init time (captured with a
+               * temporary probe): *(0x8667B0) evaluated to 0xB2D988 then, so the
+               * init wrote to 0xB373CC. The poll uses 0x8BF084 later. Dump both
+               * so "the init ran on a different object" is visible.
+               * docs/FINDINGS.md 202. */
+              { const unsigned alt = 0x00B373CCu;
+                fprintf(stderr, "[padobj] alt 0x%08X: hdr4=%08X hdrC=%08X "
+                        "slot0[+1C]=%08X slot0[+30]=%08X slot1[+1C]=%08X%c",
+                        alt, rd(alt + 4), rd(alt + 0xC), rd(alt + 0x1C),
+                        rd(alt + 0x30), rd(alt + 0x50 + 0x1C), 10); }
               const unsigned g = rd(0x8667B0u);
               if (g) {
                   const unsigned base = g + 0x9A44u;

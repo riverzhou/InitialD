@@ -1,8 +1,8 @@
 diff --git a/runtime/ppu/ppu_hle.cpp b/runtime/ppu/ppu_hle.cpp
-index 14e411e..da4cbf0 100644
+index 14e411e..ba09b8f 100644
 --- a/runtime/ppu/ppu_hle.cpp
 +++ b/runtime/ppu/ppu_hle.cpp
-@@ -320,6 +320,65 @@ static void hle_top_note(uint32_t nid, const char* name, const ppu_context* ctx,
+@@ -320,6 +320,79 @@ static void hle_top_note(uint32_t nid, const char* name, const ppu_context* ctx,
  extern "C" uint32_t ppu_prof_resolve_host(void* ra);
  extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
  {
@@ -55,12 +55,26 @@ index 14e411e..da4cbf0 100644
 +      if (sel && ctx) {
 +          for (int i = 0; i < nwant; i++) {
 +              if (want[i] != nid) continue;
-+              if (nleft-- > 0)
++              if (nleft-- > 0) {
++                  /* Also show the pad-subsystem global (TOC-0x38C0 = 0x8667B0)
++                   * and the object it points at: sub_D4D50() writes its device
++                   * slots into (*(that) + 0x9A44), and "which value was there
++                   * when the init ran" decides whether the init landed on the
++                   * real object or on a stale/empty one. docs/FINDINGS.md 202. */
++                  extern uint8_t* vm_base;
++                  uint32_t gptr = 0, gbase = 0;
++                  if (vm_base) {
++                      const unsigned char* q = (const unsigned char*)vm_base + 0x8667B0u;
++                      gptr = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) |
++                             ((uint32_t)q[2] << 8) | q[3];
++                      gbase = gptr + 0x9A44u;
++                  }
 +                  fprintf(stderr, "[niddbg] nid=0x%08X r3=0x%08X r4=0x%08X r5=0x%08X "
-+                          "lr=0x%08X tid=%u%c",
++                          "lr=0x%08X tid=%u padglob=0x%08X padobj=0x%08X%c",
 +                          nid, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4],
 +                          (uint32_t)ctx->gpr[5], (uint32_t)ctx->lr,
-+                          (unsigned)ctx->thread_id, 10);
++                          (unsigned)ctx->thread_id, gptr, gbase, 10);
++              }
 +              break;
 +          }
 +      } }
