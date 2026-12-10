@@ -205,6 +205,10 @@ def start_game():
         'set PS3_HLE_TOP=20',
         'set PAD_RATE=2',
         'set PAD_PRESS_FILL=1',
+        # Optional passthroughs used by the input experiments.
+        'set PAD_NO_SENSOR=' + os.environ.get('PAD_NO_SENSOR', ''),
+        'set ID_WATCH_EA=' + os.environ.get('ID_WATCH_EA', ''),
+        'set ID_WATCHDOG=' + os.environ.get('ID_WATCHDOG', '25'),
         'set ID_FLASHCOUNT=1',
         'set LD_FRAME_DUMP=' + OUT,
         'set LD_FRAME_DUMP_EVERY=30',
@@ -220,33 +224,54 @@ def start_game():
 # --------------------------------------------------------------------------
 # Flow
 # --------------------------------------------------------------------------
-def snapshot(tag):
+def _corrupt(path):
+    """PrintWindow on a D3D12 flip-model window returns a garish green mess for
+    roughly half the frames. A corrupted frame used to be classified as "other",
+    which left the flow stuck for entire runs, so every capture is now checked."""
+    try:
+        im = Image.open(path).convert('RGB')
+        px = im.load()
+        n = tot = 0
+        for y in range(100, 700, 10):
+            for x in range(100, 1200, 10):
+                r, gg, b = px[x, y]
+                tot += 1
+                if gg > 110 and r < 90 and b < 90:
+                    n += 1
+        return n * 100 >= tot * 3
+    except Exception:
+        return True
+
+
+def snapshot(tag, tries=5):
     """Grab the game window without touching focus, cropped to 1280x720.
 
-    capture_window.ps1 calls SetForegroundWindow, and the user explicitly asked
-    not to steal focus, so this uses the PrintWindow variant. The frame dumper is
-    not used because it stops writing partway through a run.
+    capture_window.ps1 calls SetForegroundWindow, and the user asked not to steal
+    focus, so this uses the PrintWindow variant. Corrupted captures are retried.
     """
     dst = os.path.join(SHOTS, 'snap_%s.png' % tag)
-    try:
-        subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                        '-File', os.path.join(ROOT, 'tools', 'capture_window_silent.ps1'),
-                        '-Proc', 'InitialD', '-Out', SHOTS, '-Prefix', 'snap_%s' % tag],
-                       capture_output=True, timeout=25, check=False)
-    except Exception:
-        return None
-    raw = os.path.join(SHOTS, 'snap_%s_000s.png' % tag)
-    if not os.path.exists(raw):
-        return None
-    try:
-        im = Image.open(raw).convert('RGB')
-        if im.size != (1280, 720):
-            im = im.crop((8, 31, 1288, 751))
-        im.save(dst)
-        os.remove(raw)
-    except Exception:
-        return None
-    return dst
+    for k in range(tries):
+        raw = os.path.join(SHOTS, 'snap_%s_%d_000s.png' % (tag, k))
+        try:
+            subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                            '-File', os.path.join(ROOT, 'tools', 'capture_window_silent.ps1'),
+                            '-Proc', 'InitialD', '-Out', SHOTS, '-Prefix', 'snap_%s_%d' % (tag, k)],
+                           capture_output=True, timeout=25, check=False)
+        except Exception:
+            continue
+        if not os.path.exists(raw):
+            continue
+        try:
+            im = Image.open(raw).convert('RGB')
+            if im.size != (1280, 720):
+                im = im.crop((8, 31, 1288, 751))
+            im.save(dst)
+            os.remove(raw)
+        except Exception:
+            continue
+        if not _corrupt(dst):
+            return dst
+    return dst if os.path.exists(dst) else None
 
 
 def main():

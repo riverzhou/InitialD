@@ -70,15 +70,11 @@ def main():
             print('[ab] never reached a race', flush=True)
             return
         print('[ab] in a race', flush=True)
-        # Pedals: L2/R2 are the analog triggers. The earlier attempt at these
-        # produced corrupted frames, so they were never really measured.
-        phases = (('L2', ('mask', g.L2)), ('R2', ('mask', g.R2)),
-                  ('both', ('mask', g.L2 | g.R2)), ('none', ('mask', 0)))
-        for cycle in range(2):
+        phases = (('O', ('mask', g.CIRCLE)), ('idle', ('mask', 0)))
+        for cycle in range(3):
             for phase, (kind_, val) in phases:
-                if kind_ == 'mask':
-                    g.pad(val, 900, (128, 128), settle=0.0, release=False)
-                time.sleep(4.0)
+                g.pad(val, 900, (128, 128), settle=0.0, release=False)
+                time.sleep(6.0)
                 f = grab('%s%02d' % (phase, cycle))
                 if f:
                     Image.open(f).crop((880, 500, 1210, 700)).save(
