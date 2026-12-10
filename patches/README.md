@@ -45,3 +45,4 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0042-osk-numberplate-seeds.patch` | `osk_win32.c`：原生 OSK 按提示语选种子（`ナンバープレート`→数字、`ひらがな`→あ，车牌字段自动确认 1.5 s；编辑上限跟随 `req->limit`） | 第 221 轮：车牌流程的三次 OSK 都被填了名字种子，游戏拒收后字段为空、○ 无法前进（ひらがな步还会反复重开 OSK） |
 | `0043-confirm-drops-held-direction.patch` | `cellPad.c`：确认键（○/✕）**新按下**的那一包把方向位清零（模拟轴回中），让“按住方向再按确认”也能选中高亮项 | 第 222 轮：`タイトル画面に戻りますか？` 选中 YES 后按住左再按 ○ 会被当成 NO；先松开再按 ○ 才回标题。加保护后“按住左 + ○”实测回到标题 |
 | `0044-xinput-ab-swap.patch` | `cellPad.c`：XInput 手柄默认 **A=○(確認)/B=✕(返回)**（`PAD_SWAP_AB=0` 恢复 PS3 位置布局） | 第 223 轮：用户日志里每次“按 ○”实际发出的是 `d1=0x4000`（CROSS=✕），游戏当然以 NO 关闭；Xbox 玩家按标签理解 A=确认 |
+| `0045-revert-ab-swap-rpcs3-layout.patch` | 撤销 `0044`：恢复 **RPCS3 同款布局** A=✕、B=○（用户要求与 RPCS3 保持一致，不做自定义交换） | 第 224 轮：RPCS3 默认 pad handler 就是 A=Cross、B=Circle；因此本作提示里的“○”在手柄上应 **按 B**，A 是取消 |

@@ -8150,3 +8150,15 @@ cellFsOpen(movie.sfd) -> fd 150，g_id_movie_fd 发布
 XInput 后端默认 **A → ○（确认）、B → ✕（返回）**，与 Xbox 玩家的按钮标签直觉一致；
 `PAD_SWAP_AB=0` 可恢复 PS3 的“位置布局”（B=○、A=✕）。
 键盘映射（Z=✕、X=○）不变。
+
+### 更正（第 224 轮）：按用户要求与 RPCS3 保持一致，撤销 A/B swap
+
+用户明确要求 **A/B 与 RPCS3 一致**，不要自定义交换。RPCS3 的默认 pad handler 是：
+
+```
+Xbox A = Cross (✕)     Xbox B = Circle (○)     X = Square     Y = Triangle
+```
+
+所以本作提示里的“○ 決定”在 Xbox 手柄上就是 **B 键**；A 是“✕ 戻る/取消”。
+第 223 轮日志里用户按的 A 一直是 ✕，这才是对话框以 NO 关闭的原因，不是映射错误。
+`patches/0045` 撤销了第 223 轮的交换，恢复 RPCS3 布局；`PAD_SWAP_AB` 不再存在。
