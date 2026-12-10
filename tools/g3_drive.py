@@ -210,6 +210,7 @@ def start_game():
         'set ID_WATCH_EA=' + os.environ.get('ID_WATCH_EA', ''),
         'set ID_WATCHDOG=' + os.environ.get('ID_WATCHDOG', '25'),
         'set ID_WATCH_INPUT=' + os.environ.get('ID_WATCH_INPUT', ''),
+        'set PAD_DPAD_TO_STICK=' + os.environ.get('PAD_DPAD_TO_STICK', ''),
         'set ID_FLASHCOUNT=1',
         'set LD_FRAME_DUMP=' + OUT,
         'set LD_FRAME_DUMP_EVERY=30',
@@ -339,7 +340,7 @@ def main():
         while time.time() - t0 < args.seconds:
             n += 1
             time.sleep(1.0)
-            if n % 25 == 0 and not raced and kind in ('other', 'black'):
+            if n % 25 == 0 and not raced and kind in ('other', 'black') and not os.environ.get('NO_FALLBACK'):
                 # Safety net: some runs sit on an unrecognised screen (the boot
                 # sequence or the attract loop) and never move again. A START
                 # every 25 frames either starts the game or does nothing.
