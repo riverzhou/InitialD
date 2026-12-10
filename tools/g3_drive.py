@@ -214,6 +214,8 @@ def start_game():
         'set RESC_FLIP_PACE=' + os.environ.get('RESC_FLIP_PACE', ''),
         'set RESC_FLIP_COALESCE=' + os.environ.get('RESC_FLIP_COALESCE', ''),
         'set GCM_FLIPCOUNT=' + os.environ.get('GCM_FLIPCOUNT', ''),
+        'set RESC_FLIP_WAIT=' + os.environ.get('RESC_FLIP_WAIT', ''),
+        'set RESC_FLIP_PRESENT=' + os.environ.get('RESC_FLIP_PRESENT', ''),
         'set PAD_ALWAYS_CHANGE=' + os.environ.get('PAD_ALWAYS_CHANGE', ''),
         'set ID_FLASHCOUNT=1',
         'set LD_FRAME_DUMP=' + OUT,

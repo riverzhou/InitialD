@@ -1,8 +1,42 @@
 diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
-index a21adb8..ac380f3 100644
+index a21adb8..8a6c9f3 100644
 --- a/libs/audio/cellAudio.c
 +++ b/libs/audio/cellAudio.c
-@@ -518,16 +518,27 @@ static void audio_mix_one_block(void)
+@@ -428,6 +428,17 @@ static void audio_backend_wait(void)
+  * every sample must be byte-swapped before use. Reading it as a host float
+  * turned the whole mix into denormal noise -- silence after clipping (LBP
+  * had a verified end-to-end pipeline with no audible output). */
++/* Gentle knee just under full scale. A hard clamp on a mix that is a little
++ * too hot is exactly what "crackle" sounds like; this keeps |out| < 1 with a
++ * monotonic curve instead, so an over-driven mix distorts softly. */
++static inline float ld_soft_clip(float x)
++{
++    const float t = 0.95f;
++    if (x > t)  { const float d = x - t; return t + d / (1.0f + d * 8.0f); }
++    if (x < -t) { const float d = -x - t; return -t - d / (1.0f + d * 8.0f); }
++    return x;
++}
++
+ static inline float ld_be_f32(const float* p)
+ {
+     u32 v;
+@@ -468,6 +479,15 @@ static void audio_mix_one_block(void)
+             continue;
+ 
+         u32 nch    = (u32)port->param.nChannel;
++        static int lfe_on = -1;
++        static float master_gain = -1.0f;
++        if (lfe_on < 0) {
++            const char* e = getenv("AUDIO_LFE");
++            lfe_on = (e && *e == '1') ? 1 : 0;
++            const char* g = getenv("AUDIO_GAIN");
++            master_gain = g ? (float)atof(g) : 1.0f;
++            if (!(master_gain > 0.0f) || master_gain > 16.0f) master_gain = 1.0f;
++        }
+         u32 nblock = (u32)port->param.nBlock;
+         float level = port->param.level;
+         if (level <= 0.0f) level = 1.0f;
+@@ -518,20 +538,35 @@ static void audio_mix_one_block(void)
                  left = right = ld_be_f32(&src[s]) * level;
              }
  
@@ -16,31 +50,41 @@ index a21adb8..ac380f3 100644
 -                float sr     = ld_be_f32(&src[s * 8 + 7]) * level * 0.3f;
 -                left  += center + lfe + rl + sl;
 -                right += center + lfe + rr + sr;
-+            /* 7.1 -> stereo. PS3 channel order is FL, FR, FC, LFE, RL, RR, SL, SR.
++            /* 7.1 -> stereo, following RPCS3's cellAudio mix.
 +             *
-+             * The old coefficients summed to well over unity (centre 0.707 + LFE
-+             * 0.5 + rear 0.5 + side 0.3, all folded into BOTH channels), so a
-+             * loud mix clipped hard and came out as the reported crackle. Keep
-+             * the ITU-style weights but leave headroom, and fold LFE in once at
-+             * a low weight (it is bass energy, not a fifth speaker to add twice). */
++             * PS3 channel order is FL, FR, FC, LFE, SL, SR, RL, RR -- the SIDE
++             * pair comes before the REAR pair. The old code had 4/5 as rear and
++             * 6/7 as side, and its centre/LFE weights summed to 2.5x full scale,
++             * so a hot mix clipped hard and came out as the reported crackle.
++             * RPCS3 (cellAudio.cpp, mix<SURROUND_7_1, STEREO>) does:
++             *     L = FL * 0.707 + FC * 0.5 + SL * 0.5 + RL * 0.5
++             *     R = FR * 0.707 + FC * 0.5 + SR * 0.5 + RR * 0.5
++             * and deliberately leaves the LFE out (Dolby downmix spec).
++             * AUDIO_LFE=1 folds it back in at 0.25 for anyone who wants it;
++             * AUDIO_GAIN=<x> scales the whole mix for A/B testing. */
 +            if (nch >= 6) {
-+                const u32 base = nch - 8 + 8;   /* keep the 8-ch layout when nch == 8 */
-+                const float center = ld_be_f32(&src[s * nch + 2]) * level * 0.60f;
++                const float center = ld_be_f32(&src[s * nch + 2]) * level * 0.50f;
 +                const float lfe    = ld_be_f32(&src[s * nch + 3]) * level * 0.25f;
-+                const float rl     = ld_be_f32(&src[s * nch + 4]) * level * 0.50f;
-+                const float rr     = ld_be_f32(&src[s * nch + 5]) * level * 0.50f;
-+                float sl = 0.0f, sr = 0.0f;
++                const float sl     = ld_be_f32(&src[s * nch + 4]) * level * 0.50f;
++                const float sr     = ld_be_f32(&src[s * nch + 5]) * level * 0.50f;
++                float rl = 0.0f, rr = 0.0f;
 +                if (nch >= 8) {
-+                    sl = ld_be_f32(&src[s * nch + 6]) * level * 0.40f;
-+                    sr = ld_be_f32(&src[s * nch + 7]) * level * 0.40f;
++                    rl = ld_be_f32(&src[s * nch + 6]) * level * 0.50f;
++                    rr = ld_be_f32(&src[s * nch + 7]) * level * 0.50f;
 +                }
-+                (void)base;
-+                left  = left * 0.75f + center + rl + sl + lfe;
-+                right = right * 0.75f + center + rr + sr + lfe;
++                left  = left * 0.707f + center + sl + rl;
++                right = right * 0.707f + center + sr + rr;
++                if (lfe_on) { left += lfe; right += lfe; }
              }
  
-             s_mix_buffer[s * 2 + 0] += left;
-@@ -623,16 +634,41 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+-            s_mix_buffer[s * 2 + 0] += left;
+-            s_mix_buffer[s * 2 + 1] += right;
++            s_mix_buffer[s * 2 + 0] += ld_soft_clip(left * master_gain);
++            s_mix_buffer[s * 2 + 1] += ld_soft_clip(right * master_gain);
+         }
+ 
+         /* Firmware clears a ring-buffer block after consuming it. Besides
+@@ -623,16 +658,41 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
       * With no device, pace on the performance counter instead. */
      LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
      unsigned long long blocks = 0;
@@ -84,7 +128,7 @@ index a21adb8..ac380f3 100644
              LARGE_INTEGER now; QueryPerformanceCounter(&now);
              const long long due = q0.QuadPart +
                  (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
-@@ -1111,6 +1147,21 @@ s32 cellAudioCreateNotifyEventQueue(u32* id, u64* key)
+@@ -1111,6 +1171,21 @@ s32 cellAudioCreateNotifyEventQueue(u32* id, u64* key)
      return CELL_OK;
  }
  
@@ -106,7 +150,7 @@ index a21adb8..ac380f3 100644
  s32 cellAudioSetNotifyEventQueue(u64 key)
  {
      printf("[cellAudio] SetNotifyEventQueue(key=0x%llX)\n",
-@@ -1119,6 +1170,34 @@ s32 cellAudioSetNotifyEventQueue(u64 key)
+@@ -1119,6 +1194,34 @@ s32 cellAudioSetNotifyEventQueue(u64 key)
      if (!s_audio_initialized)
          return CELL_AUDIO_ERROR_NOT_INIT;
  

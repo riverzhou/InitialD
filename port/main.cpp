@@ -369,6 +369,15 @@ static DWORD WINAPI frame_clock(LPVOID)
              * after the drain races the guest's next-frame writes and shows a
              * mixed one. */
             if (rsx_ok && cellGcm_take_flip_pending()) {
+                /* Drain FIRST. The frame the flip names is whatever the guest
+                 * had queued when it asked for it, and with RESC_FLIP_WAIT the
+                 * guest then blocks until this present finishes, so the queue
+                 * cannot grow while the copy is recorded. Presenting before the
+                 * drain (the old order) could copy the surface with this
+                 * frame's tail -- the UI 2D blit -- still unexecuted, which is
+                 * the one-frame "text window vanished" flicker
+                 * (docs/FINDINGS.md round 181). */
+                cellGcm_rsx_process_fifo();
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
@@ -389,6 +398,7 @@ static DWORD WINAPI frame_clock(LPVOID)
          * The real RSX writes them in microseconds. */
         if (rsx_ok) {
             if (cellGcm_take_flip_pending()) {
+                cellGcm_rsx_process_fifo();
                 present_guest_frame();
                 last_flip = cellGcm_flip_request_count();
             }
