@@ -273,11 +273,12 @@ def main():
     raced = False
     base_course = 0
     CALLS = {}
+    LIST = [0]
     try:
         while time.time() - t0 < args.seconds:
             n += 1
             time.sleep(1.0)
-            if n % 25 == 0 and not raced:
+            if n % 25 == 0 and not raced and kind in ('other', 'black'):
                 # Safety net: some runs sit on an unrecognised screen (the boot
                 # sequence or the attract loop) and never move again. A START
                 # every 25 frames either starts the game or does nothing.
@@ -331,7 +332,11 @@ def main():
             # RESULTS screen with the throttle still held -- and the run never
             # advanced to the next race.
             if raced:
-                if kind in ('results', 'other', 'menu', 'black'):
+                # Only real screens count as 'left the race'. 'other' and
+                # 'black' are common DURING a night race, so counting them reset
+                # the latch every few frames and the throttle kept getting
+                # interrupted by the menu pulses.
+                if kind in ('results', 'menu'):
                     off_race = CALLS.get('off', 0) + 1
                     CALLS['off'] = off_race
                     if off_race >= 3:
@@ -385,7 +390,18 @@ def main():
                 time.sleep(5.0)
             elif kind == 'results':
                 press(START)        # "▶ START : 次へ"
-            elif kind in ('menu', 'loadlist', 'other'):
+            elif kind == 'loadlist':
+                # The ロード list is EMPTY with this save, so ○ does nothing and
+                # the flow sits there for ever. Try twice, then go back (✕) and
+                # let the menu pick 新規作成 instead.
+                LIST[0] += 1
+                if LIST[0] <= 2:
+                    press(CIRCLE)
+                else:
+                    print('[drive]   load list is empty -> back out', flush=True)
+                    press(CROSS)
+                    LIST[0] = 0
+            elif kind in ('menu', 'other'):
                 press(CIRCLE)
             elif kind in ('disclaimer', 'black'):
                 pass    # boot sequence: let it play, pressing keys can restart it
