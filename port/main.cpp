@@ -973,6 +973,31 @@ static DWORD WINAPI perf_threads_thread(LPVOID)
 #endif
 
 #ifdef _WIN32
+/* ID_GUARD_EA=<hex> ID_GUARD_GATE=<file>: when the gate appears, arm the
+ * runtime's page guard on the 4 KB page holding that guest address.  Every
+ * write to the page then logs the writing guest function and a guest call
+ * stack -- this is how the writer of a state variable is identified. */
+extern "C" void ppu_guard_page(uint32_t);
+static DWORD WINAPI guard_gate_thread(LPVOID)
+{
+    const char* gate = getenv("ID_GUARD_GATE");
+    const char* ea_s = getenv("ID_GUARD_EA");
+    if (!gate || !ea_s) return 0;
+    const uint32_t ea = (uint32_t)strtoul(ea_s, NULL, 0);
+    for (;;) {
+        Sleep(200);
+        FILE* f = fopen(gate, "rb");
+        const int on = f != NULL;
+        if (f) fclose(f);
+        if (!on) continue;
+        fprintf(stderr, "[guard] arming page for guest 0x%08X\n", ea);
+        ppu_guard_page(ea);
+        return 0;
+    }
+}
+#endif
+
+#ifdef _WIN32
 /* ID_VM_DUMP_GATE=<file> ID_VM_DUMP_DIR=<dir>: every time the gate file
  * appears (remove it to re-arm), write the 256 MB guest main memory to
  * <dir>m_NN.bin.  Three dumps -- two in one camera view, one in the other --
@@ -1001,9 +1026,9 @@ static DWORD WINAPI vm_dump_thread(LPVOID)
             /* The VM is VirtualAlloc(MEM_RESERVE) and committed lazily by the
              * fault handler; a bulk fwrite over reserved pages wrote 0 bytes.
              * Commit the range first, then write and report the count. */
-            if (!VirtualAlloc(vm_base, 0x10000000u, MEM_COMMIT, PAGE_READWRITE))
+            if (!VirtualAlloc(vm_base, 0x14000000u, MEM_COMMIT, PAGE_READWRITE))
                 fprintf(stderr, "[vmdump] commit failed (%lu)\n", GetLastError());
-            const size_t got = fwrite(vm_base, 1, 0x10000000u, w);   /* VM_MAIN_MEM_SIZE */
+            const size_t got = fwrite(vm_base, 1, 0x14000000u, w);   /* 256MB main + 64MB heap */
             fclose(w);
             fprintf(stderr, "[vmdump] %s -> %zu bytes\n", path, got);
             fprintf(stderr, "[vmdump] wrote %s\n", path);
@@ -1071,6 +1096,8 @@ int main(int argc, char** argv)
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
 #ifdef _WIN32
+    if (getenv("ID_GUARD_GATE"))
+        CreateThread(NULL, 256u * 1024, guard_gate_thread, NULL, 0, NULL);
     if (getenv("ID_VM_DUMP_GATE"))
         CreateThread(NULL, 256u * 1024, vm_dump_thread, NULL, 0, NULL);
     if (getenv("ID_PERF_THREADS"))
