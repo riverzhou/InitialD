@@ -6530,3 +6530,188 @@ frame_001591  msg=50.6  highlight=153.7
 
 下一步只能在 CRI 初始化路径上加日志（`0x426E88` 那条链，看它依次调了哪些 HLE、
 在哪一步之后不再前进），这需要连续几轮专门做。
+
+## 第一百八十一轮（2026-12-10 14:5x）：**闪烁是真的**，而且不是"画一半就读回来"的测量假象
+
+之前所有闪烁测量都走 `LD_FRAME_DUMP`（在我们自己的呈现路径里整帧回读）。这个回读
+会阻塞 guest 线程，而画下一帧的推进并不需要它，所以"抓到画了一半的 surface"很可能是
+**测量本身造成的**。这一轮换成**窗口快照**（`PrintWindow`，DWM 合成的当前画面，
+不碰我们自己的管线），结论是：**闪烁真实存在，且就是屏幕上看到的那样。**
+
+### 方法
+
+- `tools/capture_burst.ps1`：PowerShell 进程内循环 `PrintWindow(PW_RENDERFULLCONTENT)`，
+  一次编译 P/Invoke 后连拍（进程外启动每次 ~200 ms，根本抓不到单帧事件）；
+- `tools/flicker3.py`：走到菜单 → 静置 3 秒（避开 ○ 触发的选中动画）→ 连拍 120 张 →
+  丢掉绿色噪点帧 → 对顶部消息窗区域（y=108..168, x=270..1150）逐帧记 mean/text/dark。
+
+### 数据（2026-12-10，菜单「新規作成／ロード」）
+
+```
+w_00030  mean=86.17 text=13585 dark=23339
+w_00031  mean=36.62 text=    0 dark=    0      <-- 整块消息窗+标题带全没了
+w_00032  mean=86.27 text=13585 dark=23302
+...
+w_00039  mean=37.35 text=    0 dark=    0      <-- 又一次
+```
+
+`dark=0` 是判据：正常帧这一区域有 2.3 万个暗像素（半透明底板），
+出事帧**一个都没有**，`mean` 掉到 36（就是背景）。也就是说这一帧**整个 UI 层都没画**，
+不是文字消失、不是底板变暗。
+
+### 出事帧长什么样
+
+保存的 `work/shots/f3_0_worst.png`：只有背景 + 右侧两个面板的**底板**，
+文字只剩零星几个字（"キャ" / "ド"），标题红带、消息窗、按键提示全都没有。
+面板边框（圆角白线）位置正确、文字位置错乱 —— 典型的"这一帧只执行了一部分 draw"。
+
+### 为什么是"一部分"
+
+给 `[frame-dump]` 加上每个呈现间隔的 draw 计数（`draw+=`/`clear+=`/各种 drop）后：
+
+```
+frame_001480  draw+=190 clear+=13     <- 正常一帧
+frame_001481  draw+=320 clear+=24     <- 1.68 帧的量
+frame_001482  draw+= 60 clear+= 2     <- 0.31 帧
+frame_001483  draw+=190 clear+=13
+```
+
+本作**每帧固定 190 个 draw / 13 个 clear**，非常规整。所以 320 和 60 只可能意味着
+**呈现的时刻相对"帧"漂了**：host 线程晚了一步，把"上一帧全部 + 下一帧前 130 个 draw"
+一起呈现——屏幕上看到的就是下一帧画到一半的样子。
+
+### 机制（已确认）
+
+- 本作**不用 FIFO 提交**：`cellGcm_rsx_process_fifo` 里 `put` 只有 `0x614`，
+  `ctx->begin/end/current` 全是 0 —— 它走的是**立即模式 HLE**，每个 draw 在
+  guest 线程上当场执行；
+- 呈现却在 **host 线程**的 `port/main.cpp` 循环里（`present_guest_frame()`），
+  由 `s_flip_pending` / `s_flip_request_count` 触发，最多晚 16 ms；
+- 这 16 ms 里 guest 已经在画下一帧 → 呈现到的 surface 是"下一帧的前半"。
+  180 轮记的"单缓冲+跨线程读写竞争"是对的，但更准确的说法是：
+  **呈现点是异步的，不在帧边界上。**
+
+### 试过两条修法（都还没定案）
+
+1. `cellGcmFlipInStream()`（`RESC_FLIP_IN_FIFO`，默认开）：像 `_cellGcmSetFlipCommand`
+   那样把 flip 写进 guest 的命令环，让 drain 走到标记处才呈现。
+   **本作不适用**：`gcm_ctx_room()` 需要 `current + 8 + 0x1000 <= end`，
+   而这个 ctx 的 `begin/end/current` 全是 0，永远"没空间"，每帧都回退成立即 flip。
+   日志证据：`[flipfifo] ctx=0x10100614 begin=0 end=0 cur=0 put=0x614`。
+2. `RESC_FLIP_PRESENT`（默认关）：在 flip 调用点（guest 线程）直接
+   `rsx_live_draw_present()`，host 不再呈现。**会让游戏卡死**：
+   live-draw 的帧计数在 29 停住再也不动（`work/run_audio_chk.log` 那次的证据），
+   说明交换链/命令表不能在 guest 线程上跑。保留为实验开关。
+
+### 下一步（正解方向）
+
+呈现必须在"flip 那一刻的内容"上做，但**不能在 guest 线程里动交换链**。可行路线：
+flip 时在渲染器里记一条 `CopyResource(surface -> snapshot)`（只记录，不提交），
+host 线程下一拍把 snapshot 拷进 backbuffer 再 `Present`。这样内容停在 flip 那一刻，
+交换链仍然只在 host 线程上被驱动。
+
+## 第一百八十二轮（2026-12-10 15:0x）：输入问题——管理器状态是"只写"的，消费侧必须自己调 slot 9
+
+用 IDA 无头反编译（`tools/ida_query.py` + `dec/vtbl/mem`）把输入管理器整个类摸清了。
+
+### 输入管理器是哪个类
+
+- 全库里 `dword == 0x000D50A0` 只有一处（0x7EF678），是函数描述符 `{0x0D50A0, TOC}` 的 code 字段；
+- 反查谁引用这个描述符 → vtable 有 **两处**：`0x8905D0`（基类）与 `0x890628`（实际类）；
+- TOC 全局 `0x866760 = 0x890628`，构造函数 `0xD6384`；对象 404 字节（`0xC1314` 里 `sub_46E028(404)`）。
+
+| slot | 偏移 | code | 语义 |
+|---|---|---|---|
+| 0/1 | 0x00/0x04 | `0xD5194` / `0xD51C0` | D1/D0 析构 |
+| 2 | 0x08 | `0xD6994` | init/start（只调一次）：注册 8 个设备槽、写摇杆标定字节 `+0x16C..0x16F` |
+| 3/5 | 0x0C/0x14 | `0x5434B4` / `0x5434BC` | `return 1` |
+| 4 | 0x10 | `0xD6220` | stop/shutdown |
+| 6 | 0x18 | `0xD50A0` | **每帧 poll** |
+| 7 | 0x1C | `0x5434C4` | 空实现 |
+| 8 | 0x20 | `0xD5204` | 返回 `this+0x400` 那一字节 |
+| 9 | 0x24 | `0xD6FEC` | **取当前按键 → 32 位游戏 mask**（唯一真正的读取口）|
+
+`0xD50A0` 尾部逐条指令确认了缓存的算法：
+`+0x130 = new & ~old`（pressed）、`+0x134 = old & ~new`（released）、
+`+0x138 = new`（current）、`+0x13C = ~new`、`+0x140 = sub_D1F80(...)`（连发/重复键）。
+
+### 关键结论：`+0x130..+0x140` 没有任何读者
+
+全 `.text` 里按这 5 个偏移的访存共 2134 处，逐条过滤后**除了 `0xD50A0` 自己写**，
+只剩若干无关结构体（0xC31D8 的 dyn 循环、0x473690 的 store）。
+→ 这五个字是**只写缓存**；任何想用输入的代码只能**自己再调一次 slot 9（0x0D6FEC）**，
+现场取 mask（它不依赖 poll，永远返回当前真实状态）。
+
+所以"比赛/确认框里方向无效"只有两种可能：
+**(A) 那两个界面根本没问**（被状态门挡住 / 走的不是这条路）；
+**(B) 问了，但按 mask 做的动作映射被门挡住。**
+
+### 能把方向丢掉的三个门（都在 mask 之前）
+
+1. `sub_D5C34` 开头：`if (*(this+0x178) == 0) return;` —— 设备掩码为 0 就整段跳过。
+   **已被实测否掉**：我们看到的 `0x130000` 里 `0x100000` 只可能来自 `sub_D5C34`。
+2. `sub_D642C` 开头：`if (*(this+0x191) == 0) return; if (*(u8*)0xED48F4 != 0) return;`
+   —— **唯一能单独掐掉"摇杆/十字→方向"映射的门**；`+0x191` 由 `sub_D3E88` 每帧算，
+   而且它在 `0xD6FEC` 里是在 `sub_D642C` **之后**才更新（即用的是上一帧的值）。
+3. `sub_D6B34` 的摇杆死区：`|axis| > 24575 (0x5FFF)` 才出方向位。
+
+另外：设备状态实体在 `.bss` 全局 **`0xB3FCE0`**（TOC 0x862EA0，8 条 × 0x164 字节，
+`+0` = 32 位键位、`+0x134` = 该玩家在线标志，映射表 `0xB3FCE4` 是恒等表）。
+按键查询都走 `sub_46E258(devmask, bit)` → `0x2A5510`。
+
+### 下一步（一条命令就能区分 A 和 B）
+
+```bat
+set PS3_CALLTRACE=400000
+set PS3_CALLTRACE_TO=0x000D6FEC
+port\build_rel\InitialD.exe work\eboot_jp\EBOOT.elf > work\ct_mask.log 2>&1
+```
+
+`[CALL] -> 0x000D6FEC ... lr=0x000D5108 from=func_000D50A0` 是管理器自己的 poll（每帧一条）；
+**其余行就是消费者**，`from=` 给出调用者。
+菜单里有非 poll 行、比赛里完全没有 → 证实 (A)；两边调用者相同 → 问题在 mask 之后的动作映射。
+（工具已写好：`tools/trace_calls.py menu` / `tools/trace_calls.py race`。）
+
+## 第一百八十三轮（2026-12-10 15:1x）：**音频真因找到了** —— key=0 必须映射到 `_mxr000`
+
+上一轮把"通知发到了队列"当成修好了，其实是发到了**错的队列**。这一轮拿到 RPCS3 源码
+对照后确认，这是固件的一个约定：
+
+- 游戏调 `cellAudioSetNotifyEventQueue(key=0)`（日志里就这一行，`run_audio_long.log:314`）；
+- 但真正的音频周期队列是 **SurMixer 的 `_mxr000`**，key 固定为
+  `0x8000CAFE02460300`（日志 `:333` `queue_create id=2 key=0x8000CAFE02460300 size=2`）；
+- 混音线程 `_cellsurMixerMain`（tid=18）阻塞在这个队列上，**200 秒里收到 0 个事件**，
+  只有 23 次 9 秒超时；
+- 我们按字面把 `0` 存下来，于是 187.5/s 的心跳全推给了游戏自己的 q=1（`lgFF` 线程），
+  那个线程按 data1(0..10) 跳表分派，case 0 什么都不做。
+
+RPCS3 对这件事有专门的黑客代码（`cellAudio.cpp`）：
+"Dirty hack for sound: confirm the creation of _mxr000 event queue by _cellsurMixerMain thread"，
+`key == 0` 时轮询（100 × 50 ms）等 `0x8000CAFE02460300` 出现，然后**把 key 换成它**。
+
+### 改动（`patches/0028`）
+
+`cellAudioSetNotifyEventQueue()`：`key==0`（或已经是 mxr000）时轮询找 mxr000 队列，
+找到就把 key 换成它；找不到返回 `CELL_AUDIO_ERROR_EVENT_QUEUE`（以前无条件返回 OK，
+"注册成功但永远没人收"这种错误对游戏完全不可见）。
+
+### 结果（100 秒跑，`tools/check_audio.py`）
+
+```
+q=2 收到的音频周期事件 18832 次（≈188/s，正是节拍）   修前 0
+q=1（错误队列）         0 次                          修前 187/s 全打到这里
+[audio-peak] n=94 max=0.3394                          修前 n=6 max=0.0000
+AUDIO_WAV 落盘 100.5 秒、峰值 0.4291                  修前 2.7 秒、峰值 0
+```
+
+即：**心跳通了、混音线程真的在按 187.5/s 跑、并且持续产出了 100 秒的混音数据。**
+
+### 还剩一层（本轮已定位，不是死锁）
+
+把 WAV 拿出来算 RMS，是 −172 dBFS 的**denormal 噪声**，不是音乐：
+`_cellsurMixerMain` 在跑，但它混的 bus 是空的 —— CRI ADX 的解码结果没有喂进来。
+`[audio-ring]` 仍然几乎全 `.`。
+
+顺带修了一个稳健性问题（同一补丁）：WASAPI 端点如果一直不消费（静音会话、虚拟声卡、
+拔掉的设备），混音线程会永远等在 `audio_backend_wait()` 上，连带把 guest 的心跳也停掉
+——看起来就是"完全没声音"。现在 250 ms 没有进展就退回按 QClock 节拍，并打一行日志。

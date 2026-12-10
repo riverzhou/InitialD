@@ -126,6 +126,52 @@ def cmd_name(ea, args):
     return [f"{ea:#010x} {idc.get_name(ea) or '?'} / {ida_name.get_ea_name(ea)}"]
 
 
+def cmd_mem(ea, args):
+    """Dump raw words: `mem EA COUNT` -- guest .data, vtables, tables."""
+    n = int(args[0]) if args else 16
+    out = []
+    for i in range(n):
+        cur = ea + i * 4
+        val = ida_bytes.get_dword(cur)
+        extra = ""
+        if val and 0x10000 <= val < 0x900000:
+            nm = idc.get_func_name(val) or idc.get_name(val)
+            if nm:
+                extra = f"  -> {nm}"
+        out.append(f"{cur:#010x}  {val:#010x}{extra}")
+    return out
+
+
+def cmd_vt(ea, args):
+    """Follow one level of indirection, then dump the vtable words."""
+    n = int(args[0]) if args else 16
+    if args and len(args) > 1 and args[1] == "ptr":
+        ea = ida_bytes.get_dword(ea)
+        print(f"  [vt] pointer -> {ea:#010x}")
+    return cmd_mem(ea, [str(n)])
+
+
+
+def cmd_vtbl(ea, args):
+    """Walk a PPC vtable: entries are pointers to {code,toc} descriptors.
+
+    `vtbl EA COUNT` -> slot index, byte offset, code address, function name.
+    """
+    n = int(args[0]) if args else 16
+    out = []
+    for i in range(n):
+        slot = ea + i * 4
+        desc = ida_bytes.get_dword(slot)
+        if not desc:
+            out.append(f"slot {i:2d} @+{i*4:#04x}  (null)")
+            continue
+        code = ida_bytes.get_dword(desc)
+        toc = ida_bytes.get_dword(desc + 4)
+        nm = idc.get_func_name(code) or idc.get_name(code) or "?"
+        out.append(f"slot {i:2d} @+{i*4:#04x}  desc {desc:#010x}  code {code:#010x} "
+                   f"toc {toc:#010x}  {nm}")
+    return out
+
 COMMANDS = {
     "str": cmd_str,
     "xref": cmd_xref,
@@ -134,6 +180,9 @@ COMMANDS = {
     "func": cmd_func,
     "callers": cmd_callers,
     "name": cmd_name,
+    "mem": cmd_mem,
+    "vt": cmd_vt,
+    "vtbl": cmd_vtbl,
 }
 
 

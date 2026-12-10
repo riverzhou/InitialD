@@ -1,0 +1,890 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 4929d89..8c6da45 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -2441,6 +2441,73 @@ static int gcm_report_hold(void)
+     return 0;
+ }
+ 
++/* GCM_CTX_PUTGET=1: take the submitted range from the title's own
++ * CellGcmContextData instead of the control register.
++ *
++ * On hardware libgcm's inline flush copies `current` into ctrl->put, so a title
++ * whose flush is an HLE import always has its range published for it. A title
++ * whose libgcm was statically linked makes that copy itself -- except Initial D
++ * (BLAS50053), which appends commands at ctx->current with an inlined reserve
++ * (EBOOT sub_404E70), appends an NV406E_SET_REFERENCE of the value it is about
++ * to wait for, and then polls ctrl->ref until it matches (sub_410CB8). It never
++ * stores ctrl->put:
++ *
++ *     sub_404E70(ctx, want)                     current += 8; *current_old = SET_REFERENCE(want)
++ *     sub_410CB8: while (ctrl->ref != want)     sys_timer_usleep(30)
++ *
++ * With ctrl->put stuck at 0 the walker drains nothing, so the SET_REFERENCE is
++ * never executed, ctrl->ref never becomes `want`, and the title sleeps the full
++ * 30us backoff on every single flush -- measured at ~0.5 Hz, which is why the
++ * movie never got past its open() and the frame count stayed flat.
++ *
++ * GCM_CTX_PUTGET=2 publishes `current` unconverted, for a title whose control
++ * register is fed EAs rather than IO offsets. Both are opt-in: a title that
++ * publishes `put` itself needs no help, and interleaving the two views would
++ * make `get` run backwards. */
++static int gcm_ctx_put_sync_mode(void)
++{
++    static int mode = -1;
++    if (mode < 0) { const char* e = getenv("GCM_CTX_PUTGET"); mode = e ? atoi(e) : 0; }
++    return mode;
++}
++
++/* The title's write head as a guest EA, or 0 when it has not repointed the
++ * context cell or the pointer is not readable. */
++static u32 gcm_ctx_current_ea(void)
++{
++    u32 ctx;
++    if (!s_gcm_ctx_out_ea) return 0;
++    ctx = vm_read32(s_gcm_ctx_out_ea);
++    if (!ctx) return 0;
++    return vm_read32(ctx + 0x8);
++}
++
++/* Publish the title's `current` as the control register's `put` and return the
++ * `put` the drain should use. With the knob off this is the old read. */
++static u32 gcm_ctx_publish_put(void)
++{
++    const int mode = gcm_ctx_put_sync_mode();
++    u32 cur, io;
++    if (!mode) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    /* The wrap callback runs a handshake on `put` that deliberately moves it
++     * BACKWARDS: it drops a JUMP-to-begin at the write head and points `put`
++     * at begin, so the walker keeps decoding forward and executes that jump
++     * (a `put` sitting on the jump would stop the walk before it). Publishing
++     * the title's `current` -- still at the old head, the title is blocked
++     * inside the callback -- undid that and the walker parked on the tail
++     * instead: 2004 ms of `idle` per wrap, "fifo recycle: drain stalled", and
++     * the title never got its ring back. Leave `put` alone while that
++     * handshake is in flight; the title resets `current` when it returns. */
++    if (s_fifo_recycle_waiting) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    cur = gcm_ctx_current_ea();
++    if (!cur) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    io = (mode == 2) ? cur : gcm_ea2io(cur);
++    if (io == 0xFFFFFFFFu) return vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    if (io != vm_read32(GCM_CONTROL_GUEST_ADDR + 0))
++        vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io);
++    return io;
++}
++
+ /* The diagnostic switches below are tested on every drain pass, and GCM_RECDBG
+  * on every semaphore method. getenv walks the whole environment and showed in
+  * RSX-thread profiles, so each is read once and cached, like the other knobs. */
+@@ -2489,7 +2556,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * one flat ring (cellmark), but PSL1GHT/Tiny3D immediately JUMPs into its
+      * own command ring, so everything after the jump (including the reference
+      * writes its waits spin on) silently never executed. */
+-    u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR + 0);
++    u32 put = gcm_ctx_publish_put();
+     /* The words behind `put` were stored by another thread (the title, or the
+      * recycle below) before it stored `put`. On x86 the hardware keeps loads
+      * in order; on arm64 it does not, so without an acquire here the ring
+@@ -3518,6 +3585,36 @@ u32 cellGcm_display_buffer_count(void)
+     return n;
+ }
+ 
++/* Present from the FLIP CALL SITE (guest thread) instead of letting the host
++ * ticker present up to 16 ms later.
++ *
++ * Why: this title submits draws through immediate-mode cellGcm* HLE calls, on
++ * its own thread -- the command ring stays tiny (put ~0x600, current 0), so
++ * there is no FIFO batch to present at. The host ticker therefore presents at
++ * an arbitrary moment relative to that thread, and when it lands mid-frame the
++ * copy on screen holds the next frame's first draws but not its tail: the menu
++ * message window and its panels vanish for one frame every ~11 frames
++ * (docs/FINDINGS.md round 181, measured from window captures).
++ *
++ * Presenting at the flip call is what the console does: the flip names a buffer
++ * that is complete at that instant. RESC_FLIP_PRESENT=1 (the caller does it),
++ * RESC_FLIP_PRESENT=0 restores the ticker. */
++static int s_flip_present_inline = -1;
++int cellGcmFlipPresentInline(void)
++{
++    if (s_flip_present_inline < 0) {
++        const char* e = getenv("RESC_FLIP_PRESENT");
++        /* DEFAULT OFF. Presenting from the guest thread inside the flip call
++         * is what the console does and it removes the mid-frame copy, but it
++         * also runs the renderer's swap chain from a guest thread: measured
++         * 2026-12-10, the title then stops presenting altogether (the live
++         * draw frame counter froze at 29 and never advanced). Kept as an
++         * opt-in experiment until the threading is worked out. */
++        s_flip_present_inline = (e && *e == '1') ? 1 : 0;
++    }
++    return s_flip_present_inline;
++}
++
+ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+ {
+     /* GCM_FLIPCOUNT=1: every flip, with a timestamp. FLIP_DBG caps at 20 lines,
+@@ -3576,8 +3673,13 @@ static s32 gcm_flip_request(u32 bufferId, int in_fifo)
+      * the drain does this half when it reaches it (see the 0xFEAD case). */
+     if (!in_fifo) {
+         gcm_set_current_display_buffer(bufferId);
+-        s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
+-        s_flip_request_count++;
++        /* With inline present the CALLER shows this frame; leaving the pending
++         * flag set would make the ticker copy the surface again a few ms later,
++         * i.e. in the middle of the next frame -- the very thing being fixed. */
++        if (!cellGcmFlipPresentInline()) {
++            s_flip_pending = 1;   /* ticker: present BEFORE the next drain */
++            s_flip_request_count++;
++        }
+         s_flip_direct_pending = 1;
+     }
+     /* Flip requested but not yet shown: a subsequent cellGcmSetWaitFlip blocks
+@@ -3657,6 +3759,44 @@ static int gcm_flip_into_fifo(u32 ctx, u32 bufferId)
+     return 1;
+ }
+ 
++/* Present at the flip's own position in the command stream.
++ *
++ * cellResc's flip (cellsRescSetConvertAndFlip, i.e. our own libs/video/cellResc.c)
++ * used to call cellGcmSetFlipCommand, which marks the flip pending and lets the
++ * host ticker present it IMMEDIATELY -- before draining whatever the title had
++ * already queued. The ticker only drains every 16 ms, so any frame whose tail
++ * was still sitting in the ring went on screen without it: Initial D's menu
++ * message window and its panels disappear for exactly one frame, every ~11
++ * frames, at 60 fps (measured from window captures, docs/FINDINGS.md round 181).
++ *
++ * Queueing the flip into the caller's own command buffer fixes that the same
++ * way _cellGcmSetFlipCommand already does for other titles: the drain stops at
++ * the marker, and the present that follows contains exactly the draws queued
++ * before the flip -- never less, never the next frame's head.
++ *
++ * Returns 0 when there is no live context to queue into (the caller then falls
++ * back to the immediate request, which is what non-FIFO titles need). */
++int cellGcmFlipInStream(u32 bufferId)
++{
++    const u32 ctx = gcm_ctx_current_ea();
++    { static int n = 0;
++      if (PS3_LOG_FIRST(n, 6))
++          fprintf(stderr, "[flipfifo] ctx=0x%08X buffer=%u begin=0x%08X end=0x%08X "
++                  "cur=0x%08X put=0x%08X drained=0x%08X slack=0x%X%c",
++                  ctx, bufferId, ctx ? vm_read32(ctx + 0) : 0,
++                  ctx ? vm_read32(ctx + 4) : 0, ctx ? vm_read32(ctx + 8) : 0,
++                  gcm_ctx_publish_put(), g_gcm_fifo_drained_ea,
++                  (unsigned)GCM_RECYCLE_SLACK, 10); }
++    if (!ctx) return 0;
++    if (!gcm_flip_into_fifo(ctx, bufferId)) {
++        static int m = 0;
++        if (PS3_LOG_FIRST(m, 4))
++            fprintf(stderr, "[flipfifo] no room in ctx 0x%08X, immediate flip%c", ctx, 10);
++        return 0;
++    }
++    return gcm_flip_request(bufferId, 1) == CELL_OK;
++}
++
+ /* cellGcmSetFlip(context, buffer_id) — immediate flip request. PSL1GHT's
+  * gcmSetFlip import (NID 0xDC09357E) lands here; without it vkcube's flip was
+  * a no-op, GetFlipStatus never cleared, and init timed out into exit(-1). */
+diff --git a/libs/video/cellResc.c b/libs/video/cellResc.c
+index 14e50ea..26c32d8 100644
+--- a/libs/video/cellResc.c
++++ b/libs/video/cellResc.c
+@@ -12,6 +12,12 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include "ps3emu/log_first.h"
++#include <stdlib.h>
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++extern unsigned long long ps3_qpc_us(void);   /* monotonic, microseconds */
+ 
+ /* ---------------------------------------------------------------------------
+  * Internal state
+@@ -30,6 +36,7 @@ static u32 s_flip_handler_opd = 0;
+ static u32 s_vblank_handler_opd = 0;
+ static u32 s_flip_target = 0;   /* display buffer the next convert-and-flip presents */
+ static s32 s_flip_status = 0;
++static unsigned long long s_flip_stamp_us = 0;   /* when the pending flip was requested */
+ static u64 s_last_flip_time = 0;
+ static float s_aspect_h = 1.0f;
+ static float s_aspect_v = 1.0f;
+@@ -175,10 +182,20 @@ s32 cellRescSetDsts(u32 displayMode, const CellRescDsts* dsts)
+     return CELL_OK;
+ }
+ 
+-s32 cellRescSetConvertAndFlip(s32 index)
++s32 cellRescSetConvertAndFlip(void* con, s32 index)
+ {
++    (void)con;   /* CellGcmContextData*: RESC writes its convert commands through
++                  * it. The host backend presents at the output resolution, so
++                  * there is nothing to emit -- but the argument is REAL. The
++                  * old one-parameter prototype took the title's context pointer
++                  * as `index`, which is why this port logged
++                  * `SetConvertAndFlip(src=260046848)` (0x0F800000). RPCS3's
++                  * signature is cellRescSetConvertAndFlip(con, idx). */
++    extern s32 cellGcmSetDisplayBuffer(u32 bufferId, u32 offset, u32 pitch, u32 width, u32 height);
+     if (!s_initialized)
+         return (s32)CELL_RESC_ERROR_NOT_INITIALIZED;
++    if (index < 0 || index >= 8)
++        return (s32)CELL_RESC_ERROR_BAD_ARGUMENT;
+ 
+     /* This is a real flip, not bookkeeping. A title that presents through RESC
+      * -- Virtua Fighter 5 does -- renders into an off-screen surface and asks
+@@ -195,14 +212,95 @@ s32 cellRescSetConvertAndFlip(s32 index)
+      * rather than a plain scale. */
+     extern s32 cellGcmSetFlipCommand(u32 bufferId);
+     extern u32 cellGcm_display_buffer_count(void);
++    extern void cellGcm_replay_display_buffers_to_engine(void);
+     u32 nbuf = cellGcm_display_buffer_count();
+-    if (nbuf) {
+-        cellGcmSetFlipCommand(s_flip_target % nbuf);
+-        s_flip_target = (u32)((s_flip_target + 1) % nbuf);
++    /* A title that presents through RESC never calls cellGcmSetDisplayBuffer --
++     * RESC's own Src/Dsts *are* its display targets, and on hardware the
++     * convert-and-flip pass writes the scaled image into a colour buffer the
++     * RESC manager owns. Nothing told this runtime that, so it had no display
++     * buffer at all and the flip below never fired: exactly the
++     * `flip, 0 display buffer(s)` this port has been stuck on. Adopt the RESC
++     * source as display buffer 0 the first time a valid one is set. */
++    if (nbuf == 0) {
++        const CellRescSrc* s = &s_src[index];
++        if (s->width && s->height && s->pitch) {
++            cellGcmSetDisplayBuffer(0, s->offset, s->pitch, s->width, s->height);
++            cellGcm_replay_display_buffers_to_engine();
++            nbuf = cellGcm_display_buffer_count();
++            printf("[cellResc] adopted RESC src[%d] (off=0x%06X pitch=%u %ux%u) "
++                   "as display buffer 0 -> %u buffer(s)%c",
++                   index, s->offset, s->pitch, s->width, s->height, nbuf, 10);
++        }
+     }
+-
+-    s_flip_status = 0;      /* flip complete */
+-    s_last_flip_time++;
++    /* RESC_FLIP_COALESCE=1 (default): at most one PRESENTED flip per vblank.
++     *
++     * Measured with GCM_FLIPCOUNT: 8 of every 60 consecutive flips were 0 ms
++     * apart -- two flips inside a single vblank -- each presenting a surface the
++     * title was still drawing into. That half-updated frame is the "text window
++     * flicker". Retiring the flip a vblank later (RESC_FLIP_PACE=1) removes it
++     * but also freezes the title, so coalesce here instead: the extra flip still
++     * returns CELL_OK and still runs the handlers, it just does not present.
++     * A title that really flips at 60 Hz is 16.7 ms apart and unaffected. */
++    { static int coal = -1;
++      if (coal < 0) { const char* e = getenv("RESC_FLIP_COALESCE");
++                      coal = (e && *e == '0') ? 0 : 1; }
++      static u64 last_present_us = 0;
++      const u64 now = ps3_qpc_us();
++      int present = 1;
++      if (coal && last_present_us && now - last_present_us < 8000ull) present = 0;
++      if (nbuf && present) {
++          const u32 bid = s_flip_target % nbuf;
++          /* RESC_FLIP_IN_FIFO=1: queue the flip into the title's command
++           * buffer instead of requesting it out of band, so the present can
++           * only happen after every draw queued before the flip has been
++           * drained. Requesting it here presented whatever the ticker had
++           * drained by then, which is how a frame could reach the screen
++           * missing its tail -- the menu message window vanishing for one
++           * frame (docs/FINDINGS.md round 181).
++           * Falls back to the immediate request when the title has no live
++           * command context to queue into. */
++          { static int in_fifo = -1;
++            if (in_fifo < 0) { const char* e = getenv("RESC_FLIP_IN_FIFO");
++                               in_fifo = (e && *e == '0') ? 0 : 1; }
++            extern int cellGcmFlipInStream(u32 bufferId);
++            if (!in_fifo || !cellGcmFlipInStream(bid))
++                cellGcmSetFlipCommand(bid);
++            /* Present THIS frame here, on the thread that just finished
++             * drawing it. The host ticker presents at an arbitrary moment and
++             * can catch the next frame half-drawn (docs/FINDINGS.md 181). */
++            extern int cellGcmFlipPresentInline(void);
++            extern void rsx_live_draw_present(u32 buffer_id);
++            if (cellGcmFlipPresentInline()) {
++                extern unsigned cellGcm_flip_request_count(void);
++                const unsigned before = cellGcm_flip_request_count();
++                rsx_live_draw_present(bid);
++                (void)before;
++            } }
++          s_flip_target = (u32)((s_flip_target + 1) % nbuf);
++          last_present_us = now;
++      } else if (nbuf) {
++          static unsigned skipped = 0;
++          if (PS3_LOG_FIRST(skipped, 8))
++              fprintf(stderr, "[cellResc] coalesced a second flip %.2f ms after the last present%c",
++                      (double)(now - last_present_us) / 1000.0, 10);
++      } }
++
++    /* PENDING, not complete: on hardware a RESC flip retires at the next
++     * vblank. Marking it complete here let the title flip again immediately --
++     * GCM_FLIPCOUNT over 70 s showed 8 of every 60 consecutive flips 0 ms
++     * apart (two flips inside one vblank), followed by 31/62 ms gaps. Those
++     * double flips present a half-updated surface, which is the mild flicker.
++     * cellRescGetFlipStatus now retires it no earlier than one vblank later. */
++    /* With pacing OFF this must be 0 (complete immediately), which is what the
++     * code did before patches/0013. Leaving it at 1 changes something subtle:
++     * the flip/vblank handlers then fire from GetFlipStatus on the very next
++     * poll instead of whenever the title next called ResetFlipStatus, and that
++     * re-ordering is the only thing about 0013 that was still in effect while
++     * the title refused to advance on START. */
++    { static int pace0 = -1;
++      if (pace0 < 0) { const char* e = getenv("RESC_FLIP_PACE"); pace0 = (e && *e == '1') ? 1 : 0; }
++      s_flip_status = pace0 ? 1 : 0;   /* pending only when pacing is on */
++      s_flip_stamp_us = ps3_qpc_us(); }
+ 
+     { static int n = 0;
+       if (PS3_LOG_FIRST(n, 4))
+@@ -254,16 +352,49 @@ void cellRescResetFlipStatus(void)
+ 
+ s32 cellRescGetFlipStatus(void)
+ {
++    /* RESC_FLIP_SLEEP_MS=<ms>: pace the guest's render loop from here.
++     *
++     * Why this exists: the one run in which this title's opening movie
++     * actually streamed (work/archive/logs_old/work/run_au2.log, 2026-12-09
++     * 07:22) ran at 16-35 fps with frame dumps on, while every 60 fps run --
++     * both disc builds -- stops after a single LF-queue push. That points at a
++     * timing race between the PPU driver and the SPU decoder, so we need a way
++     * to reproduce the slow timing on demand instead of hoping. */
++    { static int ms = -1;
++      if (ms < 0) { const char* e = getenv("RESC_FLIP_SLEEP_MS"); ms = e ? atoi(e) : 0;
++                    if (ms < 0) ms = 0; }
++      if (ms > 0) {
++#ifdef _WIN32
++          Sleep((DWORD)ms);
++#else
++          struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
++          nanosleep(&ts, NULL);
++#endif
++      } }
+     /* Auto-complete pending flips when polled, so games don't stall
+      * waiting for events in the null renderer. */
+-    if (s_flip_status == 1) {
++    /* RESC_FLIP_PACE=0 turns the vblank pacing off (retire immediately, the
++     * behaviour before patches/0013). Kept as a switch because the pacing is
++     * the newest thing touching this path and a title that STOPS ANIMATING
++     * entirely is exactly what a lost flip retire would look like. */
++    { static int pace = -1;
++      /* DEFAULT OFF. Measured 2026-12-08: with pacing on, the game reaches the
++       * title screen and then STOPS ANIMATING for good -- the presented frame is
++       * byte-identical for 148 s (nonblack=918208, top=(17,24,35) unchanged) and
++       * pressing START does nothing. With pacing off the same build runs to
++       * frame 17440 in 300 s at ~58 fps. Pacing did remove the double flips
++       * (round 62), but a hard stall at the title is a far worse trade than the
++       * mild flicker, so it is opt-in until the freeze is understood.
++       * RESC_FLIP_PACE=1 re-enables it. */
++      if (pace < 0) { const char* e = getenv("RESC_FLIP_PACE"); pace = (e && *e == '1') ? 1 : 0; }
++      if (s_flip_status == 1 && (!pace || ps3_qpc_us() - s_flip_stamp_us >= 16000ull)) {
+         s_flip_status = 0;
+         s_last_flip_time++;
+         if (s_flip_handler_opd)
+             ps3_invoke_guest(s_flip_handler_opd, 1, 0, 0, 0, 0, 0, 0, 0);
+         if (s_vblank_handler_opd)
+             ps3_invoke_guest(s_vblank_handler_opd, 1, 0, 0, 0, 0, 0, 0, 0);
+-    }
++    } }
+     return s_flip_status;
+ }
+ 
+@@ -303,3 +434,80 @@ s32 cellRescAdjustAspectRatio(float horizontal, float vertical)
+     s_aspect_v = vertical;
+     return CELL_OK;
+ }
++
++/* ---------------------------------------------------------------------------
++ * cellRescGcmSurface2RescSrc  (NID 0x01220224)
++ *
++ * The SDK's bridge from the way a title configured its colour surface
++ * (CellGcmSurface) to the descriptor the rescale scanout reads (CellRescSrc).
++ * Neither this toolkit nor RPCS3 implements it, so a title that calls it -- this
++ * Initial D port does, once per frame -- gets a literal CELL_OK and keeps the
++ * uninitialised stack struct: the first port logged
++ *   SetSrc(0): offset=0x2 pitch=11797136 0x0 fmt=84260
++ * i.e. width and height zero and a pitch that is not a pitch.
++ *
++ * No public header in this tree carries CellGcmSurface's layout, so this first
++ * version does what the porting guide asks of an unknown guest struct: it prints
++ * the words, so the offsets can be read off real data instead of guessed, and
++ * fills the descriptor from where the SDK documents the fields (format, pitch,
++ * width, height, offset).
++ * -----------------------------------------------------------------------*/
++s32 cellRescGcmSurface2RescSrc(const void* gcmSurface, CellRescSrc* rescSrc)
++{
++    if (!gcmSurface || !rescSrc)
++        return (s32)CELL_RESC_ERROR_BAD_ARGUMENT;
++
++    const u32 in = (u32)(uintptr_t)gcmSurface;
++    { static int n = 0;
++      if (PS3_LOG_FIRST(n, 2)) {
++          printf("[cellResc] GcmSurface2RescSrc(0x%08X) words:", in);
++          for (int i = 0; i < 16; i++) printf(" %08X", vm_read32(in + (u32)i * 4u));
++          printf("%c", 10);
++      } }
++
++    /* CellGcmSurface layout, pinned against this title's own dumps (four
++     * identical frames, 2026-12-08):
++     *
++     *   +0x00  u8 type, antialias, colorFormat, colorTarget    01000801
++     *   +0x04  u8 colorLocation[4]                             00000000
++     *   +0x08  u32 colorOffset[4]                              00A50000 ...
++     *   +0x18  u32 colorPitch[4]                               00001400 40 40 40
++     *   +0x28  u8 depthFormat, depthTarget, depthLocation, pad 02000000
++     *   +0x2C  u32 depthOffset                                 00DF0000
++     *   +0x30  u32 depthPitch                                  00001400
++     *   +0x34  u16 width, u16 height                           0500 02D0 = 1280x720
++     *   +0x38  u8 x, y, pad[2]                                 00000000
++     *
++     * Real data, not a guess: `00A50000` is exactly the surface this port
++     * renders into, `0x1400` = 5120 = 1280*4 is its pitch, and 0x0500/0x02D0
++     * read 1280x720. CELL_RESC_SURFACE_A8R8G8B8 == CELL_GCM_SURFACE_A8R8G8B8
++     * == 8 (RPCS3 cellResc.h), so `format` needs no translation -- only the
++     * field order does. The identity field order is what makes `null src`
++     * possible: without this fill the guest hands cellRescSetSrc an
++     * uninitialised stack struct (`offset=0x2 pitch=11797136 0x0`, width and
++     * height zero) and the scanout has no source at all. */
++    const u32 hdr    = vm_read32(in + 0x00);   /* u8 type, antialias, colorFormat, colorTarget */
++    const u32 fmt    = (hdr >> 8) & 0xFFu;     /* bits 15:8 = colorFormat (0x01000801 -> 8) */
++    const u32 off0   = vm_read32(in + 0x08);
++    const u32 pitch0 = vm_read32(in + 0x18);
++    const u32 wh     = vm_read32(in + 0x34);
++    const u32 w = wh >> 16, h = wh & 0xFFFFu;
++    if (w && h && pitch0) {
++        const u32 out = (u32)(uintptr_t)rescSrc;
++        vm_write32(out + 0x0, fmt);           /* colorFormat == RESC surface format */
++        vm_write32(out + 0x4, pitch0);
++        vm_write16(out + 0x8, (u16)w);
++        vm_write16(out + 0xA, (u16)h);
++        vm_write32(out + 0xC, off0);
++        { static int n = 0;
++          if (PS3_LOG_FIRST(n, 4))
++              printf("[cellResc] -> RescSrc fmt=%u pitch=%u %ux%u off=0x%06X%c",
++                     fmt, pitch0, w, h, off0, 10); }
++    } else {
++        { static int n = 0;
++          if (PS3_LOG_FIRST(n, 4))
++              printf("[cellResc] GcmSurface2RescSrc: surface has no colour plane "
++                     "(w=%u h=%u pitch=%u) -- src left as the guest had it%c", w, h, pitch0, 10); }
++    }
++    return CELL_OK;
++}
+diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
+index 3f20747..b413897 100644
+--- a/libs/video/rsx_live_draw.c
++++ b/libs/video/rsx_live_draw.c
+@@ -442,6 +442,9 @@ static const char* ld_fp_constant_mode_name(void)
+ 
+ static int g_ld_dred_dumped = 0;
+ static u32 g_ld_frames = 0;
++static ID3D12Resource* g_present_snap = NULL;   /* LD_PRESENT_SNAP: last frame   */
++static int g_present_snap_ready = 0;
++static int g_ld_snap_handled = 0;
+ static ID3D12InfoQueue* g_ld_info_queue = NULL;
+ static int g_ld_debug_layer_enabled = 0;
+ 
+@@ -6741,6 +6744,162 @@ static void live_draw_csv_emit(u32 prim, u32 n_tri, const char* outcome)
+  * this exact tuple in the live stream.  Keeping the tuple exact makes the gate
+  * quiet outside a010 while allowing capture/playback only after known-good
+  * world geometry has actually reached the backend. */
++/* LD_VTX_TRACE=<surface offset, hex>: log the object-space POSITION attribute
++ * for the first draws that target that surface.
++ *
++ * The question is narrow and cannot be answered from outside the renderer. The
++ * main surface takes thousands of 6-vertex quads through a correct 1280x720
++ * ortho viewport, the engine reports no dropped group at any level (fetch,
++ * degen, prim, pso, surface all zero), the readback is a real GPU copy -- and
++ * the surface is still solid black even with LD_FORCE_GREEN. That leaves the
++ * input to the transform: if the fetched positions are constant, or all zero,
++ * or NaN, every triangle is degenerate before it can be rasterised, and no
++ * amount of viewport/blend/depth work would change a pixel. Bucket the numbers
++ * here into "fetch is wrong" vs "transform is wrong" before touching either. */
++static void live_vtx_trace(u32 prim, u32 n_tri)
++{
++    static int enabled = -1;
++    static u32 want = 0, logged = 0;
++    if (enabled < 0) {
++        const char* e = getenv("LD_VTX_TRACE");
++        enabled = (e && e[0]) ? 1 : 0;
++        if (enabled) want = (u32)strtoul(e, NULL, 16);
++    }
++    if (!enabled || logged >= 12 || !dc.n_verts) return;
++    const u32 t = current_surface();
++    const u32 surf = t < g.n_surfaces ? g.surfaces[t].offset : 0;
++    if (want && surf != want) return;
++    logged++;
++
++    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
++    u32 nan = 0;
++    for (u32 vi = 0; vi < dc.n_verts; vi++) {
++        float fb[4];
++        const float* p = dc_vertex_attr(vi, 0, fb);
++        for (u32 k = 0; k < 3; k++) {
++            if (p[k] != p[k]) { nan++; continue; }
++            if (p[k] < mn[k]) mn[k] = p[k];
++            if (p[k] > mx[k]) mx[k] = p[k];
++        }
++    }
++
++    rsx_dsp_vertex_attr v0;
++    rsx_dsp_get_vertex_attr(&g.rsx, 0, &v0);
++    rsx_dsp_index_array ia;
++    rsx_dsp_get_index_array(&g.rsx, &ia);
++
++    fprintf(stderr,
++            "[vtx-trace] frame=%u surf=0x%X prim=%u tris=%u verts=%u src=%u nan=%u "
++            "pos=[%.4g %.4g %.4g]-[%.4g %.4g %.4g] "
++            "a0{type=%u size=%u stride=%u loc=%u off=0x%X freq=%u} "
++            "base=0x%X base_index=%u idx{loc=%u off=0x%X u32=%u }\n",
++            g_ld_frames, surf, prim, n_tri, dc.n_verts, dc.n_source_refs, nan,
++            mn[0], mn[1], mn[2], mx[0], mx[1], mx[2],
++            v0.type, v0.size, v0.stride, v0.location, v0.offset, v0.frequency,
++            rsx_dsp_vertex_data_base_offset(&g.rsx),
++            rsx_dsp_vertex_data_base_index(&g.rsx),
++            ia.location, ia.offset, ia.is_u32);
++    for (u32 vi = 0; vi < dc.n_verts && vi < 4; vi++) {
++        float fb[4];
++        const float* p = dc_vertex_attr(vi, 0, fb);
++        fprintf(stderr, "[vtx-trace]   v%u = (%.5g, %.5g, %.5g, %.5g)\n",
++                vi, p[0], p[1], p[2], p[3]);
++    }
++    /* What the fetch is actually pointed at, next to what it returned: a
++     * constant result with plausible-looking fields means either the element
++     * decode is wrong or the source bytes are. Print both, plus the default the
++     * layout plan substitutes when the attribute has no slot -- "all four
++     * vertices identical" is exactly what a default value looks like. */
++    {
++        const rsx_vertex_fetch_attr* fetch = &dc.fetch_plan.attr[0];
++        fprintf(stderr,
++                "[vtx-trace]   plan{slot=%d stride=%u elem=%u type=%u size=%u "
++                "loc=%u off=0x%X freq=%u divider=0x%X base_off=0x%X} "
++                "default=(%.4g,%.4g,%.4g,%.4g)\n",
++                (int)dc.layout.slot_by_attr[0], fetch->stride, fetch->elem_size,
++                fetch->desc.type, fetch->desc.size, fetch->desc.location,
++                fetch->desc.offset, fetch->desc.frequency,
++                dc.fetch_plan.divider_mask, dc.fetch_plan.base_offset,
++                fetch->default_value[0], fetch->default_value[1],
++                fetch->default_value[2], fetch->default_value[3]);
++        if (fetch->desc.type && fetch->elem_size && dc.n_verts) {
++            const rsx_vertex_ref* ref = &dc.refs[0];
++            const u32 element = rsx_vertex_element_index(
++                ref->vertex_id, ref->base_index, fetch->desc.frequency,
++                dc.fetch_plan.divider_mask & 1u);
++            const u64 off = (u64)rsx_dsp_resolve_vertex_offset(
++                                dc.fetch_plan.base_offset, fetch->desc.offset) +
++                            (u64)element * fetch->stride;
++            if (off <= UINT32_MAX) {
++                const u8* src = guest_ptr(fetch->desc.location,
++                                          (u32)off, fetch->elem_size);
++                if (src) {
++                    const u32* w = (const u32*)src;
++                    fprintf(stderr,
++                            "[vtx-trace]   raw off=0x%X elem=%u bytes:"
++                            " %08X %08X %08X %08X %08X\n",
++                            (u32)off, element, w[0], w[1], w[2], w[3],
++                            fetch->elem_size >= 24u ? w[4] : 0u);
++                } else {
++                    fprintf(stderr,
++                            "[vtx-trace]   raw off=0x%X elem=%u loc=%u:"
++                            " guest_ptr returned NULL\n",
++                            (u32)off, element, fetch->desc.location);
++                }
++            }
++        }
++    }
++    fflush(stderr);
++
++    /* One hexdump of the ring the fetch is pointed at. The pattern is the
++     * whole answer to "is the source data real": a full-screen quad written
++     * correctly is four DIFFERENT corners, so four identical (-1,-1,0) words
++     * mean the producer, not the consumer, is wrong. */
++    { static int dumped = 0;
++      if (!dumped && logged == 1) {
++          dumped = 1;
++          const u8* base = guest_ptr(0, 0x400u, 0x100u);
++          if (base) {
++              const u32* w = (const u32*)base;
++              fprintf(stderr, "[vtx-trace]   VRAM[0xC0000400..+0x100) dwords:\n");
++              for (u32 r = 0; r < 16; r++)
++                  fprintf(stderr, "[vtx-trace]     +0x%03X: %08X %08X %08X %08X\n",
++                          r * 16u, w[r * 4 + 0], w[r * 4 + 1],
++                          w[r * 4 + 2], w[r * 4 + 3]);
++              fflush(stderr);
++          }
++      } }
++    /* The reference/element chain: with the source ring holding a correct
++     * full-screen quad, "every vertex resolved to the same point" can only come
++     * from the ELEMENT index, not from the bytes. Print the ref ids, the
++     * divider/base_index inputs and the raw index words side by side. */
++    { static int dumped2 = 0;
++      if (!dumped2 && logged == 1) {
++          dumped2 = 1;
++          const rsx_vertex_fetch_attr* fetch = &dc.fetch_plan.attr[0];
++          fprintf(stderr, "[vtx-trace]   refs: n_verts=%u n_refs=%u n_idx=%u "
++                          "n_arr=%u indexed_plan=%d divider=0x%X base_index=%u\n",
++                  dc.n_verts, dc.n_refs, dc.n_idx, dc.n_arr,
++                  (int)(dc.fetch_plan.divider_mask != 0xFFFFu),
++                  dc.fetch_plan.divider_mask,
++                  rsx_dsp_vertex_data_base_index(&g.rsx));
++          for (u32 vi = 0; vi < dc.n_verts && vi < 4; vi++) {
++              const rsx_vertex_ref* ref = &dc.refs[vi];
++              const u32 element = rsx_vertex_element_index(
++                  ref->vertex_id, ref->base_index, fetch->desc.frequency,
++                  dc.fetch_plan.divider_mask & 1u);
++              fprintf(stderr, "[vtx-trace]     ref%u vertex_id=%u base_index=%u "
++                              "-> element=%u\n",
++                      vi, ref->vertex_id, ref->base_index, element);
++          }
++          { const u8* b = guest_ptr(0, 0x0u, 0x40u);
++            if (b) { const u32* w = (const u32*)b;
++              fprintf(stderr, "[vtx-trace]   VRAM[0xC0000000..+0x40) dwords:"
++                              " %08X %08X %08X %08X %08X %08X %08X %08X\n",
++                      w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]); } }
++          fflush(stderr);
++      } }
++}
+ static void live_a010_geom_trace(u32 prim, u32 n_tri)
+ {
+     static int enabled = -1;
+@@ -7289,6 +7448,7 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+     }
+ 
+     live_a010_geom_trace(prim, n_tri);
++    live_vtx_trace(prim, n_tri);
+ 
+     const u32 vertex_stride =
+         ld_vertex_compact_payload() ? used_layout.stride : VERT_STRIDE;
+@@ -8513,6 +8673,20 @@ int rsx_live_draw_init(void* hwnd, u32 width, u32 height,
+             (HWND)hwnd, &scd, NULL, NULL, &sc1))) {
+         factory->lpVtbl->Release(factory); return -1;
+     }
++    /* The swap chain's background colour is what the compositor shows whenever
++     * no frame of ours is available (window uncovered, or a present that misses
++     * the composition pass). Its DEFAULT IS WHITE, which is exactly the reported
++     * "white frame inserted between good ones, even with nothing moving".
++     *
++     * Everything else was ruled out by measurement: the scan-out surface is
++     * always freshly DRAWN (draw=60 of 60, FINDINGS round 87) and never
++     * "cleared but not drawn" (55/18181, all early, round 86). */
++    {
++        const float bg[4] = {0.102f, 0.102f, 0.118f, 1.0f};
++        const HRESULT bg_hr = sc1->lpVtbl->SetBackgroundColor(sc1, bg);
++        fprintf(stderr, "[live-draw] swap-chain background colour -> dark grey "
++                "(was white by default) hr=0x%08lX%c", (unsigned long)bg_hr, 10);
++    }
+     sc1->lpVtbl->QueryInterface(sc1, &IID_IDXGISwapChain3, (void**)&g.swap);
+     sc1->lpVtbl->Release(sc1);
+     factory->lpVtbl->Release(factory);
+@@ -9403,8 +9577,27 @@ void rsx_live_draw_present(u32 buffer_id)
+      * late scene, e.g. frames for a GIF, without thousands of early files). */
+     static long dump_from = -1;
+     if (dump_from < 0) { const char* e = getenv("LD_FRAME_DUMP_FROM"); dump_from = e ? atol(e) : 0; }
++    /* LD_FRAME_DUMP_GATE=<file>: only dump while that file exists.
++     *
++     * Measuring the menu's white flash needs CONSECUTIVE frames, but a dense
++     * LD_FRAME_DUMP_EVERY=1 capture also drops the game to ~3 fps and takes
++     * hundreds of them to reach the menu. With a gate an outside driver can
++     * leave the file alone until the screen of interest is up, then create it
++     * for a few seconds and delete it again. */
++    static const char* dump_gate = (const char*) -1;
++    if (dump_gate == (const char*) -1) dump_gate = getenv("LD_FRAME_DUMP_GATE");
++    int gate_open = 1;
++    if (dump_gate && dump_gate[0]) {
++        FILE* gf = fopen(dump_gate, "rb");
++        gate_open = gf != NULL;
++        if (gf) fclose(gf);
++    }
++    /* While the gate file exists, capture EVERY frame: that is the "dense burst"
++     * mode used to catch a flicker. Closed, fall back to the configured cadence
++     * so the outside driver can still see where the title is. */
++    const unsigned dump_period = gate_open ? 1u : (unsigned)(dump_every > 0 ? dump_every : 300);
+     const int dump_now = dump_every > 0 && (long)g_ld_frames >= dump_from &&
+-                         (dump_n++ % (unsigned)dump_every) == 0;
++                         (dump_n++ % dump_period) == 0;
+     /* A flip names a registered display buffer. The current color target may
+      * be an offscreen shadow/postprocess surface at that instant; copying it
+      * caused a010 to present black despite executing the scene's draws. */
+@@ -9441,9 +9634,32 @@ void rsx_live_draw_present(u32 buffer_id)
+         char path[MAX_PATH * 2];
+         snprintf(path, sizeof(path), "%s\\frame_%06u.ppm", dump_dir, dump_n - 1u);
+         const u64 nb = ld_dump_surface_ppm(path, &g.surfaces[target]);
+-        fprintf(stderr, "[frame-dump] %s %ux%u nonblack=%llu\n", path,
+-                g.surfaces[target].w, g.surfaces[target].h,
+-                (unsigned long long)(nb == UINT64_MAX ? 0 : nb));
++        /* Per-dump accounting of the DRAW STREAM, so a frame that came out
++         * incomplete can be attributed without guessing: draws/clears since
++         * the previous dump, and every drop counter. A dip frame whose counters
++         * look like any other frame is the guest's own composition; a dip frame
++         * with draws == 0 (or drops > 0) is ours. */
++        { static unsigned long long pe, pd, pf, pr, pa, pp, pq, pdeg, ppri, pcl, pcd;
++          const unsigned long long de = g_ld_stats.groups_executed;
++          const unsigned long long dd = g_ld_stats.group_drop_fetch;
++          const unsigned long long df = g_ld_stats.group_drop_ring;
++          const unsigned long long dr = g_ld_stats.group_drop_surface;
++          const unsigned long long da = g_ld_stats.group_drop_alloc;
++          const unsigned long long dp = g_ld_stats.group_drop_pso;
++          const unsigned long long dq = g_ld_stats.packets_queue_full;
++          const unsigned long long ddeg = g_ld_stats.group_drop_degenerate;
++          const unsigned long long dpri = g_ld_stats.group_drop_primitive;
++          const unsigned long long dcl = g_ld_stats.clears;
++          const unsigned long long dcd = g_ld_stats.clear_drop_surface;
++          fprintf(stderr, "[frame-dump] %s %ux%u nonblack=%llu draw+=%llu clear+=%llu "
++                  "fetch+=%llu ring+=%llu surf+=%llu alloc+=%llu pso+=%llu "
++                  "qfull+=%llu degen+=%llu prim+=%llu cdrop+=%llu flipbuf=%u\n",
++                  path, g.surfaces[target].w, g.surfaces[target].h,
++                  (unsigned long long)(nb == UINT64_MAX ? 0 : nb),
++                  de - pe, dcl - pcl, dd - pd, df - pf, dr - pr, da - pa, dp - pp,
++                  dq - pq, ddeg - pdeg, dpri - ppri, dcd - pcd, buffer_id);
++          pe = de; pcl = dcl; pd = dd; pf = df; pr = dr; pa = da; pp = dp;
++          pq = dq; pdeg = ddeg; ppri = dpri; pcd = dcd; }
+         fflush(stderr);
+     }
+     /* LD_RECORD=<out.mp4> (boot_main's --record): every presented frame, as
+@@ -9557,7 +9773,89 @@ void rsx_live_draw_present(u32 buffer_id)
+     bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+     g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
+ 
+-    g.list->lpVtbl->CopyResource(g.list, bb, srcimg);
++    /* LD_PRESENT_SNAP=1: show the PREVIOUS frame, not this one.
++     *
++     * On hardware a RESC flip retires at the next vblank, so what the player
++     * sees is always a frame that was fully composed before the flip was
++     * requested. Presenting at the request can land between the title's "clear
++     * the surface" and its UI composition, which shows as a WHITE frame between
++     * good ones -- the reported menu flicker (docs/FINDINGS.md rounds 63-66).
++     *
++     * Implemented as a real one-frame delay: each present copies the current
++     * surface into a persistent snapshot texture and shows the snapshot from
++     * the previous call. Delaying by SKIPPING presents instead halves the frame
++     * rate (round 66 measured 30 fps), because present here is a copy of the
++     * current surface, not a buffer swap.
++     *
++     * Off by default: it costs one frame of latency and one full-screen copy.
++     * The first frame has nothing to show, so it falls back to the normal copy. */
++    { static int snap_on = -1;
++      g_ld_snap_handled = 0;
++      if (snap_on < 0) snap_on = getenv("LD_PRESENT_SNAP") ? 1 : 0;
++      if (snap_on) {
++          const u32 sw = g.width, sh = g.height;
++          if (!g_present_snap && sw && sh) {
++              D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++              D3D12_RESOURCE_DESC rd = {0};
++              rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++              rd.Width = sw; rd.Height = sh; rd.DepthOrArraySize = 1;
++              rd.MipLevels = 1; rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++              rd.SampleDesc.Count = 1;
++              rd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
++              rd.Flags = D3D12_RESOURCE_FLAG_NONE;
++              if (FAILED(g.dev->lpVtbl->CreateCommittedResource(g.dev, &hp,
++                      D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST,
++                      NULL, &IID_ID3D12Resource, (void**)&g_present_snap))) {
++                  g_present_snap = NULL;
++                  fprintf(stderr, "[snap] present snapshot allocation failed%c", 10);
++              } else {
++                  g_present_snap_ready = 0;
++                  fprintf(stderr, "[snap] present snapshot %ux%u, one frame behind%c", sw, sh, 10);
++              }
++          }
++          if (g_present_snap && sw && sh &&
++              presented_surface->w == sw && presented_surface->h == sh) {
++              D3D12_RESOURCE_BARRIER sb[2] = {0};
++              if (g_present_snap_ready) {
++                  /* backbuffer <- snapshot (the previous frame) */
++                  sb[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++                  sb[0].Transition.pResource = g_present_snap;
++                  sb[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++                  sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++                  sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++                  g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++                  g.list->lpVtbl->CopyResource(g.list, bb, g_present_snap);
++                  sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++                  sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
++                  g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++              } else {
++                  /* first frame: nothing to show yet, use the live surface */
++                  g.list->lpVtbl->CopyResource(g.list, bb, srcimg);
++                  g_ld_snap_handled = 1;
++              }
++              /* snapshot <- this frame, for the NEXT present */
++              sb[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++              sb[0].Transition.pResource = srcimg;
++              sb[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++              sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
++              sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
++              sb[1] = sb[0];
++              sb[1].Transition.pResource = g_present_snap;
++              sb[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
++              sb[1].Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_DEST;
++              g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++              g.list->lpVtbl->CopyResource(g.list, g_present_snap, srcimg);
++              sb[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
++              sb[0].Transition.StateAfter  = D3D12_RESOURCE_STATE_RENDER_TARGET;
++              g.list->lpVtbl->ResourceBarrier(g.list, 1, sb);
++              g_present_snap_ready = 1;
++              g_ld_snap_handled = 1;
++          } else {
++              g_ld_snap_handled = 0;
++          }
++      }
++      if (!g_ld_snap_handled) g.list->lpVtbl->CopyResource(g.list, bb, srcimg);
++    }
+ 
+     bar[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+     bar[0].Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+@@ -9565,6 +9863,60 @@ void rsx_live_draw_present(u32 buffer_id)
+     bar[1].Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
+     g.list->lpVtbl->ResourceBarrier(g.list, 2, bar);
+ 
++    /* ID_FLASHCOUNT=1: count presented frames whose surface was CLEARED more
++     * recently than it was DRAWN -- i.e. we are about to show a surface that
++     * only ever got its clear colour. That is exactly what a "white flash
++     * between good frames" looks like from the inside, and counting it costs
++     * nothing, so it can be measured at FULL frame rate. Dumping frames to see
++     * the flash cannot: the readback drops the title to ~3 fps and the flash
++     * stops reproducing (measured: 17 consecutive identical menu frames).
++     *
++     * One line every 60 presents: "flash=<n>/<m> target=<surface>". */
++    if (getenv("ID_FLASHCOUNT")) {
++        static unsigned n_present = 0, n_flash = 0;
++        static u32 last_report = 0;
++        n_present++;
++        if (target < g.n_surfaces) {
++            const surface_t* sf = &g.surfaces[target];
++            const u32 newer = sf->last_clear_generation > sf->last_draw_generation
++                                  ? sf->last_clear_generation
++                                  : sf->last_draw_generation;
++            if (sf->last_clear_generation > sf->last_draw_generation &&
++                newer > 0) {
++                n_flash++;
++            }
++        }
++        /* Also record HOW each presented surface was last written. A flash that
++         * is not "cleared but not drawn" (round 86) has to come from the
++         * composition path, and this says whether the last thing to touch the
++         * scan-out surface was a draw, a 2D blit, or a copy. Still free. */
++        static unsigned kind_count[8];
++        if (target < g.n_surfaces) {
++            const unsigned k = g.surfaces[target].last_write_kind;
++            if (k < 8u) kind_count[k]++;
++        }
++        if (g_ld_frames - last_report >= 60u) {
++            last_report = g_ld_frames;
++            /* Also name the surface we are presenting: during the opening
++             * movie the frame is black, and the first question is whether we
++             * present the game's scan-out surface at 0xA50000 or some decode
++             * buffer. offset/size answer that without a readback. */
++            u32 toff = 0, tw = 0, th = 0;
++            if (target < g.n_surfaces) {
++                toff = g.surfaces[target].offset;
++                tw = g.surfaces[target].w;
++                th = g.surfaces[target].h;
++            }
++            fprintf(stderr, "[flash] %u/%u cleared-not-drawn target=%u "
++                    "off=0x%06X %ux%u "
++                    "kinds: none=%u create=%u draw=%u clear=%u copy=%u blit=%u "
++                    "resolve=%u other=%u%c",
++                    n_flash, n_present, target, toff, tw, th,
++                    kind_count[0], kind_count[1], kind_count[2], kind_count[3],
++                    kind_count[4], kind_count[5], kind_count[6], kind_count[7], 10);
++            memset(kind_count, 0, sizeof(kind_count));
++        }
++    }
+     ld_flush(LD_FLUSH_PRESENT);
+     {
+         const HRESULT present_hr = g.swap->lpVtbl->Present(g.swap, 1, 0);

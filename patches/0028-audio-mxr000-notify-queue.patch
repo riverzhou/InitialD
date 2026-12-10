@@ -1,0 +1,143 @@
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index a21adb8..ac380f3 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -518,16 +518,27 @@ static void audio_mix_one_block(void)
+                 left = right = ld_be_f32(&src[s]) * level;
+             }
+ 
+-            /* If 7.1, mix center and other channels into stereo */
+-            if (nch == 8) {
+-                float center = ld_be_f32(&src[s * 8 + 2]) * level * 0.707f;
+-                float lfe    = ld_be_f32(&src[s * 8 + 3]) * level * 0.5f;
+-                float rl     = ld_be_f32(&src[s * 8 + 4]) * level * 0.5f;
+-                float rr     = ld_be_f32(&src[s * 8 + 5]) * level * 0.5f;
+-                float sl     = ld_be_f32(&src[s * 8 + 6]) * level * 0.3f;
+-                float sr     = ld_be_f32(&src[s * 8 + 7]) * level * 0.3f;
+-                left  += center + lfe + rl + sl;
+-                right += center + lfe + rr + sr;
++            /* 7.1 -> stereo. PS3 channel order is FL, FR, FC, LFE, RL, RR, SL, SR.
++             *
++             * The old coefficients summed to well over unity (centre 0.707 + LFE
++             * 0.5 + rear 0.5 + side 0.3, all folded into BOTH channels), so a
++             * loud mix clipped hard and came out as the reported crackle. Keep
++             * the ITU-style weights but leave headroom, and fold LFE in once at
++             * a low weight (it is bass energy, not a fifth speaker to add twice). */
++            if (nch >= 6) {
++                const u32 base = nch - 8 + 8;   /* keep the 8-ch layout when nch == 8 */
++                const float center = ld_be_f32(&src[s * nch + 2]) * level * 0.60f;
++                const float lfe    = ld_be_f32(&src[s * nch + 3]) * level * 0.25f;
++                const float rl     = ld_be_f32(&src[s * nch + 4]) * level * 0.50f;
++                const float rr     = ld_be_f32(&src[s * nch + 5]) * level * 0.50f;
++                float sl = 0.0f, sr = 0.0f;
++                if (nch >= 8) {
++                    sl = ld_be_f32(&src[s * nch + 6]) * level * 0.40f;
++                    sr = ld_be_f32(&src[s * nch + 7]) * level * 0.40f;
++                }
++                (void)base;
++                left  = left * 0.75f + center + rl + sl + lfe;
++                right = right * 0.75f + center + rr + sr + lfe;
+             }
+ 
+             s_mix_buffer[s * 2 + 0] += left;
+@@ -623,16 +634,41 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+      * With no device, pace on the performance counter instead. */
+     LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+     unsigned long long blocks = 0;
++    /* AUDIO_IGNORE_DEVICE=1 forces clock pacing (a machine with no working
++       endpoint still needs the guest to be paced, or it never produces PCM). */
++    int ignore_device = getenv("AUDIO_IGNORE_DEVICE") ? 1 : 0;
++    ULONGLONG last_device_progress = GetTickCount64();
+     while (s_mix_thread_running) {
+         const int room = audio_backend_room();
+-        if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
++        if (!ignore_device && room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) {
++            audio_backend_wait();
++            /* An endpoint that stops consuming (muted session, unplugged or
++             * virtual sink, a device opened by a process that no longer
++             * drains it) would otherwise starve this thread forever -- and
++             * with it the guest's mixer, which only advances when it gets its
++             * next heartbeat. That looks exactly like "no audio at all": the
++             * port is open and started, and nothing is ever written. Pace on
++             * the clock instead once the device has made no progress for a
++             * quarter of a second. */
++            const ULONGLONG now = GetTickCount64();
++            if (now - last_device_progress >= 250) {
++                ignore_device = 1;
++                fprintf(stderr, "[cellAudio] device made no progress for %llu ms; "
++                        "pacing on the clock from here%c",
++                        (unsigned long long)(now - last_device_progress), 10);
++            } else {
++                continue;
++            }
++        } else if (room >= 0 && room >= CELL_AUDIO_BLOCK_SAMPLES) {
++            last_device_progress = GetTickCount64();
++        }
+ #if AUDIO_BACKEND_WASAPI
+         /* Device queue under half a block: it is about to play silence (an
+          * audible click/stutter). AUDIO_RATE reports how often. */
+         if (room >= 0 && blocks > 64 &&
+             (UINT32)room + CELL_AUDIO_BLOCK_SAMPLES / 2 >= s_wasapi_buf_frames) g_audio_underruns++;
+ #endif
+-        if (room < 0) {
++        if (room < 0 || ignore_device) {
+             LARGE_INTEGER now; QueryPerformanceCounter(&now);
+             const long long due = q0.QuadPart +
+                 (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
+@@ -1111,6 +1147,21 @@ s32 cellAudioCreateNotifyEventQueue(u32* id, u64* key)
+     return CELL_OK;
+ }
+ 
++/* The audio period heartbeat belongs to the SurMixer's own event queue, and this
++ * firmware treats a key of 0 as "that one": the mixer thread (_cellsurMixerMain)
++ * is created with an event queue whose key is the fixed magic 0x8000CAFE02460300
++ * and blocks on it waiting for one heartbeat per audio block. Registering 0
++ * literally -- which is what this used to do -- sent every heartbeat to a queue
++ * the mixer never reads (this title's own 40-slot queue), so the mixer received
++ * NOTHING (0 receives in 200 s, only 9 s timeouts) and the port buffer stayed
++ * silent although the port was open, started and READY.
++ *
++ * RPCS3 carries exactly this workaround (cellAudio.cpp: "Dirty hack for sound:
++ * confirm the creation of _mxr000 event queue by _cellsurMixerMain thread"),
++ * including the bounded wait, because the game calls this BEFORE its mixer
++ * thread has created the queue. */
++#define CELL_AUDIO_MXR000_KEY 0x8000CAFE02460300ull
++
+ s32 cellAudioSetNotifyEventQueue(u64 key)
+ {
+     printf("[cellAudio] SetNotifyEventQueue(key=0x%llX)\n",
+@@ -1119,6 +1170,34 @@ s32 cellAudioSetNotifyEventQueue(u64 key)
+     if (!s_audio_initialized)
+         return CELL_AUDIO_ERROR_NOT_INIT;
+ 
++    if (key == 0ull || key == CELL_AUDIO_MXR000_KEY) {
++        uint32_t qid = 0;
++        for (int i = 0; i < 100 && !(qid = sys_event_find_queue_by_key(CELL_AUDIO_MXR000_KEY)); i++) {
++#ifdef _WIN32
++            Sleep(50);
++#else
++            usleep(50000);
++#endif
++        }
++        if (!qid) {
++            fprintf(stderr, "[cellAudio] SetNotifyEventQueue: the mixer's queue "
++                    "(key=0x%llX) never appeared; no heartbeat registered%c",
++                    (unsigned long long)CELL_AUDIO_MXR000_KEY, 10);
++            return CELL_AUDIO_ERROR_EVENT_QUEUE;
++        }
++        printf("[cellAudio] SetNotifyEventQueue: key 0x%llX is the mixer's "
++               "placeholder -> heartbeat goes to queue %u (key 0x%llX)%c",
++               (unsigned long long)key, qid,
++               (unsigned long long)CELL_AUDIO_MXR000_KEY, 10);
++        key = CELL_AUDIO_MXR000_KEY;
++    } else if (!sys_event_find_queue_by_key(key)) {
++        /* A key that names no queue can never deliver: say so instead of
++         * pretending the registration worked. */
++        fprintf(stderr, "[cellAudio] SetNotifyEventQueue: no queue with key "
++                "0x%llX%c", (unsigned long long)key, 10);
++        return CELL_AUDIO_ERROR_EVENT_QUEUE;
++    }
++
+     mutex_lock(&s_audio_mutex);
+ 
+     for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {

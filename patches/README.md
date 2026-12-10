@@ -35,3 +35,5 @@ git apply ..\patches\0001-scanout-clamp.patch
 > 注意：`0027` 对 `libs/input/cellPad.c`、`runtime/ppu/ppu_fs.cpp`、`runtime/spu/spu_channels.c`
 > 给出的是**完整** diff（含早前补丁在这三个文件里的 hunk），应用顺序上放在最后，
 > 或用 `git apply -3`；不要与 `0010`/`0022` 对同文件的 hunk 重复应用。
+| `0028-audio-mxr000-notify-queue.patch` | `cellAudioSetNotifyEventQueue()`: key 0 -> SurMixer 的 `_mxr000` 队列（`0x8000CAFE02460300`），轮询等待队列出现；找不到时返回 `CELL_AUDIO_ERROR_EVENT_QUEUE` 而不是假装成功；WASAPI 端点 250 ms 无进展时退回时钟节拍 | 第 183 轮：修前 q=2 收 0 个心跳、环缓冲全 0；修后 187.5 块/秒、`AUDIO_WAV` 100 秒、峰值 0.43。RPCS3 `cellAudio.cpp` 有同款 hack |
+| `0029-flip-in-stream-and-frame-stats.patch` | `cellGcmFlipInStream()` + `RESC_FLIP_IN_FIFO`（默认开，本作无命令环可用，每帧回退）、`RESC_FLIP_PRESENT`（默认关，在 guest 线程 Present 会卡死）、`[frame-dump]` 每帧 draw/clear/drop 计数 | 第 181 轮：闪烁 = 呈现点不在帧边界上；draw 计数 190→320→60 是铁证。注意本补丁给出这三个文件的**完整** diff（含早前补丁的 hunk），应用顺序放最后 |

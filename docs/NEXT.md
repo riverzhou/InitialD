@@ -1,4 +1,36 @@
-# NEXT — 接手先读这里（2026-12-09 20:00，第 150 轮后）
+# NEXT — 接手先读这里（2026-12-10 15:20，第 183 轮后）
+
+## 最新状态（第 183 轮，**先读这一节**）
+
+三个遗留问题的当前定位：
+
+| # | 问题 | 状态 | 下一步（具体到函数/命令） |
+|---|---|---|---|
+| 1 | 方向键在比赛/确认框无效 | 定位完成，未修 | 管理器缓存的 `+0x130..+0x140` **没有任何读者**，消费者只能自己调 slot 9 `0x0D6FEC`。跑 `python tools/trace_calls.py menu` 与 `... race`，比较"非 poll 调用者"：比赛里没有 → 界面根本没问；一样 → 问题在 mask 之后的门（`sub_D642C` 的 `this+0x191` / `[0xED48F4]`） |
+| 2 | 没有声音 | **修好两层，还剩一层** | 已修：`sys_event_find_queue_by_key` 的 key=0 特判；`cellAudioSetNotifyEventQueue` 把 key=0 映射到 SurMixer 的 `0x8000CAFE02460300`（RPCS3 同款 hack）；WASAPI 不消费时退回时钟节拍。现在混音线程 187.5/s 稳定跑、WAV 落 100 秒、峰值 0.43。**剩**：混出来的还是 denormal 静音 —— CRI ADX 的解码结果没喂进 SurMixer bus（`[audio-ring]` 几乎全 `.`），要查 SPU/ADX 解码（`_sys_spu_image_import`、`cri_adxm_*`） |
+| 3 | 文字窗口闪烁 | 机制已确认，修法定了 | **呈现点不在帧边界上**：本作走立即模式 HLE（`put` 只有 0x614），draw 在 guest 线程当场执行，而 `present_guest_frame()` 在 host 线程最多晚 16 ms，于是呈现到"下一帧画了一半"的 surface（draw 计数 190→320→60 的铁证）。试过两条都不行（见下）。正解：flip 时只**记录**一条 `CopyResource(surface→snapshot)`，host 下一拍把 snapshot 拷进 backbuffer 再 Present |
+
+### 本轮新增的工具
+
+```bash
+python tools/flicker3.py 150 120      # 窗口连拍（PrintWindow，不抢焦点）判闪烁，绿色噪点会自动丢
+python tools/check_audio.py 100       # 一次短跑给出：q=2 心跳数、混音峰值、AUDIO_WAV 的 RMS/峰值
+python tools/trace_calls.py menu      # 追 0x0D6FEC 的调用者（输入消费侧）
+python tools/trace_calls.py race
+python tools/ida_query.py --no-analyze work/eboot/EBOOT.elf "dec 0x41EF10 200" "vtbl 0x890628 12"
+```
+
+IDA 无头反编译已经打通（Hex-Rays PPC 可用，库在 `work/eboot/EBOOT.elf.i64`，秒开）；
+`tools/ida_decomp.py` 是另一个批量反编译入口。
+
+### 三个已经验证"不行"的修法（别重做）
+
+1. `RESC_FLIP_COALESCE`（挡掉 4–6 ms 的第二次 flip）：确实在挡，但仍有单帧缺损；
+2. `RESC_FLIP_IN_FIFO`（把 flip 写进 guest 命令环）：本作 ctx 的 begin/end/current 全 0，
+   `gcm_ctx_room()` 永远判"没空间"，每帧回退；
+3. `RESC_FLIP_PRESENT`（在 guest 线程直接 Present）：**会让游戏卡死在 frame 29**，
+   交换链不能再被 guest 线程驱动。
+
 
 ## 一句话状态
 
