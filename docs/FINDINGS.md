@@ -6963,3 +6963,59 @@ for (j = 0; ; j++) {
 - `cellPadGetInfo` 的 status 改成 `CONNECTED|CUSTOM_CONTROLLER`（=5，RPCS3 同样的对外值），
   这是本作"接受一个端口"的硬条件；
 - `PAD_CONNECT_DELAY_MS`、`ID_FORCE_READY`、`ID_WATCH_PADOBJ` 三个探针（默认关）。
+
+## 第一百九十五轮（2026-12-10 17:1x）：guest 自己的 libpad 状态对象**从来没被 open 过**
+
+### 实测
+
+`*(0x868EB4)` 指向的 libpad 状态对象（运行时 `0x00ED48A4`，就在 CellPadData 全局
+`0xED5C08` 旁边）**整块是 0**：
+
+```
+[padobj] libpad st=0x00ED48A4 +20=00000000 +2C=00000000 +34=00000000 +38=00000000
+```
+
+而这条链要求：
+
+| 字段 | 含义 | 要求 | 实测 |
+|---|---|---|---|
+| `+0x2C`（`v4[11]`）| 端口数 | `> port` | 0 |
+| `+0x34`（`v4[13]`）| 打开状态 | `== 2` | 0 |
+
+`sub_428470` / `sub_428710`（注册循环走的那两个 thunk 的目标）都先判 `+0x34 == 2`，
+不满足就返回 `0x80000009`。所以 `sub_D4228` 在 **j=0 就 break**，设备数 0 →
+`+0x191` 0 → `sub_D642C` 整段不执行 → 模拟量/方向永远为 0。
+
+### 打开路径找到了
+
+`sub_429DB0`（唯一调用者是 thunk `0x46EE98..0x46EEB4`）：
+
+```c
+v2 = *(TOC-4540);                       /* libpad 状态 */
+if (*(u32*)(v2 + 0x34) == 2) return -2147483640;   /* 已经开着 */
+v4 = 2; v5 = 16;
+v6 = sub_6CF460(*(TOC-4500));           /* ← HLE 调用 */
+sub_427F88(v6);
+*(u64*)(v2 + 72) = *(TOC-4496);
+*(u32*)(v2 + 52) = 1;                   /* 状态 = 1（正在打开）*/
+...
+return sub_429AD4(v4, v5, 1000);        /* 成功时才会把状态推到 2 */
+```
+
+也就是说：**这个 open 从来没成功过**（状态停在 0，连 1 都没有），所以要么它没被调用，
+要么它在 `sub_6CF460(...)` 那里就失败了。
+
+### 一个很可疑的点：`sysPrxForUser` 的 NID 映射
+
+`sub_6CF460` 在我们表里是 **`_sys_heap_malloc`（NID 0x35168520）**。
+音频那条线也发现过同类问题（`0x6CF5C0` 被映射成 `_sys_heap_create_heap`，
+但它的调用形态明显是 `sys_ppu_thread_exit`）。
+
+→ **下一步优先级最高的就是核对 `sysPrxForUser` 这张表**：
+`port/build_rel/ppu_hle_nids.cpp` 里 24 个 sysPrxForUser NID 与真实固件导出对照一遍
+（RPCS3 本地库在 `D:\GitHub\rpcs3`，可以用它的 `sysPrxForUser` 导出表核对），
+再把 `0x35168520 / 0xB2FCF2C8` 这几个按调用形态（参数个数/返回值用法）逐个验证。
+
+如果 `sub_6CF460` 的真实语义不是 malloc，那本作的 libpad open 就是被这个错映射卡死的
+—— 而这会同时解释：为什么手柄数据（GetData）明明是通的，游戏的"手柄子系统"却一个设备
+都注册不上。

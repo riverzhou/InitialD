@@ -721,6 +721,17 @@ static DWORD WINAPI watchdog_thread(void*)
                   return ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
                          ((unsigned)q[2] << 8) | (unsigned)q[3];
               };
+              /* The guest's own libpad state: *(TOC-0x11BC) = *(0x868EB4).
+               * sub_428470/sub_428710 (the two thunks the pad-subsystem
+               * registration loop goes through) both bail out unless
+               * state+0x34 == 2, and the loop needs state+0x2C > port.
+               * docs/FINDINGS.md 194. */
+              { const unsigned st = rd(0x868EB4u);
+                if (st) {
+                    fprintf(stderr, "[padobj] libpad st=0x%08X +20=%08X +2C=%08X "
+                            "+34=%08X +38=%08X%c", st, rd(st + 0x20), rd(st + 0x2C),
+                            rd(st + 0x34), rd(st + 0x38), 10);
+                } }
               const unsigned g = rd(0x8667B0u);
               if (g) {
                   const unsigned base = g + 0x9A44u;
