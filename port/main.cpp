@@ -1005,6 +1005,20 @@ static DWORD WINAPI guard_gate_thread(LPVOID)
               fflush(stderr);
               if (getenv("ID_GUARD_CHAIN") && p2) target = p2;
           } }
+        /* ID_POKE_EA=<ea> ID_POKE_VAL=<u8>: write one guest byte at the same
+         * moment (used to flip a suspected view/flag byte and observe). */
+        { const char* pe = getenv("ID_POKE_EA");
+          if (pe) {
+              const uint32_t pea = (uint32_t)strtoul(pe, NULL, 0);
+              const uint32_t pv = (uint32_t)strtoul(getenv("ID_POKE_VAL") ? getenv("ID_POKE_VAL") : "0", NULL, 0);
+              extern uint8_t* vm_base;
+              if (vm_base && pea < 0x14000000u) {
+                  const uint8_t before = *(volatile uint8_t*)(vm_base + pea);
+                  *(volatile uint8_t*)(vm_base + pea) = (uint8_t)pv;
+                  fprintf(stderr, "[poke] 0x%08X: %u -> %u\n", pea, before, pv);
+                  fflush(stderr);
+              }
+          } }
         fprintf(stderr, "[guard] arming page for guest 0x%08X\n", target);
         ppu_guard_page(target);
         return 0;
