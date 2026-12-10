@@ -70,11 +70,16 @@ def main():
             print('[ab] never reached a race', flush=True)
             return
         print('[ab] in a race', flush=True)
-        phases = (('X', ('mask', g.CROSS)), ('idle', ('mask', 0)))
-        for cycle in range(3):
-            for phase, (kind_, val) in phases:
-                g.pad(val, 900, (128, 128), settle=0.0, release=False)
-                time.sleep(6.0)
+        # Right stick: never tested cleanly. "mask hold lx ly rx ry" makes the
+        # right stick reachable while menus are still driven by the left one.
+        phases = (('RSup', (128, 128, 128, 0)), ('RSdown', (128, 128, 128, 255)),
+                  ('RSleft', (128, 128, 0, 128)), ('RSright', (128, 128, 255, 128)),
+                  ('idle', (128, 128, 128, 128)))
+        for cycle in range(2):
+            for phase, (lx, ly, rx, ry) in phases:
+                with open(g.PAD, 'w') as fh:
+                    fh.write('0x0000 900 %d %d %d %d' % (lx, ly, rx, ry) + chr(10))
+                time.sleep(5.0)
                 f = grab('%s%02d' % (phase, cycle))
                 if f:
                     Image.open(f).crop((880, 500, 1210, 700)).save(
