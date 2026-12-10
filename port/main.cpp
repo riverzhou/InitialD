@@ -990,8 +990,23 @@ static DWORD WINAPI guard_gate_thread(LPVOID)
         const int on = f != NULL;
         if (f) fclose(f);
         if (!on) continue;
-        fprintf(stderr, "[guard] arming page for guest 0x%08X\n", ea);
-        ppu_guard_page(ea);
+        /* ID_CHAIN_EA=<ea>: print *(ea) -> *(mgr) -> *(obj+0x28) (the camera
+         * dispatch chain); with ID_GUARD_CHAIN=1 arm the guard on the OBJECT
+         * page so writes to its vtable slot land in the log. */
+        uint32_t target = ea;
+        { const char* ce = getenv("ID_CHAIN_EA");
+          if (ce) {
+              const uint32_t c0 = (uint32_t)strtoul(ce, NULL, 0);
+              extern uint8_t* vm_base;
+              const uint32_t p1 = vm_base ? *(volatile uint32_t*)(vm_base + c0) : 0;
+              const uint32_t p2 = (vm_base && p1 < 0x14000000u) ? *(volatile uint32_t*)(vm_base + p1) : 0;
+              const uint32_t p3 = (vm_base && p2 < 0x14000000u) ? *(volatile uint32_t*)(vm_base + p2 + 0x28) : 0;
+              fprintf(stderr, "[chain] *(0x%08X)=0x%08X -> *()=0x%08X -> *(+0x28)=0x%08X\n", c0, p1, p2, p3);
+              fflush(stderr);
+              if (getenv("ID_GUARD_CHAIN") && p2) target = p2;
+          } }
+        fprintf(stderr, "[guard] arming page for guest 0x%08X\n", target);
+        ppu_guard_page(target);
         return 0;
     }
 }
