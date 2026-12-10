@@ -1,0 +1,31 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -477,8 +477,26 @@
+         if (gp->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER)  btns |= CELL_PAD_CTRL_L1;
+         if (gp->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) btns |= CELL_PAD_CTRL_R1;
+         if (gp->wButtons & XINPUT_GAMEPAD_Y)              btns |= CELL_PAD_CTRL_TRIANGLE;
+-        if (gp->wButtons & XINPUT_GAMEPAD_B)              btns |= CELL_PAD_CTRL_CIRCLE;
+-        if (gp->wButtons & XINPUT_GAMEPAD_A)              btns |= CELL_PAD_CTRL_CROSS;
++        /* A/B swap, default ON for XInput pads.
++         *
++         * The title's prompts are PS3 glyphs (○ 決定 / ✕ 戻る), and the PS3
++         * layout puts ○ on the RIGHT (Xbox B) and ✕ at the BOTTOM (Xbox A).
++         * An Xbox player follows the button LABELS: A means accept, B means
++         * back.  With the stock mapping their "confirm" is CROSS (= cancel), so
++         * every YES/NO dialog closes as NO -- measured: a user pressing A on
++         * "タイトル画面に戻りますか?" only ever sent d1=0x4000, which the dialog
++         * takes as ✕.  Swap so A = ○ (confirm) and B = ✕ (back).
++         * PAD_SWAP_AB=0 restores the positional PS3 layout. */
++        { static int s_swap = -1;
++          if (s_swap < 0) { const char* e = getenv("PAD_SWAP_AB");
++                            s_swap = (e && e[0] == '0') ? 0 : 1; }
++          if (s_swap) {
++              if (gp->wButtons & XINPUT_GAMEPAD_B) btns |= CELL_PAD_CTRL_CROSS;
++              if (gp->wButtons & XINPUT_GAMEPAD_A) btns |= CELL_PAD_CTRL_CIRCLE;
++          } else {
++              if (gp->wButtons & XINPUT_GAMEPAD_B) btns |= CELL_PAD_CTRL_CIRCLE;
++              if (gp->wButtons & XINPUT_GAMEPAD_A) btns |= CELL_PAD_CTRL_CROSS;
++          } }
+         if (gp->wButtons & XINPUT_GAMEPAD_X)              btns |= CELL_PAD_CTRL_SQUARE;
+ 
+         s_host_state[i].buttons = btns;
