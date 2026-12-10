@@ -1,16 +1,45 @@
 diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
-index ab241cf..e2d92e5 100644
+index ab241cf..f11a708 100644
 --- a/libs/input/cellPad.c
 +++ b/libs/input/cellPad.c
-@@ -855,6 +855,7 @@ s32 cellPadEnd(void)
+@@ -815,8 +815,25 @@ static void pad_poll_backend(void)
+  * API implementations
+  * -----------------------------------------------------------------------*/
+ 
++
++/* PAD_NIDDBG=1: name every pad entry point the title actually reaches, once.
++ * Reading a disassembly tells you which call it *could* be; this tells you
++ * which one it is (docs/FINDINGS.md round 194). */
++static void pad_log_entry(const char* name)
++{
++    static int on = -1;
++    if (on < 0) on = getenv("PAD_NIDDBG") ? 1 : 0;
++    if (!on) return;
++    static const char* seen[32];
++    static int n;
++    for (int i = 0; i < n; i++) if (!strcmp(seen[i], name)) return;
++    if (n < 32) { seen[n++] = name;
++        fprintf(stderr, "[padnid] entry %s%c", name, 10); fflush(stderr); }
++}
++
+ s32 cellPadInit(u32 max_connect)
  {
++    pad_log_entry("cellPadInit");
+     printf("[cellPad] Init(max_connect=%u)\n", max_connect);
+ 
+     if (s_pad_initialized)
+@@ -853,8 +870,10 @@ s32 cellPadInit(u32 max_connect)
+ 
+ s32 cellPadEnd(void)
+ {
++    pad_log_entry("cellPadEnd");
      printf("[cellPad] End()\n");
  
 +
      if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
  
-@@ -880,10 +881,101 @@ void cellPad_poll(void)
+@@ -880,10 +899,103 @@ void cellPad_poll(void)
   * were fixed.) These used to be redeclared here with a 64-bit address
   * parameter, which conflicts with the header now that it is included. */
  
@@ -25,6 +54,7 @@ index ab241cf..e2d92e5 100644
 + * cellPadGetData, and anything reading raw data got nothing at all. */
 +s32 cellPadGetRawData(u32 port_no, CellPadData* data_guest)
 +{
++    pad_log_entry("cellPadGetRawData");
 +    /* PAD_NIDDBG=1: Initial D calls the import stub 0x6CE340 (NID 0x3F797DFF)
 +     * from three sites, and all three pass a single pointer to a GLOBAL buffer
 +     * -- the shape of cellPadGetInfo, not of cellPadGetRawData(port, data).
@@ -40,6 +70,7 @@ index ab241cf..e2d92e5 100644
 +
  s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
  {
++    pad_log_entry("cellPadGetData");
 +    /* PAD_EA=1: print the guest EA the title hands us. That EA IS the title's
 +     * own buffer -- if it is a fixed global, the input state the game sees is
 +     * exactly this memory and can be watched with ID_WATCH_EA while keys are
@@ -112,7 +143,7 @@ index ab241cf..e2d92e5 100644
      if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
  
-@@ -948,6 +1040,33 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
+@@ -948,6 +1060,33 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
      }
  skip_inject: ;
  
@@ -146,7 +177,7 @@ index ab241cf..e2d92e5 100644
      if (port_no >= PAD_MAX_HOST_PORTS || (!s_host_state[port_no].connected && port_no != 0)) {
          goto emit;   /* data stays zeroed -> len=0 */
      }
-@@ -1068,6 +1187,10 @@ skip_inject: ;
+@@ -1068,6 +1207,10 @@ skip_inject: ;
       *   echo 0x0040 4 > pad.txt  # DOWN for 4 reports (menus auto-repeat a
       *                            # long hold; the default is 40)
       */
@@ -157,7 +188,7 @@ index ab241cf..e2d92e5 100644
      { static int s_pf = -1; static char pf_path[512];
        static unsigned held_mask = 0; static int held_n = 0;
        if (s_pf < 0) { const char* e = getenv("PAD_FILE");
-@@ -1082,6 +1205,34 @@ skip_inject: ;
+@@ -1082,6 +1225,34 @@ skip_inject: ;
                        char* rest;
                        unsigned m = (unsigned)strtoul(buf, &rest, 0);
                        int n = (int)strtol(rest, 0, 0);
@@ -192,7 +223,7 @@ index ab241cf..e2d92e5 100644
                        if (m) { held_mask = m; held_n = n > 0 ? n : 40;
                                 printf("[cellPad] PAD_FILE press 0x%04X\n", m); fflush(stdout); }
                    }
-@@ -1090,12 +1241,48 @@ skip_inject: ;
+@@ -1090,12 +1261,48 @@ skip_inject: ;
                }
            }
            if (held_n > 0) {
@@ -242,7 +273,7 @@ index ab241cf..e2d92e5 100644
      /* PAD_STICK="lx,ly,rx,ry" (0-255, 128 = centred): hold the analog sticks at
       * fixed positions. Rubber Ducky drives its camera from the sticks and never
       * moves on its own, so with no host pad the view is frozen wherever it
-@@ -1146,10 +1333,51 @@ skip_inject: ;
+@@ -1146,10 +1353,51 @@ skip_inject: ;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = hs->analog_rx;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
      data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
@@ -296,7 +327,7 @@ index ab241cf..e2d92e5 100644
          data->button[CELL_PAD_BTN_OFFSET_PRESS_RIGHT]    = hs->press_right;
          data->button[CELL_PAD_BTN_OFFSET_PRESS_LEFT]     = hs->press_left;
          data->button[CELL_PAD_BTN_OFFSET_PRESS_UP]       = hs->press_up;
-@@ -1183,7 +1411,7 @@ skip_inject: ;
+@@ -1183,7 +1431,7 @@ skip_inject: ;
          for (unsigned k = 0; k < sizeof pm / sizeof pm[0]; k++)
              if ((data->button[pm[k].word] & pm[k].bit) && data->button[pm[k].off] < 255)
                  data->button[pm[k].off] = 255;
@@ -305,7 +336,7 @@ index ab241cf..e2d92e5 100644
  
      /* Sensor data (only meaningful if SENSOR_ON) */
      if (setting & CELL_PAD_SETTING_SENSOR_ON) {
-@@ -1221,6 +1449,55 @@ emit:
+@@ -1221,6 +1469,55 @@ emit:
       * attack firing once.
       *
       * PAD_ALWAYS_CHANGE=1 restores the old always-a-packet behaviour. */
@@ -361,9 +392,11 @@ index ab241cf..e2d92e5 100644
      {
          unsigned int ea = (unsigned int)(uintptr_t)data_guest;
          vm_write32((unsigned long long)ea + 0, (unsigned int)data->len);   /* len (s32) */
-@@ -1240,6 +1517,11 @@ emit:
+@@ -1239,7 +1536,13 @@ emit:
+  * run off into the weeds before ever reaching gcm init. */
  s32 cellPadGetInfo(CellPadInfo2* info)
  {
++    pad_log_entry("cellPadGetInfo");
      uint32_t gaddr = (uint32_t)(uintptr_t)info;
 +    { static int d = -1;
 +      if (d < 0) d = getenv("PAD_NIDDBG") ? 1 : 0;
@@ -373,7 +406,7 @@ index ab241cf..e2d92e5 100644
      if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
      if (!gaddr)
-@@ -1257,6 +1539,39 @@ s32 cellPadGetInfo(CellPadInfo2* info)
+@@ -1257,6 +1560,39 @@ s32 cellPadGetInfo(CellPadInfo2* info)
       * not detected", took the auto-OK, and opened it again -- forever, before
       * it ever finished booting. Both entry points describe the same hardware
       * and have to answer the same way. */
@@ -413,7 +446,7 @@ index ab241cf..e2d92e5 100644
      u32 connected = 0;
      for (u32 i = 0; i < s_max_connect && i < PAD_MAX_HOST_PORTS; i++)
          if (s_host_state[i].connected || i == 0) connected++;
-@@ -1273,7 +1588,25 @@ s32 cellPadGetInfo(CellPadInfo2* info)
+@@ -1273,13 +1609,32 @@ s32 cellPadGetInfo(CellPadInfo2* info)
                    (s_host_state[i].connected || i == 0));
          vm_write16(gaddr + 0x00C + i * 2, on ? 0x054C : 0);   /* vendor: Sony  */
          vm_write16(gaddr + 0x10A + i * 2, on ? 0x0268 : 0);   /* product: DS3  */
@@ -440,7 +473,51 @@ index ab241cf..e2d92e5 100644
      }
      return CELL_OK;
  }
-@@ -1445,6 +1778,14 @@ s32 cellPadInfoSensorMode(u32 port_no)
+ 
+ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
+ {
++    pad_log_entry("cellPadGetInfo2");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+@@ -1338,6 +1693,7 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
+  * profile bits) mirroring the ports cellPadGetInfo2 already reports. */
+ s32 cellPadPeriphGetInfo(CellPadPeriphInfo* info_guest)
+ {
++    pad_log_entry("cellPadPeriphGetInfo");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+     if (!info_guest)
+@@ -1385,6 +1741,7 @@ s32 cellPadPeriphGetInfo(CellPadPeriphInfo* info_guest)
+ 
+ s32 cellPadSetPortSetting(u32 port_no, u32 port_setting)
+ {
++    pad_log_entry("cellPadSetPortSetting");
+     printf("[cellPad] SetPortSetting(port=%u, setting=0x%X)\n",
+            port_no, port_setting);
+ 
+@@ -1411,6 +1768,7 @@ s32 cellPadSetPortSetting(u32 port_no, u32 port_setting)
+  * the setting back sees what it asked for. */
+ s32 cellPadInfoPressMode(u32 port_no)
+ {
++    pad_log_entry("cellPadInfoPressMode");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+     if (port_no >= CELL_PAD_MAX_PORT_NUM)
+@@ -1420,6 +1778,7 @@ s32 cellPadInfoPressMode(u32 port_no)
+ 
+ s32 cellPadSetPressMode(u32 port_no, u32 mode)
+ {
++    pad_log_entry("cellPadSetPressMode");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+     if (port_no >= CELL_PAD_MAX_PORT_NUM)
+@@ -1441,15 +1800,25 @@ s32 cellPadSetPressMode(u32 port_no, u32 mode)
+  * cellPadGetData), which is what a DS3 lying still reports. */
+ s32 cellPadInfoSensorMode(u32 port_no)
+ {
++    pad_log_entry("cellPadInfoSensorMode");
+     if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
      if (port_no >= CELL_PAD_MAX_PORT_NUM)
          return CELL_PAD_ERROR_INVALID_PARAMETER;
@@ -454,6 +531,36 @@ index ab241cf..e2d92e5 100644
 +      if (nos) return 0; }
      return 1;                                  /* supported */
  }
+ 
+ s32 cellPadSetSensorMode(u32 port_no, u32 mode)
+ {
++    pad_log_entry("cellPadSetSensorMode");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+     if (port_no >= CELL_PAD_MAX_PORT_NUM)
+@@ -1466,6 +1835,7 @@ s32 cellPadSetSensorMode(u32 port_no, u32 mode)
+ 
+ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
+ {
++    pad_log_entry("cellPadGetCapabilityInfo");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+@@ -1488,6 +1858,7 @@ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
+ 
+ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+ {
++    pad_log_entry("cellPadSetActDirect");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
+ 
+@@ -1526,6 +1897,7 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+ 
+ s32 cellPadClearBuf(u32 port_no)
+ {
++    pad_log_entry("cellPadClearBuf");
+     if (!s_pad_initialized)
+         return CELL_PAD_ERROR_NOT_OPENED;
  
 diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
 index d0b6871..f197466 100644

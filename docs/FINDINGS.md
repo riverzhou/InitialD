@@ -6907,3 +6907,59 @@ sub_D4FC4(*v2 + 0x9A44);                       // 每帧更新手柄子系统
 3. 验证手段：把 `ID_FORCE_READY` 挂到 `0xD50A0` 的入口（每次 poll 前强写一次），
    然后在菜单里推左摇杆，看 `an0..an2` 是否跟着变 —— 这能一次性证明"只要门开了，
    模拟量就是对的"，剩下的就只是注册链。
+
+## 第一百九十四轮（2026-12-10 16:5x）：注册循环卡在 guest 自己的 libpad 状态上
+
+### 这轮测到的（`PAD_NIDDBG=1` 的入口表）
+
+游戏实际到达的手柄入口只有 8 个：
+
+```
+cellPadInit → cellPadGetInfo → cellPadGetCapabilityInfo → cellPadInfoPressMode
+→ cellPadInfoSensorMode → cellPadSetSensorMode → cellPadSetPressMode → cellPadGetData
+```
+
+**没有** `cellPadGetInfo2`、没有 `cellPadSetPortSetting`、没有 `cellPadGetRawData`
+（`PAD_NIDDBG` 里那条 GetRawData 分支一次都没打印，说明 stub `0x6CE340` 落在 GetInfo 上，
+和 IDA 里三个调用点只传一个全局指针完全一致）。
+
+### 注册函数 `sub_D4228` 的逻辑
+
+```c
+if ((*(u32*)(a1+4) & 1) == 0) return;          // 子系统未初始化就直接返回
+for (j = 0; ; j++) {
+    if ((int)sub_46EE7C(j, &dev) < 0) break;   // ← 第 0 号端口就 <0 的话，一个都不注册
+    v15 = sub_46EE60(j, ...);
+    if ((v15 >= 0 || v15 == 0x80000005) && j <= 3) { 注册这一条设备记录 }
+}
+*(u32*)(a1+12) = j;                            // 设备数 = 循环停下的 j
+```
+
+两个 thunk 的目标都是 **guest 自己的 libpad 实现**（不是我们的 HLE）：
+
+| thunk | 目标 | 关键判断 |
+|---|---|---|
+| `0x46EE7C` | `0x428470` | `*(TOC-4540) + 0x34 == 2`（状态字），且 `+0x2C > port`，否则返回 `0x80000009` |
+| `0x46EE60` | `0x428710` | 同一个状态对象 `+0x34 == 2`，否则返回 `0x80000009`；成功时把 `*a2 = -1` |
+
+也就是说：**`*(TOC-4540)` 这个 libpad 状态对象的 `+0x34` 必须等于 2**，`sub_D4228`
+才可能注册任何设备；而它现在显然不是 2（设备数一直是 0），因为 `sub_D3E88` 数出来是 0、
+`+0x191` 一直是 0。
+
+`TOC-4540`：`4540 = 0x11BC`，`TOC = 0x86A070` → 指针在 **`0x868EB4`**，
+对象字段：`+0x1C` 缓冲区、`+0x2C` 端口数、`+0x34` 状态（要 == 2）。
+
+### 下一步（很具体）
+
+1. 抓 `*(0x868EB4)` 指向的对象，看 `+0x34` 到底是多少、`+0x2C` 是多少：
+   在 watchdog 里加 8 行 dump（或者直接 `ID_WATCH_EA=<对象址>`），跑 30 秒即可。
+2. 如果 `+0x34 != 2`：找出谁写它（guest 侧 libpad 的 open/attach 逻辑，入口在
+   `0x428xxx` 这一族里），看它依赖哪个我们没实现的调用/字段。
+3. 如果 `+0x34 == 2` 而 `+0x2C == 0`：那是端口数没设，同样在这一族里找初始化点。
+
+### 本轮顺带的可用改进（都已提交）
+
+- `PAD_NIDDBG=1`：每个 `cellPad*` 入口第一次被调用时打一行（就是这张表）；
+- `cellPadGetInfo` 的 status 改成 `CONNECTED|CUSTOM_CONTROLLER`（=5，RPCS3 同样的对外值），
+  这是本作"接受一个端口"的硬条件；
+- `PAD_CONNECT_DELAY_MS`、`ID_FORCE_READY`、`ID_WATCH_PADOBJ` 三个探针（默认关）。
