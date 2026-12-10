@@ -6756,3 +6756,37 @@ PS3 的 8 声道顺序是 `FL, FR, FC, LFE, SL, SR, RL, RR`（side 在 rear 前�
    我们发布 `read_index % nblock`（刚消费完的块），两者差一个块；
 3. 音调不对（快/慢/低沉）→ 查 `CELL_AUDIO_BLOCK_SAMPLES`（256）与 187.5 块/秒的乘积
    是否正好 48 kHz，以及设备是否被 `audio_backend_room()` 反复挡住。
+
+## 第一百八十五轮（2026-12-10 16:0x）：**用户确认声音正常、闪烁消失**
+
+用户实测反馈：
+
+- 下混按 RPCS3 重写之后：「**声音好像正常了**」；
+- 「先 drain 再呈现 + flip 后等 ticker 取走」之后：「**闪烁好像也好了**」。
+
+### 声音这条链最终确定的四层
+
+| 层 | 症状 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | 音频队列收不到事件 | `sys_event_find_queue_by_key()` 对 `key==0` 直接返回"未找到" | 去掉特判 |
+| 2 | 心跳发到错的队列 | `cellAudioSetNotifyEventQueue(key=0)` 被字面存下；固件把 0 当 `_mxr000`（`0x8000CAFE02460300`）的占位符 | 轮询等 mxr000 出现并换 key（RPCS3 同款 hack） |
+| 3 | 端点不消费就永远等 | 混音线程在 `audio_backend_room()==0` 上死等，连带 guest 心跳停摆 | 250 ms 无进展退回时钟节拍 |
+| 4 | 有声音但爆音/怪 | 下混：L/R ×0.75、中置 ×0.6、**LFE 左右各加一遍**、side/rear 顺序反、硬 clamp | 按 RPCS3 的 `mix<SURROUND_7_1,STEREO>` 重写 + 软限幅 |
+
+我用 `AUDIO_WAV` + `AUDIO_IGNORE_DEVICE=1`（agent 会话里 WASAPI 端点不消费，
+所以必须绕过设备闸门）在本机抓到 100 秒真实混音并做了量化：
+
+```
+t=50..60s  rms -21.5 dBFS  peak 0.40   |x|>=0.999 的样本: 0 个（改前会削顶）
+跳变 >0.15 的样本 0.098%，位置 mod 256 完全分散 → 没有块拼接咔哒
+频谱平坦度 0.25，主峰 261 Hz / 620 Hz → 有明确音高，不是噪声
+```
+
+### 闪烁这条：一句话结论
+
+呈现点不在帧边界上。本作走立即模式 HLE（`put` 只有 0x614），draw 在 guest 线程
+当场执行，而呈现由 host 线程按 `s_flip_pending` 触发、最多晚 16 ms，
+于是有机会把"下一帧画到一半"的 surface 拷上屏（draw 计数 190 → 320 → 60 是铁证）。
+修法两步：**present 之前先 drain**，以及 **flip 后 guest 线程等 ticker 把这一帧取走**
+（`RESC_FLIP_WAIT`，默认开，100 ms 上限防卡死）。验证：窗口连拍 120 帧，
+消息窗区域 text 计数 13585 恒定，改前每 ~40 帧掉一整帧。
