@@ -62,6 +62,8 @@
  * there is nothing to shim: the 15.6 ms default timer granularity this works
  * around is a Windows problem. */
 #include <timeapi.h>
+
+extern unsigned g_id_input_obj;   /* defined in ps3recomp/runtime/ppu/ppu_loader.cpp */
 #endif
 
 /* ---------------------------------------------------------------------------
@@ -645,6 +647,25 @@ static DWORD WINAPI watchdog_thread(void*)
          * direction and scan for the mask word the input manager keeps
          * (0x0D50A0 writes the current mask at object+0x138, pressed at +0x130).
          * The addresses that light up while the key is held are the candidates. */
+        /* ID_WATCH_INPUT=1: dump 96 bytes of the pad manager (object + 0x120)
+         * every tick. The object lives on the heap, so this is the only way to
+         * be sure the watched address is still the input state and not a stale
+         * one from a previous process layout. */
+        { static int wi = -1;
+          if (wi < 0) wi = getenv("ID_WATCH_INPUT") ? 1 : 0;
+          if (wi && g_id_input_obj) {
+              const unsigned ea = g_id_input_obj + 0x120u;
+              fprintf(stderr, "[inp] ea=0x%08X:", ea);
+              for (int i = 0; i < 96; i += 4) {
+                  const unsigned char* q = vm_base + ea + i;
+                  fprintf(stderr, " %08X",
+                          ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                          ((unsigned)q[2] << 8) | (unsigned)q[3]);
+              }
+              fprintf(stderr, "%c", 10);
+              fflush(stderr);
+          } }
+
         { static const char* se = (const char*)-1;
           if (se == (const char*)-1) se = getenv("ID_SCAN");
           if (se && *se) {

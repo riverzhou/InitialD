@@ -209,6 +209,7 @@ def start_game():
         'set PAD_NO_SENSOR=' + os.environ.get('PAD_NO_SENSOR', ''),
         'set ID_WATCH_EA=' + os.environ.get('ID_WATCH_EA', ''),
         'set ID_WATCHDOG=' + os.environ.get('ID_WATCHDOG', '25'),
+        'set ID_WATCH_INPUT=' + os.environ.get('ID_WATCH_INPUT', ''),
         'set ID_FLASHCOUNT=1',
         'set LD_FRAME_DUMP=' + OUT,
         'set LD_FRAME_DUMP_EVERY=30',
