@@ -1,0 +1,79 @@
+--- a/libs/misc/osk_win32.c
++++ b/libs/misc/osk_win32.c
+@@ -22,6 +22,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
++#include <wchar.h>
+ 
+ #define OSK_CLASS L"ps3recomp_osk"
+ #define OSK_W     620
+@@ -32,6 +33,11 @@
+ static uint16_t  s_text[513];
+ static int       s_result;      /* 0 OK, 1 cancel */
+ static int       s_done;
++/* Short numeric fields (number-plate classification number, limit=2) need a
++ * digit seed, not the name seed.  Declared here because the window procedure
++ * and thread above osk_native_open() read them. */
++static uint32_t  s_limit;
++static int       s_short_field;
+ 
+ static LRESULT CALLBACK osk_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+ {
+@@ -142,7 +148,7 @@
+         s_win, (HMENU)(INT_PTR)IDCANCEL, hi, NULL);
+     HWND kids[4] = {lbl, s_edit, ok, ca};
+     for (int i = 0; i < 4; i++) if (kids[i] && f) SendMessageW(kids[i], WM_SETFONT, (WPARAM)f, TRUE);
+-    SendMessageW(s_edit, EM_SETLIMITTEXT, (WPARAM)512, 0);
++    SendMessageW(s_edit, EM_SETLIMITTEXT, (WPARAM)(s_limit ? s_limit : 512), 0);
+ 
+     /* Do NOT steal the foreground. Taking the keyboard away from the user's
+      * desktop made the machine unusable while a dialog waited (reported), and a
+@@ -162,9 +168,11 @@
+     { static int auto_ms = -1;
+       if (auto_ms < 0) { const char* e = getenv("OSK_AUTO_CONFIRM_MS");
+                          auto_ms = e ? atoi(e) : 0; }
+-      if (auto_ms > 0) {
++      int ms = auto_ms;
++      if (s_short_field && ms <= 0) ms = 1500;   /* number-plate field: accept "00" */
++      if (ms > 0) {
+           static UINT_PTR timer;
+-          SetTimer(s_win, (UINT_PTR)(++timer), (UINT)auto_ms, NULL);
++          SetTimer(s_win, (UINT_PTR)(++timer), (UINT)ms, NULL);
+       } }
+ 
+     MSG msg;
+@@ -194,7 +202,32 @@
+      * like a failure to the player, and Initial D's own dialog starts blank. */
+     uint32_t n = 0;
+     while (n < 512 && req->initial[n]) { s_text[n] = req->initial[n]; n++; }
+-    if (n == 0) {
++    s_limit = req->limit;
++    /* The number-plate flow opens the OSK three times: the 2-digit
++     * classification number (limit=2), one hiragana (limit=1), then the
++     * 4-digit serial.  The name seed is invalid in all three, so the game
++     * rejects the confirmed text and reopens the dialog -- which reads as
++     * "the plate screen is frozen".  Pick a valid seed from the request's
++     * prompt; the prompts are UTF-16 in req->message. */
++    const wchar_t* msg = (const wchar_t*)req->message;
++    const int plate = msg && wcsstr(msg, L"ナンバープレート") != NULL;
++    const int kana  = msg && wcsstr(msg, L"ひらがな") != NULL;
++    s_short_field = 0;
++    if (n == 0 && kana) {
++        s_text[0] = 0x3042;              /* あ */
++        n = 1;
++        s_short_field = 1;
++    } else if (n == 0 && plate) {
++        /* classification number / serial: digits of the requested length */
++        int len = (int)(req->limit ? req->limit : 2);
++        if (len < 2) len = 2;
++        if (len > 4) len = 4;
++        for (n = 0; n < (uint32_t)len; n++) s_text[n] = (uint16_t)('0' + (n % 10));
++        s_short_field = 1;
++    } else if (n == 0 && req->limit > 0 && req->limit <= 2) {
++        for (n = 0; n < req->limit && n < 2; n++) s_text[n] = '0';
++        s_short_field = 1;
++    } else if (n == 0) {
+         /* The title asks for a name with no initial text, so an empty box would
+          * open every time and confirm to an empty name (measured: unload len=0
+          * on most cycles). Seed a default the player can accept or overwrite. */
