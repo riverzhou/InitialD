@@ -972,6 +972,48 @@ static DWORD WINAPI perf_threads_thread(LPVOID)
 }
 #endif
 
+#ifdef _WIN32
+/* ID_VM_DUMP_GATE=<file> ID_VM_DUMP_DIR=<dir>: every time the gate file
+ * appears (remove it to re-arm), write the 256 MB guest main memory to
+ * <dir>m_NN.bin.  Three dumps -- two in one camera view, one in the other --
+ * diffed offline isolate the view-mode state: bytes identical within a view but
+ * different across views. */
+extern "C" uint8_t* vm_base;
+static DWORD WINAPI vm_dump_thread(LPVOID)
+{
+    const char* gate = getenv("ID_VM_DUMP_GATE");
+    const char* dir  = getenv("ID_VM_DUMP_DIR");
+    if (!gate || !dir) return 0;
+    int n = 0, armed = 1;
+    fprintf(stderr, "[vmdump] ready gate=%s\n", gate);
+    for (;;) {
+        Sleep(150);
+        FILE* f = fopen(gate, "rb");
+        const int on = f != NULL;
+        if (f) fclose(f);
+        if (!on) { armed = 1; continue; }
+        if (!armed) continue;
+        armed = 0;
+        char path[600];
+        snprintf(path, sizeof path, "%s\\vm_%02d.bin", dir, n++);
+        FILE* w = fopen(path, "wb");
+        if (w) {
+            /* The VM is VirtualAlloc(MEM_RESERVE) and committed lazily by the
+             * fault handler; a bulk fwrite over reserved pages wrote 0 bytes.
+             * Commit the range first, then write and report the count. */
+            if (!VirtualAlloc(vm_base, 0x10000000u, MEM_COMMIT, PAGE_READWRITE))
+                fprintf(stderr, "[vmdump] commit failed (%lu)\n", GetLastError());
+            const size_t got = fwrite(vm_base, 1, 0x10000000u, w);   /* VM_MAIN_MEM_SIZE */
+            fclose(w);
+            fprintf(stderr, "[vmdump] %s -> %zu bytes\n", path, got);
+            fprintf(stderr, "[vmdump] wrote %s\n", path);
+            fflush(stderr);
+        }
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -1029,6 +1071,8 @@ int main(int argc, char** argv)
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
 #ifdef _WIN32
+    if (getenv("ID_VM_DUMP_GATE"))
+        CreateThread(NULL, 256u * 1024, vm_dump_thread, NULL, 0, NULL);
     if (getenv("ID_PERF_THREADS"))
         CreateThread(NULL, 128u * 1024, perf_threads_thread, NULL, 0, NULL);
 #endif
