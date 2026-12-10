@@ -7019,3 +7019,55 @@ return sub_429AD4(v4, v5, 1000);        /* 成功时才会把状态推到 2 */
 如果 `sub_6CF460` 的真实语义不是 malloc，那本作的 libpad open 就是被这个错映射卡死的
 —— 而这会同时解释：为什么手柄数据（GetData）明明是通的，游戏的"手柄子系统"却一个设备
 都注册不上。
+
+## 第一百九十六轮（2026-12-10 17:4x）：手柄初始化卡在一个"字符串转换函数"上
+
+### 打开 libpad 的那条链
+
+`sub_D6994`（输入管理器 init）→ `sub_D4D50(padobj, 1, 8)` → 里面：
+
+```c
+v6 = sub_D352C();
+if (v6 == 0) {
+    v6 = sub_6CEFA0();          /* ← HLE 调用，无参数，返回值当错误码 */
+    if (v6 == 0) {
+        ... 填端口数/块数 ...
+        v9 = sub_46EE98(&v17);  /* thunk → sub_429DB0 = guest libpad open */
+        ...
+        a1[1] |= 1;             /* padobj+4 的"已初始化"位 */
+    }
+}
+```
+
+实测：`_sys_heap_malloc`（libpad open 的第一步）**一次都没被调用** —— 说明
+`sub_429DB0` 从未进入，init 在更早的地方就返回非 0 了。
+
+### 可疑点：`sub_6CEFA0` 被解析成 `UCS2stoUTF8s`
+
+我们的导入表（`work/out_jp/EBOOT.imports.json`）里：
+
+```
+stub 0x6CEFA0 -> library cellL10n, NID 0x2AD091C6 -> 我们注册成 UCS2stoUTF8s
+```
+
+而它在这个位置是被**当 0 参数、返回错误码**调用的。一个字符串转换函数不可能有这个形态。
+同一类现象在音频那条线上也出现过一次：`stub 0x6CF5C0` 被映射成
+`_sys_heap_create_heap`，但线程体的调用形态明显是 `sys_ppu_thread_exit`。
+
+### 结论 / 下一步（优先级最高）
+
+**导入 stub ↔ NID 的配对可能错位**（至少部分库）。这会同时解释：
+手柄数据明明能到（GetData 通）、但游戏的手柄子系统一个设备都注册不上 ——
+因为 `sub_6CEFA0` 这个"前置检查"永远返回非 0。
+
+核对办法（下一轮直接做）：
+
+1. 用 RPCS3 的本地源码 `D:\GitHub\rpcs3` 里的 `PPUFunction.cpp` 名字表（`case 0x...: return "name"`）
+   把**每个**导入 stub 的 NID 对回名字，再和 `port/build_rel/ppu_hle_nids.cpp` 比；
+   已经验证过 `sysPrxForUser` 的 24 个 NID **全部正确**（0 处不一致），所以问题不在名字表，
+   而在 `EBOOT.imports.json` 里 stub 地址和 NID 的**配对**。
+2. 直接读 ELF 的 `.lib.stub` 段（ppu_loader 也是从那里取的），确认每个 stub 的
+   `stub_header`（8 字节）+ `stub_ea` 与 NID 的顺序。若 loader 把 stub 地址算错一格，
+   就会整体错位。
+3. 判据：`0x6CEFA0` 的真实身份应该是"无参、返回 0 = 成功"的固件调用（`cellSysutilCheckCallback`
+   这类）。对上了，手柄初始化就能往下走。

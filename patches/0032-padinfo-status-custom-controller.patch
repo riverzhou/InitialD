@@ -562,15 +562,27 @@ index ab241cf..f11a708 100644
      if (!s_pad_initialized)
          return CELL_PAD_ERROR_NOT_OPENED;
  
-diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
-index d0b6871..f197466 100644
---- a/libs/input/cellPad.h
-+++ b/libs/input/cellPad.h
-@@ -56,6 +56,7 @@ extern "C" {
- #define CELL_PAD_STATUS_DISCONNECTED    0
- #define CELL_PAD_STATUS_CONNECTED       1
- #define CELL_PAD_STATUS_ASSIGN_CHANGES  2
-+#define CELL_PAD_STATUS_CUSTOM_CONTROLLER 4
+diff --git a/libs/system/sysPrxForUser.c b/libs/system/sysPrxForUser.c
+index 05c8b49..5865c5b 100644
+--- a/libs/system/sysPrxForUser.c
++++ b/libs/system/sysPrxForUser.c
+@@ -1183,7 +1183,18 @@ void* _sys_realloc(void* ptr, u32 size)
  
- /* Device type */
- #define CELL_PAD_DEV_TYPE_STANDARD      0
+ void* _sys_heap_malloc(sys_heap_t heap, u32 size)
+ {
+-    return sys_heap_malloc(heap, size);
++    void* r = sys_heap_malloc(heap, size);
++    /* PAD_NIDDBG also reports heap traffic: Initial D's guest libpad allocates
++     * its port buffer through this call during pad open, and a failing
++     * allocation there aborts the open before the state reaches 2
++     * (docs/FINDINGS.md 195). */
++    { static int d = -1;
++      if (d < 0) d = getenv("PAD_NIDDBG") ? 1 : 0;
++      if (d) { static int n = 0;
++        if (PS3_LOG_FIRST(n, 12))
++            fprintf(stderr, "[padnid] _sys_heap_malloc(heap=0x%08X size=%u) -> %p%c",
++                    (unsigned)heap, size, r, 10); } }
++    return r;
+ }
+ 
+ void* _sys_heap_memalign(sys_heap_t heap, u32 align, u32 size)
