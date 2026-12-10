@@ -7176,3 +7176,46 @@ cellSyncMutexUnlock**：紧随其后的 0x80012003 常数是 cellSysmodule 的�
 `func_006CDFE0` 就是 `ps3_hle_call(0x91F2B7B0) /* import stub */`，
 和 json 一致；`cellAudioInit` 那条链（stub 0x6CE540 → 0x0B168F92）也一致。
 所以"配对错位"的怀疑可以彻底撤掉 —— 真正的问题是**没人调用初始化**。
+
+## 第一百九十九轮（2026-12-10 19:1x）：门确实在函数最开头，但 stub 分派还没对上号
+
+### 确认的事实
+
+`sub_D4D50`（手柄子系统 init）**第一条指令就是门**：
+
+```asm
+0x0D4D50  stdu r1, ...          ; 序言
+0x0D4D7C  bl   sub_D352C        ; ← 门
+0x0D4D80  mr.  r31, r3
+0x0D4D84  bne  loc_D4EA4        ; 非 0 直接返回（跳过整个 init）
+0x0D4D88  bl   sub_6CEFA0       ; 第二道门
+0x0D4DA0  ...                   ; 才开始写 pad 槽/设备数
+```
+
+### 还没对上号的一处（下轮第一条）
+
+门里调用的 stub `0x6CDFE0` 在导入表里是 `0x91F2B7B0`，我们注册成
+`cellSyncMutexUnlock`。给这个函数加了 `PAD_NIDDBG` 日志后，整局只看到**两次**调用，
+参数是 `0xF60F7C / 0xF611FC`（**都是合法的 guest 地址**），**没有** `0x1C`：
+
+```
+[padnid] cellSyncMutexUnlock(ea=0x00F60F7C)
+[padnid] cellSyncMutexUnlock(ea=0x00F611FC)
+```
+
+→ 要么 `sub_D4D50` 没有被调用，要么这个 stub 的分派没有落到我们的 handler 上。
+两者可以用**同一件**工具分开：在 HLE 分派入口（`ps3_hle_call`）按 NID 加一行日志，
+同时打印 r3。下一轮做这个，一次就能定性。
+
+### 另一个已确认的坑：不用再怀疑导入表配对
+
+这轮用 IDA 的 xref 验证了两件事：
+
+- `cellAudioInit` 的 stub 是 **0x6CE540**（调用点 `0x2A715C`，在 `0x2A70F0` 里），
+  和 `EBOOT.imports.json` 一致；而 ELF 的 stub 表里 cellAudio 的第一项写的是 `0x6CE560`
+  —— 说明**表里存的是 stub 尾部/描述符地址，loader 已经减掉了 0x20**，
+  所以我们的 json 是对的；
+- `0x40E895D3 = cellSysutilGetSystemParamInt`、`0x4692AB35 = cellAudioOutConfigure`
+  这类名字哈希都与固件一致（`0x91F2B7B0 = cellSyncMutexUnlock` 同样一致）。
+
+结论：**导入表、名字表都没问题**，指针应当指向"谁调用了 init / init 走到哪一步"。
