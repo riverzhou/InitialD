@@ -8255,3 +8255,27 @@ RPCS3 的真实管线是：raw → `NormalizeStickInput` 归一化到 **±255** 
 比赛段 3 秒线程采样仍是两条 host 线程各 ~100%（3031ms/2828ms），
 且这两条**不是** guest PPU 线程（hosttid 不在 `[THREAD n]` 列表里）——
 更像 live-draw 渲染线程 + SPU workload 线程。下一步给这两条线程加名字/计时再定。
+
+## 第二百三十一轮（2026-12-10 21:5x）：-O3 -march=native 编 lifted 代码，片头 +30%
+
+用户问帧率瓶颈。用新加的 `ID_PERF_THREADS=1`（`port/main.cpp` 每秒打印最耗 CPU 的 host 线程，
+带 `ps3_thread_name` 名字）实测比赛：
+
+```
+[perf] top0 tid=... 112% cpu=...  spu CriSr thread group:0
+[perf] top1 tid=... 106% cpu=...  ppu main
+[perf] top2 tid=...  64% cpu=...  ?
+```
+
+两条线程都**满载**，而且都不是空转（WAIT_SIGNAL 是条件变量阻塞）：比赛是纯 CPU 受限。
+`PS3_NO_AUDIO=1` 关音频后 26.5 fps（差别不大），说明不是混音，是 CRI/SPU 解码与 PPU 主线程本身。
+
+尝试把 lifted PPU/SPU 的编译选项从 `-O2` 提到 **`-O3 -march=native`**：
+
+| 场景 | 改前 | 改后 |
+|---|---|---|
+| 片头影片 | 16.3 fps | **21.3 fps（中位）/22.8（均值），约 +30%** |
+| 比赛（同名窗口测量） | 25.7 fps | 20.5–26.5（不同跑法波动大，未确认提升） |
+
+结论：编译优化对 SPU 解码有效（片头），但离 30/60 还差；比赛被 ppu main + CRI SPU 双满载卡住。
+下一步试 ThinLTO；若仍不够，则要动 SPU/PPU 执行层（超出“换编译选项”的范围）。

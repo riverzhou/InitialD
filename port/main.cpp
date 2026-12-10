@@ -880,6 +880,98 @@ static void boot_mark(const char* what)
     fflush(stderr);
 }
 
+
+#ifdef _WIN32
+#include <tlhelp32.h>
+
+/* ID_PERF_THREADS=1: once a second, print the four host threads that burned the
+ * most CPU in the last second, with the name ps3_thread_name() gave them
+ * ("ppu main", "spurs pm", "spurs kernel", "spu job", "audio mix", ...).
+ *
+ * The window title's FPS says the scene is slow but not WHO is slow, and the
+ * guest-PC sampler only sees ntdll while threads are parked.  This table is how
+ * the race's two saturated, NON-guest threads were identified as SPURS-side
+ * threads instead of the guest PPU. */
+static DWORD WINAPI perf_threads_thread(LPVOID)
+{
+    typedef HRESULT (WINAPI *get_desc_fn)(HANDLE, PWSTR*);
+    get_desc_fn get_desc = (get_desc_fn)(void*)GetProcAddress(
+        GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
+    struct Ent { DWORD id; BYTE used; ULONGLONG cpu; char name[56]; };
+    static Ent prev[512];
+    fprintf(stderr, "[perf] thread sampler up%c", 10);
+    for (;;) {
+        Sleep(1000);
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap == INVALID_HANDLE_VALUE) continue;
+        Ent cur[512];
+        int n = 0;
+        THREADENTRY32 te; te.dwSize = sizeof te;
+        if (Thread32First(snap, &te)) do {
+            if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
+            if (n >= (int)(sizeof cur / sizeof cur[0])) break;
+            HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+            if (!h) continue;
+            ULONGLONG cpu = 0;
+            FILETIME c, e, k, u;
+            if (GetThreadTimes(h, &c, &e, &k, &u)) {
+                cpu = (((ULONGLONG)k.dwHighDateTime << 32) | k.dwLowDateTime)
+                    + (((ULONGLONG)u.dwHighDateTime << 32) | u.dwLowDateTime);
+            }
+            cur[n].id = te.th32ThreadID;
+            cur[n].used = 1;
+            cur[n].cpu = cpu;
+            cur[n].name[0] = 0;
+            if (get_desc) {
+                PWSTR d = NULL;
+                if (SUCCEEDED(get_desc(h, &d)) && d) {
+                    WideCharToMultiByte(CP_UTF8, 0, d, -1, cur[n].name,
+                                        sizeof cur[n].name, NULL, NULL);
+                    LocalFree(d);
+                }
+            }
+            if (!cur[n].name[0]) {
+                /* name-less: fall back to the thread's start address */
+                typedef LONG (NTAPI *ntq_fn)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+                static ntq_fn ntq;
+                if (!ntq) ntq = (ntq_fn)(void*)GetProcAddress(GetModuleHandleA("ntdll.dll"),
+                                                              "NtQueryInformationThread");
+                void* start = NULL; ULONG got = 0;
+                if (ntq && ntq(h, 9 /*ThreadQuerySetWin32StartAddress*/, &start,
+                               sizeof start, &got) == 0 && start) {
+                    snprintf(cur[n].name, sizeof cur[n].name, "@%p", start);
+                } else {
+                    snprintf(cur[n].name, sizeof cur[n].name, "?");
+                }
+            }
+            n++;
+            CloseHandle(h);
+        } while (Thread32Next(snap, &te));
+        CloseHandle(snap);
+        for (int i = 0; i < n; i++) {
+            ULONGLONG p = 0;
+            for (int j = 0; j < (int)(sizeof prev / sizeof prev[0]); j++)
+                if (prev[j].used && prev[j].id == cur[i].id) { p = prev[j].cpu; break; }
+            cur[i].cpu = (cur[i].cpu > p) ? cur[i].cpu - p : 0;
+        }
+        for (int k = 0; k < 4 && k < n; k++) {
+            int best = -1;
+            for (int i = 0; i < n; i++)
+                if (cur[i].used && (best < 0 || cur[i].cpu > cur[best].cpu)) best = i;
+            if (best < 0 || cur[best].cpu == 0) break;
+            fprintf(stderr, "[perf] top%d tid=%lu %6.1f%% cpu=%-8llums %s%c", k,
+                    (unsigned long)cur[best].id, cur[best].cpu / 10000.0,
+                    (unsigned long long)(cur[best].cpu / 10000), cur[best].name, 10);
+            cur[best].used = 0;
+        }
+        memcpy(prev, cur, sizeof prev);
+        if (n < (int)(sizeof prev / sizeof prev[0]))
+            memset(&prev[n], 0, sizeof prev[0] * ((sizeof prev / sizeof prev[0]) - n));
+    }
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -936,6 +1028,10 @@ int main(int argc, char** argv)
     /* stop runs once at process exit, whichever path ends the run. */
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+#ifdef _WIN32
+    if (getenv("ID_PERF_THREADS"))
+        CreateThread(NULL, 128u * 1024, perf_threads_thread, NULL, 0, NULL);
+#endif
 
     /* ID_WATCHDOG=<seconds>: every <n> seconds, print every guest thread's guest
      * lr / r3 / sp with the frames above it, plus which HLE each thread is
