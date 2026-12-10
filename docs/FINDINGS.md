@@ -7513,3 +7513,45 @@ cellUsbdInit()  →  cellUsbdRegisterLdd(ops)  →  [USB 设备插入]
 
 如果需要，也可以把 attach 的**触发时机**做成 `cellUsbdInit` 之后 200 ms（模拟插入），
 这样时序更接近真机。这条一旦走通，方向键/油门的模拟量链路就整条接通了。
+
+## 第二百零七轮（2026-12-10 22:4x）：`cellUsbd` 只被 Init 过 —— USB 不是触发点
+
+把 `cellUsbd` 的每个入口都加了 `PAD_NIDDBG` 日志，跑满 30 秒（开机→菜单）：
+
+```
+[usbd] entry cellUsbdInit
+```
+
+**只有 Init**：没有 `RegisterLdd`、没有 `GetDeviceList`、没有 `OpenPipe`。
+所以上一轮"设备插入 → LDD attach → 游戏 open libpad"的假设**不成立**——
+本作根本没有注册 LDD，也就不会收到 attach。
+
+（本轮同时按这个假设做了实现：`cellUsbdGetDeviceList` 现在报告一个虚拟 DS3 设备、
+`cellUsbdRegisterLdd` 会把 ops 记进 `s_attach_pending`，由每帧的 pad poll 钩子在
+guest 上下文里延迟派发一次 `attach(devId)`。代码保留、默认不触发，因为本作不注册 LDD。）
+
+### 现在的完整事实链（全部实测）
+
+```
+sub_D6994（输入管理器 init）
+  → sub_D4D50(padobj=0xB373CC, 1, 8)      ← 确实执行，且完成了初始化（hdr4=1、槽=-1）
+      → 门1: cellSysmoduleIsLoaded(0x1C) → 0x80012003 → cellSysmoduleLoadModule(0x1C) → OK
+      → 门2: cellUsbdInit() → OK（只此一次）
+      → sub_46EE68(&dev) = sub_428710      ← 查设备：要求 guest libpad 状态 +0x34 == 2
+            但 0xED48A4 整块是 0 → 返回 0x80000009 → 一个设备都注册不上
+```
+
+而 guest libpad 的 open 函数 `sub_429DB0`：
+- 没有直接调用者；
+- 它的 OPD `0x85F550` 也没有任何引用；
+- `PS3_CALLTRACE_TO=0x00429DB0` 跑 30 秒 **零命中**。
+
+### 下一轮两个明确方向
+
+1. **盯状态设置函数**：`sub_429AD4` 是把状态推到 2 的那个（由 open 调用）。
+   用 `PS3_CALLTRACE_TO=0x00429AD4` 跟一次；如果也没有命中，说明"状态=2"从来只能由
+   open 产生，而 open 无人调用 —— 那就要问"真机上第一次 open 是谁发起的"。
+2. **查 pad 驱动里的"已连接"分支**：`sub_2A8450`（每帧的 pad 驱动）里读
+   `cellPadGetInfo` 的 `status == 5`（我们上一轮已经按 RPCS3 改成 5）。
+   顺着这个分支往下看它是否就是"open libpad"的入口；如果是，就在那里找它依赖的
+   先决条件（很可能还是某个我们没喂的 HLE 返回值）。
