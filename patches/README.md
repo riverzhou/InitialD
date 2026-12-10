@@ -48,3 +48,4 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0045-revert-ab-swap-rpcs3-layout.patch` | 撤销 `0044`：恢复 **RPCS3 同款布局** A=✕、B=○（用户要求与 RPCS3 保持一致，不做自定义交换） | 第 224 轮：RPCS3 默认 pad handler 就是 A=Cross、B=Circle；因此本作提示里的“○”在手柄上应 **按 B**，A 是取消 |
 | `0046-pad-raw-axis.patch` | `cellPad.c`：新增 `PAD_RAW_AXIS=1`，摇杆按 RPCS3 的线性映射（无死区、不把剩余行程重新拉满） | 第 225 轮：用户反馈手感与 RPCS3 不一致；默认路径有 7849 死区且重拉伸，小幅度更“冲” |
 | `0047-rpcs3-stick-curve.patch` | `cellPad.c`：摇杆完全按 RPCS3 `NormalizeStickDeadzone`+`ConvertAxis` 实现（径向死区 7849、anti-deadzone 13%、Y=255-ly），默认生效；不再需要 `PAD_RAW_AXIS` | 第 226 轮：RPCS3 默认 XInput 参数（thumb_max=32767, deadzone=7849, anti_deadzone=4259）；旧路径是逐轴死区+剩余行程重拉伸，手感不同 |
+| `0048-stick-raw-axis-scale.patch` | `cellPad.c`：RPCS3 摇杆曲线的输入归一化改为 `raw/32767`（原来误用 `raw/255`，任何小偏移都被当成满舵） | 第 227 轮：用户看到菜单自己一直往下滚；日志 `lx=131 ly=129` 静止值经旧公式会变成满舵。修后菜单不再自滚 |

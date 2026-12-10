@@ -1,0 +1,19 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -428,8 +428,14 @@
+     const float dz      = 7849.0f / dz_max;
+     const float anti_dz = 4259.0f / dz_max;
+ 
+-    float x = (float)rx / 255.0f;
+-    float y = (float)ry / 255.0f;
++    /* The raw XInput axis is -32768..32767; RPCS3 first normalizes it to
++     * -255..255 (NormalizeStickInput) and NormalizeStickDeadzone then divides
++     * by 255 again, i.e. the deadzone math sees raw/32767.  Dividing the raw
++     * value by 255 here made any deflection > ~255 counts read as a full stick
++     * (mag clamped to 1), so a drifting pad held DOWN forever and the menus
++     * scrolled on their own. */
++    float x = (float)rx / 32767.0f;
++    float y = (float)ry / 32767.0f;
+     float mag = sqrtf(x * x + y * y);
+     if (mag > 1.0f) mag = 1.0f;
+ 
