@@ -8348,3 +8348,18 @@ RPCS3 的真实管线是：raw → `NormalizeStickInput` 归一化到 **±255** 
 - 用户的“朝后”不太可能是右摇杆漂移造成（除非游戏只在运动时启用右摇杆视角，未验证）。
 
 下一步只能靠用户提供**动态证据**（几秒手机视频）或确认其 exe/手柄状态。
+
+## 第二百三十七轮（2026-12-10 22:5x）：暂停花屏是**过渡帧**，暂停菜单本身能正确渲染
+
+用 `LD_SURF_DUMP_GATE=<file>`（文件出现时 dump 一次、删除后可重触发）在**暂停按下之后**抓帧：
+
+- `f003936_*` 全部 surface 转存到 `work/outs/surfs/`；
+- 同一帧的 `LD_FRAME_DUMP`（`work/shots/pause_frame.png`）里，暂停菜单（Continue/Retry/
+  BGM音量/SE音量/終了）**完整正确**；
+- 而按 START 后**第一帧**曾抓到纯色块（`pause3.png`）。
+
+结论：花屏是**过渡帧**（暂停层刚切进来、UI surface 还没写完就被 present），不是菜单本身画错。
+这与用户“玩到一半突然花”的现象一致：present 与 guest 写 surface 存在**单缓冲竞争**。
+下一步方向：present 前对扫描面做稳定快照/双缓冲，避免把写了一半的 surface 呈现出去。
+
+`LD_SURF_DUMP`/`GATE` 的用法也记在这里，后续查花屏可直接复用。
