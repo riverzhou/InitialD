@@ -1,0 +1,36 @@
+From f9dc48b832449ab8981387c341bfbfb249ab0250 Mon Sep 17 00:00:00 2001
+From: Mathieu Rancourt <matranc03@gmail.com>
+Date: Sat, 28 Nov 2026 14:59:15 -0500
+Subject: [PATCH] spu: defer clock_gettime in spu_lockline_lock past brief
+ spins
+
+Most lock-line holds last well under 200 ns (a single 128-byte line copy or short holder scan), yet any contested trylock immediately called spu_lockline_now_ns() twice before completing its first 16-pause spin.
+
+Run a brief exponential backoff spin (16, 32, 64, 128 pauses) before reading the monotonic clock, then continue the existing 20 us bounded spin-before-park loop starting at backoff 256. Also hint the uncontended trylock fast path as likely.
+
+Related to #821.
+---
+ runtime/spu/spu_coherency.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/runtime/spu/spu_coherency.c b/runtime/spu/spu_coherency.c
+index 2d3d93a47..c265520b7 100644
+--- a/runtime/spu/spu_coherency.c
++++ b/runtime/spu/spu_coherency.c
+@@ -105,9 +105,14 @@ static inline void spu_lockline_relax(void)
+ }
+ void spu_lockline_lock(void)
+ {
+-    if (!pthread_mutex_trylock(&g_lockline)) return;
++    if (__builtin_expect(!pthread_mutex_trylock(&g_lockline), 1)) return;
++    /* Brief polite spin before touching clock_gettime (most holds are <200 ns). */
++    for (unsigned backoff = 16; backoff <= 64u; backoff *= 2u) {
++        for (unsigned i = 0; i < backoff; ++i) spu_lockline_relax();
++        if (!pthread_mutex_trylock(&g_lockline)) return;
++    }
+     const uint64_t give_up = spu_lockline_now_ns() + 20000u;
+-    for (unsigned backoff = 16;; backoff = backoff < 1024u ? backoff * 2u : backoff) {
++    for (unsigned backoff = 128;; backoff = backoff < 1024u ? backoff * 2u : backoff) {
+         for (unsigned i = 0; i < backoff; ++i) spu_lockline_relax();
+         if (!pthread_mutex_trylock(&g_lockline)) return;
+         if (spu_lockline_now_ns() >= give_up) break;

@@ -1,0 +1,1064 @@
+From 655e3c96049df8e3ab31613ec3326dcdfb5b88f8 Mon Sep 17 00:00:00 2001
+From: xuxinsss <397334202@qq.com>
+Date: Sat, 28 Nov 2026 13:39:51 +0800
+Subject: [PATCH 1/4] Publish PM benchmark hop completion before waking the
+ next worker
+
+---
+ tests/bench_spurs_pm_hop.c      |  5 ++++-
+ tests/test_spurs_hop_counter.c  | 39 +++++++++++++++++++++++++++++++++
+ tools/test_spurs_hop_counter.py | 25 +++++++++++++++++++++
+ tools/test_spurs_pm_hop.py      |  7 ++++++
+ 4 files changed, 75 insertions(+), 1 deletion(-)
+ create mode 100644 tests/test_spurs_hop_counter.c
+ create mode 100644 tools/test_spurs_hop_counter.py
+
+diff --git a/tests/bench_spurs_pm_hop.c b/tests/bench_spurs_pm_hop.c
+index 2f5bb5abf..dad9d634d 100644
+--- a/tests/bench_spurs_pm_hop.c
++++ b/tests/bench_spurs_pm_hop.c
+@@ -96,12 +96,15 @@ static void pm_run(spu_context* c, uint32_t me)
+         const uint64_t t = now_ns();
+         const uint32_t h = __atomic_load_n(&g_hops, __ATOMIC_ACQUIRE);
+         if (h < (1u << 16)) g_start_ns[h] = t;
++        /* Publish this completion before waking the next worker. Otherwise
++         * it can count its hop first, then our stale store rolls the count
++         * back (and can leave the benchmark waiting after the last request). */
++        __atomic_store_n(&g_hops, h + 1, __ATOMIC_RELEASE);
+         if (h + 1 < g_target && !g_ppu_kick) {
+             if (h + 1 < (1u << 16)) g_kick_ns[h + 1] = now_ns();
+             __atomic_store_n(&g_req[me ^ 1u], 1u, __ATOMIC_RELEASE);
+             spu_kick(c, g_wid[me ^ 1u]);
+         }
+-        __atomic_store_n(&g_hops, h + 1, __ATOMIC_RELEASE);
+     }
+     c->pc = SPURS_PM_EXIT_TO_KERNEL_LS;          /* return to the kernel */
+     spu_indirect_branch(c);
+diff --git a/tests/test_spurs_hop_counter.c b/tests/test_spurs_hop_counter.c
+new file mode 100644
+index 000000000..9a91041fb
+--- /dev/null
++++ b/tests/test_spurs_hop_counter.c
+@@ -0,0 +1,39 @@
++/* A deterministic overlapping execution of the benchmark's real pm_run.
++ * The next worker may run before the current worker's kick returns. This
++ * models that ordering directly; it does not replace a scheduler test. */
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++typedef struct { uint32_t pc; } spu_context;
++#define SPURS_PM_EXIT_TO_KERNEL_LS 0x100
++static uint32_t g_req[2], g_hops, g_target = 2, g_ppu_kick, g_wid[2] = {0, 1};
++static uint64_t g_start_ns[1 << 16], g_kick_ns[1 << 16], ticks;
++static unsigned ran, kick_depth;
++static uint64_t now_ns(void) { return ++ticks; }
++static void pm_run(spu_context*, uint32_t);
++static void spu_indirect_branch(spu_context* c) {
++    assert(c->pc == SPURS_PM_EXIT_TO_KERNEL_LS);
++    ++ran;
++}
++static void spu_kick(spu_context* c, uint32_t wid) {
++    (void)c;
++    if (!kick_depth++) {
++        spu_context next = {0};
++        pm_run(&next, wid);
++    }
++    --kick_depth;
++}
++#include "spurs_hop_under_test.inc"
++int main(void) {
++    spu_context first = {0};
++    g_req[0] = 1;
++    pm_run(&first, 0);
++    if (ran != 2 || g_hops != 2 || g_req[0] || g_req[1] ||
++        !g_start_ns[0] || !g_start_ns[1]) {
++        fprintf(stderr, "FAIL: two workers ran=%u, counted=%u, pending=%u/%u\n",
++                ran, g_hops, g_req[0], g_req[1]);
++        return 1;
++    }
++    puts("PASS: overlapping benchmark hops retain both completions");
++    return 0;
++}
+diff --git a/tools/test_spurs_hop_counter.py b/tools/test_spurs_hop_counter.py
+new file mode 100644
+index 000000000..3854a1a6e
+--- /dev/null
++++ b/tools/test_spurs_hop_counter.py
+@@ -0,0 +1,25 @@
++#!/usr/bin/env python3
++"""Force the benchmark's next hop to run before the current kick returns."""
++import os
++import subprocess
++import tempfile
++from pathlib import Path
++from msvc_env import environ
++
++root = Path(__file__).resolve().parents[1]
++source = (root / 'tests/bench_spurs_pm_hop.c').read_text(encoding='utf-8')
++start = source.index('static void pm_run(')
++end = source.index('static void pm_a(', start)
++with tempfile.TemporaryDirectory(prefix='spurs-hop-counter-') as directory:
++    temp = Path(directory)
++    (temp / 'spurs_hop_under_test.inc').write_text(source[start:end], encoding='utf-8')
++    test = root / 'tests/test_spurs_hop_counter.c'
++    binary = temp / ('test.exe' if os.name == 'nt' else 'test')
++    if os.name == 'nt':
++        command = [os.environ.get('CC', 'clang-cl'), '/nologo', '/O1', '/UNDEBUG',
++                   '/I' + str(temp), str(test), '/Fe:' + str(binary)]
++    else:
++        command = [os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG',
++                   '-I' + str(temp), str(test), '-o', str(binary)]
++    subprocess.run(command, cwd=temp, env=environ(), check=True)
++    subprocess.run([str(binary)], cwd=temp, check=True, timeout=10)
+diff --git a/tools/test_spurs_pm_hop.py b/tools/test_spurs_pm_hop.py
+index ea6e104c4..15c017687 100644
+--- a/tools/test_spurs_pm_hop.py
++++ b/tools/test_spurs_pm_hop.py
+@@ -15,6 +15,7 @@
+ import os
+ import platform
+ import subprocess
++import sys
+ import tempfile
+ from pathlib import Path
+ 
+@@ -49,6 +50,10 @@
+                 line = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''
+                 print(line or r.stderr[-500:])
+                 if r.returncode:
++                    # The last stdout line may just be a PM-resolution trace;
++                    # keep the actual stall/finalize diagnostic on stderr.
++                    print(r.stdout, end='')
++                    print(r.stderr, end='', file=sys.stderr)
+                     failed.append(f'lanes={lanes} wake={wake}: exit {r.returncode}')
+                     continue
+                 fields = dict(f.split('=', 1) for f in line.split() if '=' in f)
+@@ -61,6 +66,8 @@ def ppu_case(store_wake, hops, lanes, mode):
+         line = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''
+         print(f'store_wake={store_wake} ' + (line or r.stderr[-500:]))
+         if r.returncode:
++            print(r.stdout, end='')
++            print(r.stderr, end='', file=sys.stderr)
+             failed.append(f'store_wake={store_wake} {mode}: exit {r.returncode}')
+             return None
+         return dict(f.split('=', 1) for f in line.split() if '=' in f)
+
+From 3d12040f947295d5398ac589c72482c19c3ebb24 Mon Sep 17 00:00:00 2001
+From: xuxinsss <397334202@qq.com>
+Date: Sat, 28 Nov 2026 15:29:50 +0800
+Subject: [PATCH 2/4] Test PPU priority-start exit decisions independently of
+ host latency
+
+---
+ tests/test_ppu_prio_start.c  | 225 ++++++++++++++++++-----------------
+ tests/test_ppu_prio_wait.c   |  86 +++++++++++++
+ tools/test_ppu_prio_start.py | 102 +++++++++++++---
+ 3 files changed, 289 insertions(+), 124 deletions(-)
+ create mode 100644 tests/test_ppu_prio_wait.c
+
+diff --git a/tests/test_ppu_prio_start.c b/tests/test_ppu_prio_start.c
+index 83fde7b79..805d6293c 100644
+--- a/tests/test_ppu_prio_start.c
++++ b/tests/test_ppu_prio_start.c
+@@ -1,152 +1,161 @@
+-/* PS3_PRIO_START: sys_ppu_thread_create lets a thread made at a higher priority than its creator run until it
+- * blocks, as lv2's scheduler does. Includes the real implementation and runs real host threads through it; the guest
+- * entry is a trampoline whose behaviour the thread argument picks. tools/test_ppu_prio_start.py runs the binary twice,
+- * with PS3_PRIO_START=1 and without, and the expectations follow the variable. */
+-#include "../runtime/syscalls/sys_ppu_thread.c"
++/* Real host threads exercise priority selection, publication, block notification,
++ * and detached-thread cleanup. A handshake controls worker progress and a test
++ * clock separates those contracts from host scheduling latency. The unmodified
++ * wait loop's transitions and exact timeout are tested in test_ppu_prio_wait.c. */
++#include "../runtime/platform/win32_compat.h"
++static ULONGLONG test_tick(void);
++static void test_sleep(DWORD ms);
++static BOOL test_yield(void);
++#define GetTickCount64 test_tick
++#define Sleep test_sleep
++#define SwitchToThread test_yield
++#ifndef PPU_THREAD_IMPLEMENTATION
++#define PPU_THREAD_IMPLEMENTATION "../runtime/syscalls/sys_ppu_thread.c"
++#endif
++#include PPU_THREAD_IMPLEMENTATION
++#undef GetTickCount64
++#undef Sleep
++#undef SwitchToThread
+ #include <assert.h>
++#include <pthread.h>
+ #include <time.h>
+ 
+ uint8_t* vm_base;
+ uint32_t ppu_vm_size = 0x10000;
+-/* The few runtime services the thread proc and create call; nothing here replaces the code under test. */
+ void ppu_resv_register(ppu_context* c) { (void)c; }
+ int ps3_intr_is_handler(unsigned long long tid) { (void)tid; return 0; }
+ int ps3_intr_wait(unsigned long long tid) { (void)tid; return 0; }
+ 
+ enum { BODY_WRITE_THEN_BLOCK = 1, BODY_WRITE_THEN_RETURN, BODY_SPIN_UNTIL_RELEASED };
+-
+-/* Long enough that a creator which does not wait reads the word before it is written, even on a loaded runner. */
+-#define PUBLISH_DELAY_MS 50
+-
+-static int g_published;   /* what a thread writes before it blocks (stands in for the event queue key) */
+-static int g_release;     /* lets a BODY_SPIN_UNTIL_RELEASED thread end */
+-
+-static void sleep_ms(long ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&ts, NULL); }
++static pthread_mutex_t gate_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t gate_cond = PTHREAD_COND_INITIALIZER;
++static int gate_open, worker_ready, released;
++static int g_published, g_fails;
++static unsigned clock_calls;
++static ULONGLONG virtual_ms;
++static uint64_t current_body;
++static long host_delay_ms;
++#define EXPECT(c) do { if (!(c)) { ++g_fails; fprintf(stderr, "FAIL integration line %d: %s\n", __LINE__, #c); } } while (0)
+ static long long now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000; }
+-
++static void host_sleep(long ms) { struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L }; nanosleep(&ts, NULL); }
++static unsigned created_tid(void)
++{
++    uint64_t id; memcpy(&id, vm_base + 0x100, sizeof(id));
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++    id = __builtin_bswap64(id);
++#endif
++    assert(id > 0 && id <= PPU_THREAD_MAX);
++    return (unsigned)id;
++}
+ static void guest_entry(ppu_context* ctx)
+ {
+-    switch (ctx->gpr[3]) {
+-    case BODY_WRITE_THEN_BLOCK:    /* the SurMixer shape: set up, publish, then wait for work */
+-        sleep_ms(PUBLISH_DELAY_MS);
+-        __atomic_store_n(&g_published, 1, __ATOMIC_RELAXED);
+-        ppu_thread_note_block(ctx->thread_id);   /* what every wait syscall does on entry */
+-        while (!__atomic_load_n(&g_release, __ATOMIC_ACQUIRE)) sleep_ms(1);
+-        break;
+-    case BODY_WRITE_THEN_RETURN:   /* ends without ever reaching a wait */
+-        sleep_ms(PUBLISH_DELAY_MS);
++    pthread_mutex_lock(&gate_mutex);
++    while (!gate_open) pthread_cond_wait(&gate_cond, &gate_mutex);
++    pthread_mutex_unlock(&gate_mutex);
++    if (host_delay_ms) host_sleep(host_delay_ms);
++    if (ctx->gpr[3] != BODY_SPIN_UNTIL_RELEASED)
+         __atomic_store_n(&g_published, 1, __ATOMIC_RELAXED);
+-        break;
+-    case BODY_SPIN_UNTIL_RELEASED: /* never reaches a wait the runtime sees */
+-        while (!__atomic_load_n(&g_release, __ATOMIC_ACQUIRE)) sleep_ms(1);
+-        break;
+-    }
++    if (ctx->gpr[3] == BODY_WRITE_THEN_BLOCK)
++        ppu_thread_note_block(ctx->thread_id);
++    pthread_mutex_lock(&gate_mutex);
++    worker_ready = 1;
++    pthread_cond_broadcast(&gate_cond);
++    if (ctx->gpr[3] != BODY_WRITE_THEN_RETURN)
++        while (!released) pthread_cond_wait(&gate_cond, &gate_mutex);
++    pthread_mutex_unlock(&gate_mutex);
+     ctx->gpr[3] = 0;
+ }
++static ULONGLONG test_tick(void)
++{
++    if (clock_calls++ == 0) {
++        /* Only entering the runtime wait releases the worker. Non-preempting
++         * creates therefore cannot accidentally publish on a busy host. */
++        pthread_mutex_lock(&gate_mutex);
++        gate_open = 1;
++        pthread_cond_broadcast(&gate_cond);
++        while (!worker_ready) pthread_cond_wait(&gate_cond, &gate_mutex);
++        pthread_mutex_unlock(&gate_mutex);
++        if (current_body == BODY_WRITE_THEN_RETURN) {
++            /* Freeze test time until the real detached epilogue has completed.
++             * The independent loop fixture tests observing a state transition. */
++            for (;;) {
++                table_lock();
++                int done = g_ppu_threads[created_tid() - 1].state == PPU_THREAD_STATE_FREE;
++                table_unlock();
++                if (done) break;
++                host_sleep(1);
++            }
++        }
++    }
++    return virtual_ms;
++}
++static void test_sleep(DWORD ms) { EXPECT(ms == 1); ++virtual_ms; }
++static BOOL test_yield(void) { ++virtual_ms; return TRUE; }
+ 
+-static int g_fails;
+-#define EXPECT(cond) do { if (!(cond)) { g_fails++; fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #cond); } } while (0)
+-
+-/* Creates a non-joinable thread from main; returns how long the create took, in ms. */
+-static long long create(int32_t priority, uint64_t body)
++static void create(int32_t priority, uint64_t body, int preempts)
+ {
+     ppu_context ctx; memset(&ctx, 0, sizeof(ctx));
+-    ctx.thread_id = 1;             /* main */
+-    ctx.gpr[3] = 0x100;            /* tid out */
+-    ctx.gpr[4] = 0x10000;          /* entry */
+-    ctx.gpr[5] = body;             /* arg */
+-    ctx.gpr[6] = (uint64_t)(int64_t)priority;
+-    ctx.gpr[7] = 0x10000;          /* stack size */
+-    ctx.gpr[8] = 0;                /* flags: not joinable */
+-    ctx.gpr[9] = 0;                /* name */
+-    const long long t0 = now_ms();
++    ctx.thread_id = 1;
++    ctx.gpr[3] = 0x100; ctx.gpr[4] = 0x10000; ctx.gpr[5] = body;
++    ctx.gpr[6] = (uint64_t)(int64_t)priority; ctx.gpr[7] = 0x10000;
++    current_body = body; clock_calls = 0; virtual_ms = 0;
++    const long long start = now_ms();
+     EXPECT(sys_ppu_thread_create(&ctx) == 0);
+-    return now_ms() - t0;
++    const long long elapsed = now_ms() - start;
++    EXPECT((clock_calls != 0) == preempts);
++    EXPECT(virtual_ms == (preempts && body == BODY_SPIN_UNTIL_RELEASED ? PRIO_START_TIMEOUT_MS : 0));
++    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == (preempts && body != BODY_SPIN_UNTIL_RELEASED));
++    printf("PPU create diagnostic: priority=%d body=%llu preempts=%d host_ms=%lld virtual_ms=%llu\n",
++           priority, (unsigned long long)body, preempts, elapsed, (unsigned long long)virtual_ms);
+ }
+-
+ static void set_main_priority(int32_t priority)
+ {
+-    ppu_context ctx; memset(&ctx, 0, sizeof(ctx));
+-    ctx.gpr[3] = 1;
+-    ctx.gpr[4] = (uint64_t)(int64_t)priority;
++    ppu_context ctx; memset(&ctx, 0, sizeof(ctx)); ctx.gpr[3] = 1; ctx.gpr[4] = (uint64_t)(int64_t)priority;
+     EXPECT(sys_ppu_thread_set_priority(&ctx) == 0);
+ }
+-
+-/* Ends every live created thread and resets the shared words for the next case. */
+ static void finish_case(void)
+ {
+-    __atomic_store_n(&g_release, 1, __ATOMIC_RELEASE);
+-    for (int i = 0; i < 5000; i++) {
++    pthread_mutex_lock(&gate_mutex);
++    gate_open = released = 1; pthread_cond_broadcast(&gate_cond);
++    pthread_mutex_unlock(&gate_mutex);
++    /* The runner's 60s process watchdog diagnoses a hang; no latency threshold
++     * is a correctness oracle. Never reset shared state while a worker is live. */
++    for (;;) {
+         int live = 0;
+         table_lock();
+-        for (int k = 1; k < PPU_THREAD_MAX; k++) if (g_ppu_threads[k].state != PPU_THREAD_STATE_FREE) live++;
++        for (int k = 1; k < PPU_THREAD_MAX; ++k)
++            if (g_ppu_threads[k].state != PPU_THREAD_STATE_FREE) ++live;
+         table_unlock();
+         if (!live) break;
+-        sleep_ms(1);
++        host_sleep(1);
+     }
+-    __atomic_store_n(&g_release, 0, __ATOMIC_RELEASE);
++    pthread_mutex_lock(&gate_mutex);
++    gate_open = worker_ready = released = 0;
++    pthread_mutex_unlock(&gate_mutex);
+     __atomic_store_n(&g_published, 0, __ATOMIC_RELAXED);
+ }
+-
+ int main(void)
+ {
+     const int on = getenv("PS3_PRIO_START") != NULL;
++    const char* delay = getenv("PS3_PRIO_TEST_HOST_DELAY_MS");
++    host_delay_ms = delay ? strtol(delay, NULL, 10) : 0;
++    assert(host_delay_ms >= 0 && host_delay_ms <= 1000);
+     vm_base = calloc(1, 0x10000); assert(vm_base);
+-    g_vm_stack_alloc.next_addr = 0x10000000u;   /* the guest stack region the threads bump-allocate from */
+-    g_vm_stack_alloc.region_end = 0xA0000000u;
++    g_vm_stack_alloc.next_addr = 0x10000000u; g_vm_stack_alloc.region_end = 0xA0000000u;
+     g_ppu_thread_entry_trampoline = guest_entry;
+-    ppu_thread_register_main();
+-    /* These cases compare against priority 1000, independently of the
+-     * executable/default main-thread priority selected by the loader. */
+-    set_main_priority(1000);
+-
+-    /* 1. A higher-priority thread publishes, then blocks: with the option the creator sees what it published. */
+-    create(400, BODY_WRITE_THEN_BLOCK);
+-    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == on);
+-    finish_case();
+-
+-    /* 2. Equal and lower priority do not preempt the creator: create returns before the thread publishes. */
+-    create(1000, BODY_WRITE_THEN_BLOCK);
+-    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == 0);
+-    finish_case();
+-    create(2000, BODY_WRITE_THEN_BLOCK);
+-    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == 0);
+-    finish_case();
+-
+-    /* 3. A higher-priority thread that ends without blocking releases its creator when it ends, not at the cap. */
+-    {
+-        const long long ms = create(400, BODY_WRITE_THEN_RETURN);
+-        EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == on);
+-        EXPECT(ms < PRIO_START_TIMEOUT_MS - 20);
+-        finish_case();
+-    }
+-
+-    /* 4. One that never blocks holds its creator up to the cap and no longer. */
+-    {
+-        const long long ms = create(400, BODY_SPIN_UNTIL_RELEASED);
+-        if (on) EXPECT(ms >= PRIO_START_TIMEOUT_MS - 5 && ms < PRIO_START_TIMEOUT_MS + 300);
+-        else    EXPECT(ms < PRIO_START_TIMEOUT_MS / 2);
+-        finish_case();
+-    }
+-
+-    /* Priority zero is the highest valid priority, not an unset sentinel. */
++    ppu_thread_register_main(); set_main_priority(1000);
++    create(400, BODY_WRITE_THEN_BLOCK, on); finish_case();
++    create(1000, BODY_WRITE_THEN_BLOCK, 0); finish_case();
++    create(2000, BODY_WRITE_THEN_BLOCK, 0); finish_case();
++    create(400, BODY_WRITE_THEN_RETURN, on); finish_case();
++    create(400, BODY_SPIN_UNTIL_RELEASED, on); finish_case();
+     set_main_priority(0);
+-    create(400, BODY_WRITE_THEN_BLOCK);
+-    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == 0);
+-    finish_case();
+-
+-    /* 5. The creator's own priority counts once main has set one: at 300, a 400 thread no longer preempts it. */
++    create(400, BODY_WRITE_THEN_BLOCK, 0); finish_case();
+     set_main_priority(300);
+-    create(400, BODY_WRITE_THEN_BLOCK);
+-    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == 0);
+-    finish_case();
+-    create(200, BODY_WRITE_THEN_BLOCK);
+-    EXPECT(__atomic_load_n(&g_published, __ATOMIC_RELAXED) == on);
+-    finish_case();
+-
++    create(400, BODY_WRITE_THEN_BLOCK, 0); finish_case();
++    create(200, BODY_WRITE_THEN_BLOCK, on); finish_case();
+     free(vm_base);
+-    if (g_fails) { fprintf(stderr, "%d check(s) failed (PS3_PRIO_START %s)\n", g_fails, on ? "on" : "off"); return 1; }
+-    printf("PASS: PS3_PRIO_START %s\n", on ? "on: a higher-priority thread runs until it blocks"
+-                                          : "off: sys_ppu_thread_create never waits");
++    if (g_fails) return 1;
++    printf("PASS: PS3_PRIO_START %s controlled real-thread integration\n", on ? "on" : "off");
+     return 0;
+ }
+diff --git a/tests/test_ppu_prio_wait.c b/tests/test_ppu_prio_wait.c
+new file mode 100644
+index 000000000..35d765b36
+--- /dev/null
++++ b/tests/test_ppu_prio_wait.c
+@@ -0,0 +1,86 @@
++/* Exercise the real wait loop with a deterministic clock, independently of host
++ * scheduling. No production clock or timeout is changed. */
++#include "../runtime/platform/win32_compat.h"
++static ULONGLONG test_tick(void);
++static void test_sleep(DWORD ms);
++static BOOL test_yield(void);
++#define GetTickCount64 test_tick
++#define Sleep test_sleep
++#define SwitchToThread test_yield
++#ifndef PPU_THREAD_IMPLEMENTATION
++#define PPU_THREAD_IMPLEMENTATION "../runtime/syscalls/sys_ppu_thread.c"
++#endif
++#include PPU_THREAD_IMPLEMENTATION
++#undef GetTickCount64
++#undef Sleep
++#undef SwitchToThread
++
++uint8_t* vm_base;
++uint32_t ppu_vm_size;
++void ppu_resv_register(ppu_context* c) { (void)c; }
++int ps3_intr_is_handler(unsigned long long tid) { (void)tid; return 0; }
++int ps3_intr_wait(unsigned long long tid) { (void)tid; return 0; }
++
++static ppu_thread_info target;
++static ULONGLONG tick;
++static unsigned steps, transition_at, transition, sleeps, yields, clock_reads;
++static int fails;
++#define EXPECT(c) do { if (!(c)) { ++fails; fprintf(stderr, "FAIL wait line %d: %s\n", __LINE__, #c); } } while (0)
++static ULONGLONG test_tick(void) { ++clock_reads; return tick; }
++static void advance(void)
++{
++    /* A broken cap must fail instead of hanging the test. */
++    if (++steps > PRIO_START_TIMEOUT_MS + 1) {
++        fprintf(stderr, "FAIL wait: loop exceeded the controlled timeout\n");
++        exit(1);
++    }
++    ++tick;
++    if (steps == transition_at) {
++        if (transition == 1) ppu_thread_note_block(1);
++        if (transition == 2) target.state = PPU_THREAD_STATE_FINISHED;
++        if (transition == 3) target.state = PPU_THREAD_STATE_FREE;
++    }
++}
++static void test_sleep(DWORD ms) { EXPECT(ms == 1); ++sleeps; advance(); }
++static BOOL test_yield(void) { ++yields; advance(); return TRUE; }
++
++static void check(const char* name, int state, int blocked, unsigned change,
++                  unsigned at, unsigned expected)
++{
++    memset(&target, 0, sizeof(target));
++    target.state = state;
++    target.blocked = blocked;
++    tick = 1000; steps = sleeps = yields = clock_reads = 0;
++    transition = change; transition_at = at;
++    /* note_block writes the real global slot, so use that slot for this case. */
++    if (change == 1) {
++        g_ppu_threads[0] = target;
++        /* advance uses note_block, while the wait observes the same slot. */
++        wait_first_block(&g_ppu_threads[0], 1);
++    } else {
++        wait_first_block(&target, 1);
++    }
++    EXPECT(tick - 1000 == expected);
++    EXPECT(steps == expected);
++    EXPECT(clock_reads == expected + ((change || blocked || state == PPU_THREAD_STATE_FINISHED || state == PPU_THREAD_STATE_FREE) ? 1 : 2));
++    EXPECT(yields == (expected < PRIO_START_SPIN_MS ? expected : PRIO_START_SPIN_MS));
++    EXPECT(sleeps == (expected > PRIO_START_SPIN_MS ? expected - PRIO_START_SPIN_MS : 0));
++    printf("wait case %s: virtual_ms=%llu steps=%u\n", name,
++           (unsigned long long)(tick - 1000), steps);
++}
++int main(void)
++{
++    check("already blocked", PPU_THREAD_STATE_RUNNING, 1, 0, 0, 0);
++    check("already finished", PPU_THREAD_STATE_FINISHED, 0, 0, 0, 0);
++    check("already free", PPU_THREAD_STATE_FREE, 0, 0, 0, 0);
++    check("publish then block", PPU_THREAD_STATE_RUNNING, 0, 1, 3, 3);
++    check("finish while waiting", PPU_THREAD_STATE_RUNNING, 0, 2, 3, 3);
++    check("free while waiting", PPU_THREAD_STATE_RUNNING, 0, 3, 3, 3);
++    check("detached is still live", PPU_THREAD_STATE_DETACHED, 0, 2, 7, 7);
++    check("running reaches cap", PPU_THREAD_STATE_RUNNING, 0, 0, 0, PRIO_START_TIMEOUT_MS);
++    check("detached reaches cap", PPU_THREAD_STATE_DETACHED, 0, 0, 0, PRIO_START_TIMEOUT_MS);
++    check("completion at cap wins", PPU_THREAD_STATE_RUNNING, 0, 2, PRIO_START_TIMEOUT_MS, PRIO_START_TIMEOUT_MS);
++    if (fails) return 1;
++    puts("PASS: PPU wait state transitions and exact virtual 200ms cap");
++    return 0;
++}
+diff --git a/tools/test_ppu_prio_start.py b/tools/test_ppu_prio_start.py
+index 49b3f9bef..cc7c871d2 100644
+--- a/tools/test_ppu_prio_start.py
++++ b/tools/test_ppu_prio_start.py
+@@ -1,26 +1,96 @@
+ #!/usr/bin/env python3
+-"""PS3_PRIO_START through the real sys_ppu_thread.c: run once with the option and once without."""
++"""Controlled wait-loop contracts plus real-thread priority-start integration.
++
++--negative-controls compiles deliberately broken runtime copies and requires the
++corresponding correctness assertions to reject each one. Compilation errors,
++crashes and watchdog timeouts never count as a successful negative control.
++"""
++import argparse
+ import os
+ from pathlib import Path
+ import subprocess
+ import sys
+ import tempfile
+-root=Path(__file__).resolve().parents[1]
+-if os.name=='nt':
++
++root = Path(__file__).resolve().parents[1]
++parser = argparse.ArgumentParser(description=__doc__)
++parser.add_argument('--negative-controls', action='store_true')
++parser.add_argument('--host-delay-ms', type=int, default=0)
++args = parser.parse_args()
++if not 0 <= args.host_delay_ms <= 1000:
++    parser.error('host delay must be between 0 and 1000 ms')
++if os.name == 'nt':
+     print('SKIP: fixture currently uses POSIX linking')
+     raise SystemExit(0)
+-with tempfile.TemporaryDirectory(prefix='ppu-prio-start-') as tmp:
+-    binary=Path(tmp)/'test'
+-    linker=['-Wl,-dead_strip'] if sys.platform=='darwin' else ['-Wl,--gc-sections','-pthread','-lm']
+-    subprocess.run([os.environ.get('CC','cc'),'-std=gnu17','-D_GNU_SOURCE','-O1','-UNDEBUG',
+-        '-ffunction-sections','-fdata-sections',
+-        '-I'+str(root/'include'),'-I'+str(root/'runtime'),'-I'+str(root/'runtime/syscalls'),
+-        str(root/'tests/test_ppu_prio_start.c'),*linker,'-o',str(binary)],check=True)
+-    quiet=subprocess.PIPE if os.environ.get('CI') else None
+-    for on in (False, True):
+-        env={k:v for k,v in os.environ.items() if k!='PS3_PRIO_START'}
+-        if on: env['PS3_PRIO_START']='1'
+-        result=subprocess.run([str(binary)],timeout=60,env=env,stderr=quiet,text=True)
+-        if result.returncode and result.stderr:
++linker = ['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections', '-pthread', '-lm']
++env = {k: v for k, v in os.environ.items() if k not in ('PS3_PRIO_START', 'PS3_PRIO_TEST_HOST_DELAY_MS')}
++env['PS3_PRIO_TEST_HOST_DELAY_MS'] = str(args.host_delay_ms)
++
++
++def compile_fixture(tmp, fixture, name, runtime=None):
++    binary = tmp / name
++    defines = ['-DPPU_THREAD_IMPLEMENTATION="' + str(runtime) + '"'] if runtime else []
++    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-D_GNU_SOURCE', '-O1', '-UNDEBUG',
++                    '-ffunction-sections', '-fdata-sections',
++                    '-I' + str(root / 'include'), '-I' + str(root / 'runtime'),
++                    '-I' + str(root / 'runtime/syscalls'), *defines,
++                    str(root / 'tests' / fixture), *linker, '-o', str(binary)], check=True)
++    return binary
++
++
++def run(binary, on=False, reject=None):
++    settings = dict(env)
++    if on:
++        settings['PS3_PRIO_START'] = '1'
++    result = subprocess.run([str(binary)], timeout=60, env=settings,
++                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
++    if reject:
++        if result.returncode != 1 or reject not in result.stderr:
++            sys.stdout.write(result.stdout)
++            sys.stderr.write(result.stderr)
++            raise AssertionError(f'{binary.name}: expected a correctness assertion, got exit {result.returncode}')
++        print(f'PASS negative control: {binary.name} rejected by {reject}')
++    else:
++        sys.stdout.write(result.stdout)
++        if result.returncode:
+             sys.stderr.write(result.stderr)
+         result.check_returncode()
++
++
++with tempfile.TemporaryDirectory(prefix='ppu-prio-start-') as temporary:
++    tmp = Path(temporary)
++    wait = compile_fixture(tmp, 'test_ppu_prio_wait.c', 'wait-contracts')
++    run(wait)
++    integration = compile_fixture(tmp, 'test_ppu_prio_start.c', 'thread-integration')
++    run(integration)
++    run(integration, on=True)
++    if args.negative_controls:
++        original = (root / 'runtime/syscalls/sys_ppu_thread.c').read_text()
++        terminal = 'if (state == PPU_THREAD_STATE_FINISHED || state == PPU_THREAD_STATE_FREE) return;'
++        mutations = [
++            ('ignore-blocked', 'wait',
++             'if (__atomic_load_n(&t->blocked, __ATOMIC_ACQUIRE)) return;',
++             'if (0 && __atomic_load_n(&t->blocked, __ATOMIC_ACQUIRE)) return;'),
++            ('ignore-finished', 'wait', terminal, 'if (state == PPU_THREAD_STATE_FREE) return;'),
++            ('ignore-free', 'wait', terminal, 'if (state == PPU_THREAD_STATE_FINISHED) return;'),
++            ('detached-is-finished', 'wait', terminal,
++             'if (state == PPU_THREAD_STATE_FINISHED || state == PPU_THREAD_STATE_FREE || state == PPU_THREAD_STATE_DETACHED) return;'),
++            ('early-cap', 'wait', 'waited >= PRIO_START_TIMEOUT_MS', 'waited >= PRIO_START_TIMEOUT_MS - 1'),
++            ('late-cap', 'wait', 'waited >= PRIO_START_TIMEOUT_MS', 'waited > PRIO_START_TIMEOUT_MS'),
++            ('missing-cap', 'wait', 'waited >= PRIO_START_TIMEOUT_MS', '0 && waited >= PRIO_START_TIMEOUT_MS'),
++            ('skip-priority-wait', 'integration', 'if (preempts) wait_first_block(t, thread_id);',
++             'if (0 && preempts) wait_first_block(t, thread_id);'),
++            ('equal-priority-preempts', 'integration', 'priority < creator_priority(ctx->thread_id)',
++             'priority <= creator_priority(ctx->thread_id)'),
++            ('zero-priority-fallback', 'integration', 'return c->priority;',
++             'return c->priority ? c->priority : PPU_DEFAULT_PRIORITY;'),
++        ]
++        for name, kind, before, after in mutations:
++            if original.count(before) != 1:
++                raise AssertionError(f'{name}: runtime mutation anchor changed')
++            runtime = tmp / (name + '.c')
++            runtime.write_text(original.replace(before, after))
++            fixture = 'test_ppu_prio_wait.c' if kind == 'wait' else 'test_ppu_prio_start.c'
++            binary = compile_fixture(tmp, fixture, name, runtime)
++            run(binary, on=True, reject='FAIL wait' if kind == 'wait' else 'FAIL integration')
++        print('PASS: all 10 PPU priority-start negative controls rejected')
+
+From a184a226be42baf937bf3a288e14b859e1ecf8d9 Mon Sep 17 00:00:00 2001
+From: xuxinsss <397334202@qq.com>
+Date: Sat, 28 Nov 2026 17:39:49 +0800
+Subject: [PATCH 3/4] Keep PPU priority fixture guard pages inside owned guest
+ memory
+
+---
+ tests/test_ppu_prio_start.c  | 34 ++++++++++++++++++++++++++++++----
+ tools/test_ppu_prio_start.py | 17 ++++++++++++++---
+ 2 files changed, 44 insertions(+), 7 deletions(-)
+
+diff --git a/tests/test_ppu_prio_start.c b/tests/test_ppu_prio_start.c
+index 805d6293c..7ca49e3f9 100644
+--- a/tests/test_ppu_prio_start.c
++++ b/tests/test_ppu_prio_start.c
+@@ -3,6 +3,9 @@
+  * clock separates those contracts from host scheduling latency. The unmodified
+  * wait loop's transitions and exact timeout are tested in test_ppu_prio_wait.c. */
+ #include "../runtime/platform/win32_compat.h"
++#include <sys/mman.h>
++static int fixture_mprotect(void* address, size_t length, int prot);
++#define mprotect fixture_mprotect
+ static ULONGLONG test_tick(void);
+ static void test_sleep(DWORD ms);
+ static BOOL test_yield(void);
+@@ -13,6 +16,7 @@ static BOOL test_yield(void);
+ #define PPU_THREAD_IMPLEMENTATION "../runtime/syscalls/sys_ppu_thread.c"
+ #endif
+ #include PPU_THREAD_IMPLEMENTATION
++#undef mprotect
+ #undef GetTickCount64
+ #undef Sleep
+ #undef SwitchToThread
+@@ -21,7 +25,26 @@ static BOOL test_yield(void);
+ #include <time.h>
+ 
+ uint8_t* vm_base;
+-uint32_t ppu_vm_size = 0x10000;
++uint32_t ppu_vm_size = 0x200000;
++static unsigned guard_protections;
++/* vm_stack_allocate sets real host guard pages. A fabricated guest offset
++ * beyond a small calloc can mprotect unrelated allocator metadata on Darwin.
++ * Keep every protection within our mapping and reject regressions before they
++ * can damage host memory; valid requests still call the real mprotect. */
++static int fixture_mprotect(void* address, size_t length, int prot)
++{
++    uintptr_t start = (uintptr_t)address, base = (uintptr_t)vm_base;
++    if (start < base || length > ppu_vm_size || start - base > ppu_vm_size - length) {
++        fprintf(stderr, "FAIL integration: guard outside fixture VM\n");
++        exit(1);
++    }
++    if (prot != PROT_NONE || mprotect(address, length, prot) != 0) {
++        fprintf(stderr, "FAIL integration: could not protect fixture guard\n");
++        exit(1);
++    }
++    ++guard_protections;
++    return 0;
++}
+ void ppu_resv_register(ppu_context* c) { (void)c; }
+ int ps3_intr_is_handler(unsigned long long tid) { (void)tid; return 0; }
+ int ps3_intr_wait(unsigned long long tid) { (void)tid; return 0; }
+@@ -140,8 +163,10 @@ int main(void)
+     const char* delay = getenv("PS3_PRIO_TEST_HOST_DELAY_MS");
+     host_delay_ms = delay ? strtol(delay, NULL, 10) : 0;
+     assert(host_delay_ms >= 0 && host_delay_ms <= 1000);
+-    vm_base = calloc(1, 0x10000); assert(vm_base);
+-    g_vm_stack_alloc.next_addr = 0x10000000u; g_vm_stack_alloc.region_end = 0xA0000000u;
++    vm_base = mmap(NULL, ppu_vm_size, PROT_READ | PROT_WRITE,
++                   MAP_PRIVATE | MAP_ANON, -1, 0);
++    assert(vm_base != MAP_FAILED);
++    g_vm_stack_alloc.next_addr = 0x10000u; g_vm_stack_alloc.region_end = ppu_vm_size;
+     g_ppu_thread_entry_trampoline = guest_entry;
+     ppu_thread_register_main(); set_main_priority(1000);
+     create(400, BODY_WRITE_THEN_BLOCK, on); finish_case();
+@@ -154,7 +179,8 @@ int main(void)
+     set_main_priority(300);
+     create(400, BODY_WRITE_THEN_BLOCK, 0); finish_case();
+     create(200, BODY_WRITE_THEN_BLOCK, on); finish_case();
+-    free(vm_base);
++    EXPECT(guard_protections == 8);
++    EXPECT(munmap(vm_base, ppu_vm_size) == 0);
+     if (g_fails) return 1;
+     printf("PASS: PS3_PRIO_START %s controlled real-thread integration\n", on ? "on" : "off");
+     return 0;
+diff --git a/tools/test_ppu_prio_start.py b/tools/test_ppu_prio_start.py
+index cc7c871d2..96e69ac38 100644
+--- a/tools/test_ppu_prio_start.py
++++ b/tools/test_ppu_prio_start.py
+@@ -27,14 +27,14 @@
+ env['PS3_PRIO_TEST_HOST_DELAY_MS'] = str(args.host_delay_ms)
+ 
+ 
+-def compile_fixture(tmp, fixture, name, runtime=None):
++def compile_fixture(tmp, fixture, name, runtime=None, source=None):
+     binary = tmp / name
+     defines = ['-DPPU_THREAD_IMPLEMENTATION="' + str(runtime) + '"'] if runtime else []
+     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu17', '-D_GNU_SOURCE', '-O1', '-UNDEBUG',
+                     '-ffunction-sections', '-fdata-sections',
+                     '-I' + str(root / 'include'), '-I' + str(root / 'runtime'),
+                     '-I' + str(root / 'runtime/syscalls'), *defines,
+-                    str(root / 'tests' / fixture), *linker, '-o', str(binary)], check=True)
++                    str(source or root / 'tests' / fixture), *linker, '-o', str(binary)], check=True)
+     return binary
+ 
+ 
+@@ -93,4 +93,15 @@ def run(binary, on=False, reject=None):
+             fixture = 'test_ppu_prio_wait.c' if kind == 'wait' else 'test_ppu_prio_start.c'
+             binary = compile_fixture(tmp, fixture, name, runtime)
+             run(binary, on=True, reject='FAIL wait' if kind == 'wait' else 'FAIL integration')
+-        print('PASS: all 10 PPU priority-start negative controls rejected')
++        # Restore the old out-of-range guest stack offsets. The protection
++        # ownership check must reject this before mprotect can harm host pages.
++        fixture = (root / 'tests/test_ppu_prio_start.c').read_text()
++        before = 'g_vm_stack_alloc.next_addr = 0x10000u; g_vm_stack_alloc.region_end = ppu_vm_size;'
++        after = 'g_vm_stack_alloc.next_addr = 0x10000000u; g_vm_stack_alloc.region_end = 0xA0000000u;'
++        if fixture.count(before) != 1:
++            raise AssertionError('guard-outside-vm: fixture mutation anchor changed')
++        source = tmp / 'guard-outside-vm.c'
++        source.write_text(fixture.replace(before, after).replace('../runtime/', (root / 'runtime').as_posix() + '/'))
++        binary = compile_fixture(tmp, '', 'guard-outside-vm', source=source)
++        run(binary, reject='FAIL integration: guard outside fixture VM')
++        print('PASS: all 11 PPU priority-start negative controls rejected')
+
+From c347ee8b2148706e0158e3f14bb4dfd5b666d8d7 Mon Sep 17 00:00:00 2001
+From: xuxinsss <397334202@qq.com>
+Date: Sat, 28 Nov 2026 19:03:47 +0800
+Subject: [PATCH 4/4] D3D12: refresh sampled current-depth snapshots before
+ drawing
+
+---
+ libs/video/rsx_d3d12_backend.c                | 26 +++++--
+ .../tests/test_d3d12_depth_dependencies.c     | 45 +++++++++++++
+ .../tests/test_d3d12_depth_feedback_gpu.cpp   | 67 +++++++++++++++++++
+ tools/test_d3d12_depth_dependencies.py        | 27 ++++++++
+ tools/test_d3d12_depth_feedback.py            | 25 +++++++
+ 5 files changed, 186 insertions(+), 4 deletions(-)
+ create mode 100644 libs/video/tests/test_d3d12_depth_dependencies.c
+ create mode 100644 libs/video/tests/test_d3d12_depth_feedback_gpu.cpp
+ create mode 100644 tools/test_d3d12_depth_dependencies.py
+ create mode 100644 tools/test_d3d12_depth_feedback.py
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 902381505..e0ef5cf80 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -86,6 +86,7 @@ typedef struct {
+     int textured;       /* 1 = sample the bound font/atlas texture (dbgfont) */
+     int is_vp;          /* 1 = real VP path: vb_byte_offset indexes vp_vb (float4) */
+     /* VP path per-draw shader/texture state, captured at draw_arrays time. */
++    u32 fp_sampled_units; /* actual FP reads; stale bound units are not dependencies */
+     u32 fp_addr;        /* SET_SHADER_PROGRAM value (guest FP ucode location)   */
+     u32 fp_ctrl;        /* SET_SHADER_CONTROL export bits at draw time (FP_CTRL_BITS) */
+     u32 alpha_ctl;      /* alpha test: enable<<16 | (func&0xFF)<<8 | ref */
+@@ -245,6 +246,7 @@ typedef struct {
+  * PS (fragment ucode at fp_addr). */
+ typedef struct {
+     u32 fp_addr;
++    u32 sampled_units;
+     int vs_idx;             /* VPVSEntry slot this PSO's VS came from */
+     u32 vs_hash;            /* validates the slot hasn't been evicted */
+     u32 gen;
+@@ -2321,8 +2323,9 @@ static u32 dr_unnorm_units(const D3D12DrawRecord* dr, u32 dim[16][3])
+ 
+ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
+                                           DXGI_FORMAT rtfmt, u32 ctrl, u32 cmask, u32 cull,
+-                                          u32 cube_mask, u32 unnorm_mask, const u32 unnorm_dim[16][3], u64 zs)
++                                          u32 cube_mask, u32 unnorm_mask, const u32 unnorm_dim[16][3], u64 zs, u32* sampled_units)
+ {
++    if (sampled_units) *sampled_units = 0xFFFFu; /* conservative failure fallback */
+     if (nrt < 0) nrt = 0; if (nrt > 4) nrt = 4;   /* 0: a depth-only pass */
+     if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+     extern uint8_t* vm_base;
+@@ -2384,7 +2387,10 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+             s_d3d.vp_fp[i].cube_mask == cube_mask && s_d3d.vp_fp[i].zs == zs &&
+             s_d3d.vp_fp[i].unnorm_mask == unnorm_mask &&
+             (!unnorm_mask || memcmp(s_d3d.vp_fp[i].unnorm_dim, unnorm_dim, sizeof(s_d3d.vp_fp[i].unnorm_dim)) == 0))
++        {
++            if (sampled_units) *sampled_units = s_d3d.vp_fp[i].sampled_units;
+             return s_d3d.vp_fp[i].pso;
++        }
+     s_perf_pso_miss++;      /* falls through to a full decompile + D3DCompile */
+     /* PSOMISSDBG=1: on a miss, name the key field that differs from an existing
+      * entry for the same program. "the cache misses" is not actionable; "it
+@@ -2771,6 +2777,9 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+         memmove(&s_d3d.vp_fp[0], &s_d3d.vp_fp[1], sizeof(VPFPEntry) * (VP_FP_CACHE - 1));
+         s_d3d.vp_fp_n = VP_FP_CACHE - 1;
+     }
++    const u32 units = rsx_fp_texture_units(vm_base + off, 4096);
++    s_d3d.vp_fp[s_d3d.vp_fp_n].sampled_units = units;
++    if (sampled_units) *sampled_units = units;
+     s_d3d.vp_fp[s_d3d.vp_fp_n].fp_addr = fp_addr;
+     s_d3d.vp_fp[s_d3d.vp_fp_n].vs_idx  = vs_idx;
+     s_d3d.vp_fp[s_d3d.vp_fp_n].vs_hash = vs_hash;
+@@ -5085,12 +5094,13 @@ static void render_frame(void)
+         double _ps0 = perf_on() ? perf_now() : 0.0;
+         u32 unnorm_dim[16][3];
+         u32 unnorm_mask = dr_unnorm_units(dr, unnorm_dim);
++        dr->fp_sampled_units = dr->textured ? 1u : 0u;
+         if (dr->fp_addr) vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key,
+                                        dr_num_rts(dr),
+                                        dr->rt_off ? rsx_surface_dxgi(dr->rt_fmt)
+                                                   : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                        dr->fp_ctrl, dr->cmask, dr->cull, dr_cube_mask(dr),
+-                                       unnorm_mask, unnorm_dim, dr->zs_key);
++                                       unnorm_mask, unnorm_dim, dr->zs_key, &dr->fp_sampled_units);
+         if (perf_on()) s_perf_pso += perf_now() - _ps0;
+     }
+ 
+@@ -5296,7 +5306,15 @@ static void render_frame(void)
+                 if (!dr->is_vp) continue;
+                 for (int _u = 0; _u < 16; _u++) {
+                     const int ds = dr->tex_ds[_u];
+-                    if (ds < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
++                    /* A draw may sample the depth surface still bound as DSV.
++                     * It reads a separate colour snapshot: refresh that snapshot
++                     * before the draw, then restore the guest attachments below.
++                     * Skipping the current DSV leaves old depth under current
++                     * geometry (visible as false contours on animated models).
++                     * Only actual FP reads are dependencies; enabled but unused
++                     * texture registers must not trigger a copy per geometry draw. */
++                    if (!(dr->fp_sampled_units & (1u << _u)) || ds < 0 ||
++                        s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
+                         continue;
+                     ds_convert(ds, dr->tex_rt[_u]);
+                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
+@@ -5476,7 +5494,7 @@ static void render_frame(void)
+                                                            : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                                 dr->fp_ctrl, dr->cmask, dr->cull,
+                                                 dr_cube_mask(dr),
+-                                                unnorm_mask, unnorm_dim, dr->zs_key) : NULL;
++                                                unnorm_mask, unnorm_dim, dr->zs_key, NULL) : NULL;
+                 if (dpso) s_d3d12_stats.vp_guest_fp++;
+                 else s_d3d12_stats.vp_fallback_ps++;   /* no guest FP, or its PSO failed */
+                 s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list,
+diff --git a/libs/video/tests/test_d3d12_depth_dependencies.c b/libs/video/tests/test_d3d12_depth_dependencies.c
+new file mode 100644
+index 000000000..01114f9a9
+--- /dev/null
++++ b/libs/video/tests/test_d3d12_depth_dependencies.c
+@@ -0,0 +1,45 @@
++/* Runs the production render_frame dependency loop extracted by the runner.
++ * Command recording is observed; the separate WARP test executes the shaders. */
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#include <stdlib.h>
++#define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL depth dependency line %d\n",__LINE__); return 1; } } while(0)
++typedef unsigned u32;
++typedef void ID3D12DescriptorHeap;
++typedef struct CommandList CommandList;
++typedef struct { void (*SetGraphicsRootSignature)(CommandList*,void*); void (*SetDescriptorHeaps)(CommandList*,u32,void**); } Methods;
++struct CommandList { Methods* lpVtbl; };
++static int copies, roots, heaps, last_ds, last_rt;
++static void* root_seen; static void* heap_seen[2];
++static struct { struct {u32 gen,conv_gen;} off_ds[4]; CommandList* cmd_list; void *vp_root_sig,*srv_heap,*samp_heap; } s_d3d;
++typedef struct {u32 fp_sampled_units;int tex_ds[16],tex_rt[16];} D3D12DrawRecord;
++static void root(CommandList*c,void*r) {(void)c; roots++; root_seen=r;}
++static void heap(CommandList*c,u32 n,void**h) {(void)c; heaps++; assert(n==2);heap_seen[0]=h[0];heap_seen[1]=h[1];}
++static void ds_convert(int ds,int rt) { assert(ds>=0 && ds<4 && rt>=0); copies++;last_ds=ds;last_rt=rt;s_d3d.off_ds[ds].conv_gen=s_d3d.off_ds[ds].gen; }
++static int record(const D3D12DrawRecord*dr,int cur_z,int samp_bound[16]) {
++ int force_rebind=0;
++ #include "depth_dependencies_fixture.h"
++ return force_rebind;
++}
++int main(void) {
++ Methods methods={root,heap}; CommandList cl={&methods}; int identity[3], samplers[16];
++ s_d3d.cmd_list=&cl;s_d3d.vp_root_sig=&identity[0];s_d3d.srv_heap=&identity[1];s_d3d.samp_heap=&identity[2];
++ D3D12DrawRecord dr;memset(&dr,0,sizeof dr);for(int i=0;i<16;i++){dr.tex_ds[i]=-1;dr.tex_rt[i]=-1;samplers[i]=i;}
++ dr.tex_ds[0]=1;dr.tex_rt[0]=2;dr.fp_sampled_units=1;s_d3d.off_ds[1].gen=1;
++ CHECK(record(&dr,1,samplers)==1 && copies==1 && last_ds==1 && last_rt==2);
++ CHECK(roots==1 && heaps==1 && root_seen==s_d3d.vp_root_sig && heap_seen[0]==s_d3d.srv_heap && heap_seen[1]==s_d3d.samp_heap);
++ for(int i=0;i<16;i++)CHECK(samplers[i]==-1);
++ CHECK(record(&dr,1,samplers)==0 && copies==1); /* unchanged generation */
++ s_d3d.off_ds[1].gen++;dr.fp_sampled_units=0;
++ CHECK(record(&dr,1,samplers)==0 && copies==1); /* enabled but unread */
++ dr.fp_sampled_units=(1u<<15);dr.tex_ds[15]=1;dr.tex_rt[15]=2;
++ CHECK(record(&dr,1,samplers)==1 && copies==2); /* highest sampled unit */
++ s_d3d.off_ds[1].gen++;dr.fp_sampled_units|=1;
++ CHECK(record(&dr,1,samplers)==1 && copies==3); /* two units alias one depth */
++ s_d3d.off_ds[1].gen++;
++ CHECK(record(&dr,3,samplers)==1 && copies==4); /* noncurrent source */
++ dr.tex_ds[0]=dr.tex_ds[15]=-1;
++ CHECK(record(&dr,1,samplers)==0 && copies==4);
++ puts("PASS: actual depth dependency loop: current DSV, generations, mask, aliases, root/heaps and forced rebind");return 0;
++}
+diff --git a/libs/video/tests/test_d3d12_depth_feedback_gpu.cpp b/libs/video/tests/test_d3d12_depth_feedback_gpu.cpp
+new file mode 100644
+index 000000000..f5971c676
+--- /dev/null
++++ b/libs/video/tests/test_d3d12_depth_feedback_gpu.cpp
+@@ -0,0 +1,67 @@
++// Headless hardware-contract regression for copying a currently bound D24S8
++// attachment into a separate sampled colour snapshot and restoring the DSV.
++#include <windows.h>
++#include <d3d12.h>
++#include <dxgi1_4.h>
++#include <d3dcompiler.h>
++#include <wrl/client.h>
++#include <cassert>
++#include <cstdio>
++#include <cstring>
++#include <cmath>
++#include "depth_shader_fixture.h" // exact production dsconv HLSL, extracted by runner
++#pragma comment(lib,"d3d12.lib")
++#pragma comment(lib,"dxgi.lib")
++#pragma comment(lib,"d3dcompiler.lib")
++using Microsoft::WRL::ComPtr;
++#define OK(x) do {HRESULT hr=(x);if(FAILED(hr)){fprintf(stderr,"HRESULT %08lX line %d\n",hr,__LINE__);return 1;}}while(0)
++int main(){
++ ComPtr<IDXGIFactory4> factory;OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
++ ComPtr<IDXGIAdapter> adapter;OK(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)));
++ ComPtr<ID3D12Device> dev;OK(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&dev)));
++ D3D12_COMMAND_QUEUE_DESC qd={};ComPtr<ID3D12CommandQueue> queue;OK(dev->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
++ ComPtr<ID3D12CommandAllocator> alloc;OK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&alloc)));
++ ComPtr<ID3D12GraphicsCommandList> cl;OK(dev->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,alloc.Get(),nullptr,IID_PPV_ARGS(&cl)));OK(cl->Close());
++ D3D12_DESCRIPTOR_RANGE range={};range.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;range.NumDescriptors=2;
++ D3D12_ROOT_PARAMETER rp={};rp.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;rp.DescriptorTable={1,&range};rp.ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
++ D3D12_ROOT_SIGNATURE_DESC rd={};rd.NumParameters=1;rd.pParameters=&rp;
++ ComPtr<ID3DBlob> sig,err,vs,ps;OK(D3D12SerializeRootSignature(&rd,D3D_ROOT_SIGNATURE_VERSION_1,&sig,&err));
++ ComPtr<ID3D12RootSignature> root;OK(dev->CreateRootSignature(0,sig->GetBufferPointer(),sig->GetBufferSize(),IID_PPV_ARGS(&root)));
++ OK(D3DCompile(depth_vs,strlen(depth_vs),"production-depth-vs",nullptr,nullptr,"main","vs_5_0",0,0,&vs,&err));
++ OK(D3DCompile(depth_ps,strlen(depth_ps),"production-depth-ps",nullptr,nullptr,"main","ps_5_0",0,0,&ps,&err));
++ D3D12_GRAPHICS_PIPELINE_STATE_DESC pd={};pd.pRootSignature=root.Get();pd.VS={vs->GetBufferPointer(),vs->GetBufferSize()};pd.PS={ps->GetBufferPointer(),ps->GetBufferSize()};
++ pd.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;pd.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;pd.RasterizerState.DepthClipEnable=TRUE;
++ pd.BlendState.RenderTarget[0].RenderTargetWriteMask=15;pd.SampleMask=UINT_MAX;pd.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;pd.NumRenderTargets=1;pd.RTVFormats[0]=DXGI_FORMAT_R8G8B8A8_UNORM;pd.SampleDesc.Count=1;
++ ComPtr<ID3D12PipelineState> pso;OK(dev->CreateGraphicsPipelineState(&pd,IID_PPV_ARGS(&pso)));
++ D3D12_HEAP_PROPERTIES hp={};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
++ D3D12_RESOURCE_DESC td={};td.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;td.Width=8;td.Height=8;td.DepthOrArraySize=1;td.MipLevels=1;td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.SampleDesc.Count=1;td.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++ ComPtr<ID3D12Resource> rt;OK(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&td,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&rt)));
++ D3D12_RESOURCE_DESC zd=td;zd.Format=DXGI_FORMAT_R24G8_TYPELESS;zd.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
++ ComPtr<ID3D12Resource> z;OK(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&zd,D3D12_RESOURCE_STATE_DEPTH_WRITE,nullptr,IID_PPV_ARGS(&z)));
++ D3D12_DESCRIPTOR_HEAP_DESC hd={};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=1;ComPtr<ID3D12DescriptorHeap> rh;OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rh)));auto rtv=rh->GetCPUDescriptorHandleForHeapStart();dev->CreateRenderTargetView(rt.Get(),nullptr,rtv);
++ hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_DSV;ComPtr<ID3D12DescriptorHeap> dh;OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&dh)));auto dsv=dh->GetCPUDescriptorHandleForHeapStart();D3D12_DEPTH_STENCIL_VIEW_DESC dv={};dv.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;dv.ViewDimension=D3D12_DSV_DIMENSION_TEXTURE2D;dev->CreateDepthStencilView(z.Get(),&dv,dsv);
++ hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;hd.NumDescriptors=2;hd.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;ComPtr<ID3D12DescriptorHeap> sh;OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&sh)));
++ D3D12_SHADER_RESOURCE_VIEW_DESC sv={};sv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;sv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;sv.Texture2D.MipLevels=1;sv.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;auto handle=sh->GetCPUDescriptorHandleForHeapStart();dev->CreateShaderResourceView(z.Get(),&sv,handle);handle.ptr+=dev->GetDescriptorHandleIncrementSize(hd.Type);sv.Format=DXGI_FORMAT_X24_TYPELESS_G8_UINT;sv.Texture2D.PlaneSlice=1;dev->CreateShaderResourceView(z.Get(),&sv,handle);
++ D3D12_RESOURCE_DESC bd={};bd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;bd.Width=65536;bd.Height=1;bd.DepthOrArraySize=1;bd.MipLevels=1;bd.SampleDesc.Count=1;bd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++ hp.Type=D3D12_HEAP_TYPE_READBACK;ComPtr<ID3D12Resource> read;OK(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&bd,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&read)));
++ D3D12_PLACED_SUBRESOURCE_FOOTPRINT foot;UINT rows;UINT64 rowbytes,total;dev->GetCopyableFootprints(&td,0,1,0,&foot,&rows,&rowbytes,&total);
++ ComPtr<ID3D12Fence> fence;OK(dev->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&fence)));HANDLE event=CreateEvent(nullptr,FALSE,FALSE,nullptr);assert(event);
++ auto barrier=[&](ID3D12Resource*r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b){D3D12_RESOURCE_BARRIER t={};t.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;t.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};cl->ResourceBarrier(1,&t);};
++ const float depths[]={.125f,.875f,.5f,0.f,1.f};
++ for(unsigned n=0;n<5;n++){
++  OK(alloc->Reset());OK(cl->Reset(alloc.Get(),pso.Get()));
++  cl->OMSetRenderTargets(1,&rtv,FALSE,&dsv);cl->ClearDepthStencilView(dsv,D3D12_CLEAR_FLAG_DEPTH|D3D12_CLEAR_FLAG_STENCIL,depths[n],(UINT8)(0x31+n),0,nullptr);
++  // The source is still the currently bound DSV, exactly the formerly skipped case.
++  barrier(z.Get(),D3D12_RESOURCE_STATE_DEPTH_WRITE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++  cl->OMSetRenderTargets(1,&rtv,FALSE,nullptr);cl->SetGraphicsRootSignature(root.Get());cl->SetPipelineState(pso.Get());ID3D12DescriptorHeap* heaps[]={sh.Get()};cl->SetDescriptorHeaps(1,heaps);cl->SetGraphicsRootDescriptorTable(0,sh->GetGPUDescriptorHandleForHeapStart());
++  D3D12_VIEWPORT vp={0,0,8,8,0,1};D3D12_RECT sc={0,0,8,8};cl->RSSetViewports(1,&vp);cl->RSSetScissorRects(1,&sc);cl->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);cl->DrawInstanced(3,1,0,0);
++  barrier(z.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_DEPTH_WRITE);cl->OMSetRenderTargets(1,&rtv,FALSE,&dsv);
++  barrier(rt.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
++  D3D12_TEXTURE_COPY_LOCATION dst={};dst.pResource=read.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=foot;D3D12_TEXTURE_COPY_LOCATION src={};src.pResource=rt.Get();src.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;cl->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
++  barrier(rt.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);OK(cl->Close());ID3D12CommandList* lists[]={cl.Get()};queue->ExecuteCommandLists(1,lists);OK(queue->Signal(fence.Get(),n+1));OK(fence->SetEventOnCompletion(n+1,event));assert(WaitForSingleObject(event,10000)==WAIT_OBJECT_0);
++  unsigned char* bytes=nullptr;OK(read->Map(0,nullptr,(void**)&bytes));unsigned expected=(unsigned)std::round(depths[n]*16777215.f);
++  for(unsigned y=0;y<8;y++)for(unsigned x=0;x<8;x++){auto p=bytes+y*foot.Footprint.RowPitch+x*4;unsigned packed=((unsigned)p[3]<<16)|((unsigned)p[0]<<8)|p[1];assert(std::abs((int)packed-(int)expected)<=1);assert(p[2]==0x31+n);}
++  D3D12_RANGE empty={};read->Unmap(0,&empty);
++ }
++ CloseHandle(event);puts("PASS D3D12 WARP current-DSV snapshots refresh across 5 depth/stencil generations (320 pixels)");return 0;
++}
+diff --git a/tools/test_d3d12_depth_dependencies.py b/tools/test_d3d12_depth_dependencies.py
+new file mode 100644
+index 000000000..bbdeb5549
+--- /dev/null
++++ b/tools/test_d3d12_depth_dependencies.py
+@@ -0,0 +1,27 @@
++"""Execute the exact depth-dependency loop; reject four broken variants."""
++import os, subprocess, tempfile
++from pathlib import Path
++from msvc_env import environ
++root=Path(__file__).resolve().parents[1]
++source=(root/'libs/video/rsx_d3d12_backend.c').read_text(encoding='utf-8')
++a=source.index('                for (int _u = 0; _u < 16; _u++) {', source.index('int cur_z = -1, cur_nc = 0, force_rebind = 0;'))
++b=source.index('                /* The reduced-viewport passes',a)
++loop=source[a:b]
++assert loop.count('ds < 0 ||')==1 and loop.count('force_rebind = 1;')==1
++variants={'positive':loop,
++          'current_dsv_skipped':loop.replace('ds < 0 ||','ds < 0 || ds == cur_z ||'),
++          'unread_units_copied':loop.replace('!(dr->fp_sampled_units & (1u << _u)) || ',''),
++          'rebind_omitted':loop.replace('force_rebind = 1;','force_rebind = 0;'),
++          'generations_ignored':loop.replace('s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen','0')}
++for name,text in variants.items():
++    with tempfile.TemporaryDirectory(prefix='depth-dependencies-') as tmp:
++        d=Path(tmp);(d/'depth_dependencies_fixture.h').write_text(text);exe=d/('test.exe' if os.name=='nt' else 'test')
++        fixture=str(root/'libs/video/tests/test_d3d12_depth_dependencies.c')
++        cmd=([os.environ.get('CC','clang-cl'),'/nologo','/W0','/UNDEBUG','/I'+tmp,fixture,'/Fe:'+str(exe)] if os.name=='nt' else [os.environ.get('CC','cc'),'-std=c11','-UNDEBUG','-I'+tmp,fixture,'-o',str(exe)])
++        subprocess.run(cmd,cwd=d,env=environ(),check=True)
++        run=subprocess.run([str(exe)],cwd=d,capture_output=True,text=True,timeout=15)
++        if name=='positive':
++            print(run.stdout,end='');print(run.stderr,end='');assert run.returncode==0
++        else:
++            assert run.returncode==1 and 'FAIL depth dependency' in run.stderr,(name,run.returncode,run.stdout,run.stderr)
++            print('PASS: negative control rejected:',name)
+diff --git a/tools/test_d3d12_depth_feedback.py b/tools/test_d3d12_depth_feedback.py
+new file mode 100644
+index 000000000..5ac380341
+--- /dev/null
++++ b/tools/test_d3d12_depth_feedback.py
+@@ -0,0 +1,25 @@
++"""Exercise the production depth-copy shaders against a currently bound DSV."""
++import os, re, subprocess, tempfile
++from pathlib import Path
++from msvc_env import environ
++if os.name != 'nt':
++    print('SKIP: WARP depth pixels require Windows; dependency-loop tests run separately')
++    raise SystemExit(0)
++root=Path(__file__).resolve().parents[1]
++source=(root/'libs/video/rsx_d3d12_backend.c').read_text(encoding='utf-8')
++source=source[source.index('static int dsconv_init(void)'):]
++with tempfile.TemporaryDirectory(prefix='d3d12-depth-feedback-') as tmp:
++    directory=Path(tmp)
++    declarations=[]
++    for name in ('vs','ps'):
++        start=source.index('static const char '+name+'[]')
++        tail=source[start:]
++        chunks=re.match(r'static const char '+name+r'\[\] =\s*((?:"(?:\\.|[^"\\])*"\s*)+);',tail,re.S)
++        assert chunks
++        declarations.append('static const char depth_'+name+'[] = '+chunks.group(1)+';\n')
++    (directory/'depth_shader_fixture.h').write_text(''.join(declarations),encoding='utf-8')
++    binary=directory/'test.exe'
++    subprocess.run([os.environ.get('CC','clang-cl'),'/nologo','/W0','/EHsc','/UNDEBUG',
++        '/I'+str(directory),str(root/'libs/video/tests/test_d3d12_depth_feedback_gpu.cpp'),
++        '/Fe:'+str(binary)],cwd=directory,env=environ(),check=True)
++    subprocess.run([str(binary)],cwd=directory,check=True,timeout=30)

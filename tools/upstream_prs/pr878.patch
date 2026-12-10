@@ -1,0 +1,185 @@
+From cce30e3ad2bbb4e4a2d001b1733167dc09e9b386 Mon Sep 17 00:00:00 2001
+From: xuxinsss <397334202@qq.com>
+Date: Sat, 28 Nov 2026 10:35:19 +0800
+Subject: [PATCH] Honor guest LOD limits in D3D12 sampler descriptors
+
+---
+ libs/video/rsx_d3d12_backend.c        | 45 +-----------------------
+ libs/video/rsx_d3d12_sampler.h        | 50 +++++++++++++++++++++++++++
+ libs/video/tests/test_d3d12_sampler.c | 31 +++++++++++++++++
+ tools/test_d3d12_sampler_lod.py       | 15 ++++++++
+ 4 files changed, 97 insertions(+), 44 deletions(-)
+ create mode 100644 libs/video/rsx_d3d12_sampler.h
+ create mode 100644 libs/video/tests/test_d3d12_sampler.c
+ create mode 100644 tools/test_d3d12_sampler_lod.py
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 902381505..a98bbf6a4 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -2097,50 +2097,7 @@ static u32 rsx_cull_key(const rsx_state* st)
+ }
+ 
+ /* NV4097 texture wrap mode -> D3D12. */
+-static D3D12_TEXTURE_ADDRESS_MODE rsx_wrap(u32 w)
+-{
+-    switch (w & 0xFu) {
+-    case 2: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+-    case 3: case 5: return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;    /* CLAMP_TO_EDGE, CLAMP */
+-    case 4: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+-    case 6: case 7: case 8: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
+-    default: return D3D12_TEXTURE_ADDRESS_MODE_WRAP;            /* 1 = WRAP */
+-    }
+-}
+-
+-/* Sampler from the guest's TEXTURE_ADDRESS (wrap S [3:0], T [11:8], R [19:16]),
+- * TEXTURE_FILTER (LOD bias [12:0] signed x/256, min [18:16], mag [26:24]) and
+- * TEXTURE_CONTROL0 (max anisotropy [6:4]) and BORDER_COLOR (ARGB). */
+-static void rsx_sampler_desc(const u32 k[4], D3D12_SAMPLER_DESC* s)
+-{
+-    const u32 addr = k[0], filter = k[1], ctrl0 = k[2], border = k[3];
+-    const u32 minf = (filter >> 16) & 7u, magf = (filter >> 24) & 7u;
+-    const int min_lin = minf == 2 || minf == 4 || minf == 6 || minf == 7;
+-    const int mip_lin = minf == 5 || minf == 6 || minf == 7;
+-    const int mag_lin = magf == 2 || magf == 4;
+-    static const u8 aniso[8] = { 1, 2, 4, 6, 8, 10, 12, 16 };
+-    memset(s, 0, sizeof *s);
+-    if (aniso[(ctrl0 >> 4) & 7u] > 1 && min_lin && mag_lin) {
+-        s->Filter = D3D12_FILTER_ANISOTROPIC;
+-        s->MaxAnisotropy = aniso[(ctrl0 >> 4) & 7u];
+-    } else {
+-        s->Filter = (D3D12_FILTER)((min_lin << 4) | (mag_lin << 2) | mip_lin);
+-        s->MaxAnisotropy = 1;
+-    }
+-    s->AddressU = rsx_wrap(addr);
+-    s->AddressV = rsx_wrap(addr >> 8);
+-    s->AddressW = rsx_wrap(addr >> 16);
+-    int bias = (int)(filter & 0x1FFFu);
+-    if (bias & 0x1000) bias -= 0x2000;
+-    s->MipLODBias = (float)bias / 256.0f;
+-    s->ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+-    s->BorderColor[0] = (float)((border >> 16) & 0xFFu) / 255.0f;
+-    s->BorderColor[1] = (float)((border >> 8) & 0xFFu) / 255.0f;
+-    s->BorderColor[2] = (float)(border & 0xFFu) / 255.0f;
+-    s->BorderColor[3] = (float)(border >> 24) / 255.0f;
+-    s->MinLOD = 0.0f;
+-    s->MaxLOD = D3D12_FLOAT32_MAX;
+-}
++#include "rsx_d3d12_sampler.h"
+ 
+ static void vp_sampler_write(u32 i, const D3D12_SAMPLER_DESC* s)
+ {
+diff --git a/libs/video/rsx_d3d12_sampler.h b/libs/video/rsx_d3d12_sampler.h
+new file mode 100644
+index 000000000..3e43d49c5
+--- /dev/null
++++ b/libs/video/rsx_d3d12_sampler.h
+@@ -0,0 +1,50 @@
++#ifndef RSX_D3D12_SAMPLER_H
++#define RSX_D3D12_SAMPLER_H
++
++static D3D12_TEXTURE_ADDRESS_MODE rsx_wrap(u32 w)
++{
++    switch (w & 0xFu) {
++    case 2: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
++    case 3: case 5: return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;    /* CLAMP_TO_EDGE, CLAMP */
++    case 4: return D3D12_TEXTURE_ADDRESS_MODE_BORDER;
++    case 6: case 7: case 8: return D3D12_TEXTURE_ADDRESS_MODE_MIRROR_ONCE;
++    default: return D3D12_TEXTURE_ADDRESS_MODE_WRAP;            /* 1 = WRAP */
++    }
++}
++
++/* Sampler from the guest's TEXTURE_ADDRESS (wrap S [3:0], T [11:8], R [19:16]),
++ * TEXTURE_FILTER (LOD bias [12:0] signed x/256, min [18:16], mag [26:24]) and
++ * TEXTURE_CONTROL0 (max anisotropy [6:4]) and BORDER_COLOR (ARGB). */
++static void rsx_sampler_desc(const u32 k[4], D3D12_SAMPLER_DESC* s)
++{
++    const u32 addr = k[0], filter = k[1], ctrl0 = k[2], border = k[3];
++    const u32 minf = (filter >> 16) & 7u, magf = (filter >> 24) & 7u;
++    const int min_lin = minf == 2 || minf == 4 || minf == 6 || minf == 7;
++    const int mip_lin = minf == 5 || minf == 6 || minf == 7;
++    const int mag_lin = magf == 2 || magf == 4;
++    static const u8 aniso[8] = { 1, 2, 4, 6, 8, 10, 12, 16 };
++    memset(s, 0, sizeof *s);
++    if (aniso[(ctrl0 >> 4) & 7u] > 1 && min_lin && mag_lin) {
++        s->Filter = D3D12_FILTER_ANISOTROPIC;
++        s->MaxAnisotropy = aniso[(ctrl0 >> 4) & 7u];
++    } else {
++        s->Filter = (D3D12_FILTER)((min_lin << 4) | (mag_lin << 2) | mip_lin);
++        s->MaxAnisotropy = 1;
++    }
++    s->AddressU = rsx_wrap(addr);
++    s->AddressV = rsx_wrap(addr >> 8);
++    s->AddressW = rsx_wrap(addr >> 16);
++    int bias = (int)(filter & 0x1FFFu);
++    if (bias & 0x1000) bias -= 0x2000;
++    s->MipLODBias = (float)bias / 256.0f;
++    s->ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
++    s->BorderColor[0] = (float)((border >> 16) & 0xFFu) / 255.0f;
++    s->BorderColor[1] = (float)((border >> 8) & 0xFFu) / 255.0f;
++    s->BorderColor[2] = (float)(border & 0xFFu) / 255.0f;
++    s->BorderColor[3] = (float)(border >> 24) / 255.0f;
++    s->MinLOD = (float)((ctrl0 >> 19) & 0xFFFu) / 256.0f;
++    s->MaxLOD = (minf == 1 || minf == 2) ? s->MinLOD : (float)((ctrl0 >> 7) & 0xFFFu) / 256.0f;
++    if (s->MaxLOD < s->MinLOD) s->MaxLOD = s->MinLOD;
++}
++
++#endif
+diff --git a/libs/video/tests/test_d3d12_sampler.c b/libs/video/tests/test_d3d12_sampler.c
+new file mode 100644
+index 000000000..6af11b045
+--- /dev/null
++++ b/libs/video/tests/test_d3d12_sampler.c
+@@ -0,0 +1,31 @@
++#include <windows.h>
++#include <d3d12.h>
++#include <stdint.h>
++#include <assert.h>
++#include <string.h>
++typedef uint32_t u32;
++typedef uint8_t u8;
++#include "rsx_d3d12_sampler.h"
++int main(void)
++{
++ D3D12_SAMPLER_DESC d;
++ /* Forest vegetation mask: mip filtering is enabled, but the guest clamps
++  * both ends to base level. The old unbounded MaxLOD produced black fringes. */
++ u32 k[4]={0,0x01032000,0x80000000,0};
++ rsx_sampler_desc(k,&d);
++ assert(d.MinLOD==0 && d.MaxLOD==0);
++ assert(d.Filter==D3D12_FILTER_MIN_MAG_MIP_POINT);
++ /* Its colour atlas uses trilinear, a negative bias, and levels 0..9. */
++ k[0]=0x40010101;k[1]=0x02063F00;k[2]=0x80048000;
++ rsx_sampler_desc(k,&d);
++ assert(d.MinLOD==0 && d.MaxLOD==9 && d.MipLODBias==-1);
++ assert(d.Filter==D3D12_FILTER_MIN_MAG_MIP_LINEAR);
++ /* Fractional LOD endpoints must retain the guest's 8 fractional bits. */
++ k[2]=0x80000000u | (384u<<19) | (704u<<7);
++ rsx_sampler_desc(k,&d);assert(d.MinLOD==1.5f && d.MaxLOD==2.75f);
++ k[1]=0x02022000;rsx_sampler_desc(k,&d);
++ assert(d.MinLOD==1.5f && d.MaxLOD==1.5f);
++ k[1]=0x02062000;k[2]=0x80000000u | (512u<<19) | (256u<<7);
++ rsx_sampler_desc(k,&d);assert(d.MinLOD==2 && d.MaxLOD==2);
++ return 0;
++}
+diff --git a/tools/test_d3d12_sampler_lod.py b/tools/test_d3d12_sampler_lod.py
+new file mode 100644
+index 000000000..bb7fd3572
+--- /dev/null
++++ b/tools/test_d3d12_sampler_lod.py
+@@ -0,0 +1,15 @@
++"""Exercise the production D3D12 sampler descriptor without a GPU."""
++import os, subprocess, tempfile
++from pathlib import Path
++from msvc_env import environ
++if os.name != 'nt':
++    print('SKIP: D3D12 sampler descriptors require Windows SDK headers')
++    raise SystemExit(0)
++root = Path(__file__).resolve().parents[1]
++with tempfile.TemporaryDirectory(prefix='sampler-lod-') as tmp:
++    binary = Path(tmp)/'test.exe'
++    subprocess.run([os.environ.get('CC', 'clang-cl'), '/nologo', '/W4', '/UNDEBUG',
++        '/I'+str(root/'libs/video'), str(root/'libs/video/tests/test_d3d12_sampler.c'),
++        '/Fe:'+str(binary)], cwd=tmp, env=environ(), check=True)
++    subprocess.run([str(binary)], cwd=tmp, check=True, timeout=30)
++    print('PASS base-only, full-chain, fractional, non-mip and inverted LOD ranges')

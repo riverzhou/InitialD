@@ -1,0 +1,37 @@
+From 339fbe030da13111c10e8c6b7eb6ad8fc3fb4637 Mon Sep 17 00:00:00 2001
+From: Mathieu Rancourt <matranc03@gmail.com>
+Date: Sat, 28 Nov 2026 14:58:36 -0500
+Subject: [PATCH] spu: fast return in spu_drain_call when pc matches return_pc
+
+When a lifted SPU callee returns normally via SPU_RET (or an indirect branch back to return_pc) with SPU_DIRECT initialized, host_depth well below the depth guard threshold, and no pending trampoline work (or only a pending spu_indirect_branch targeting return_pc), return immediately without setting up spu_irq_frame, resolving the TLS recent-history pointer, or saving/restoring drain_ret_pc.
+
+Semantically identical to the existing entry checks in spu_drain_call().
+---
+ runtime/spu/spu_drain.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/runtime/spu/spu_drain.c b/runtime/spu/spu_drain.c
+index 077a1b915..2748bd418 100644
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -542,6 +542,20 @@ extern spu_drain_fn spu_lifted_lookup(const spu_context* ctx, uint32_t lsa);
+ 
+ void spu_drain_call(spu_context* ctx, uint32_t return_pc)
+ {
++    /* Fast return path: normal SPU_RET (or indirect return matching return_pc)
++     * with no pending trampoline work and normal host recursion depth. Skips
++     * spu_irq_frame setup, TLS history resolution, and depth-guard polling. */
++    const uint32_t mask_ret = return_pc & SPU_LS_MASK;
++    const uint32_t dlim = g_spu_depth_guard_limit;
++    if (__builtin_expect(g_spu_direct >= 0 && dlim && ctx->host_depth < (dlim >> 1) &&
++                         (ctx->pc & SPU_LS_MASK) == mask_ret, 1)) {
++        void (*const pending)(spu_context*) = g_spu_trampoline_fn;
++        if (__builtin_expect(!pending, 1)) return;
++        if (pending == spu_indirect_branch) {
++            g_spu_trampoline_fn = 0;
++            return;
++        }
++    }
+     if (__builtin_expect(g_spu_direct < 0, 0)) spu_direct_init();
+     spu_depth_guard_check(ctx);
+     /* On the way out, the enclosing drain's return pc is the innermost one

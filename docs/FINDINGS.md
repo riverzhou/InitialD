@@ -8230,3 +8230,28 @@ RPCS3 的真实管线是：raw → `NormalizeStickInput` 归一化到 **±255** 
 
 下一步要把 100% 的两条线程分清（guest PPU 主线程 vs live-draw 渲染线程），
 再决定优化点；同时把 min 20.9/max 41.8 的抖动先压稳（帧 pacing）。
+
+## 第二百三十轮（2026-12-10 21:3x）：引入上游 10 个未合并 PR（基础设施确实有大量待合入修复）
+
+用户提示：ps3recomp 上游有 100+ 未合并 PR。用代理拉取后确认，至少这些直接相关：
+
+| 方向 | PR |
+|---|---|
+| SPU 性能 | #894 WAIT_SIGNAL 2ms、#891 O(1) 派发表、#889 lockline、#888 drain |
+| 帧 pacing | #911 PS3_CLOCK_STEP_CAP |
+| 花屏/渲染 | #904 live-draw INLINE_ARRAY 顶点、#887 depth 快照、#879/878 D3D12 |
+| 测量 | #900 标题 FPS 计 presents |
+
+已全部 `git apply` 到 `ps3recomp/`（补丁留在 `tools/upstream_prs/`，见其 README），重建通过。
+
+实测（同一跑法）：
+
+| 场景 | 采用前 | 采用后 |
+|---|---|---|
+| 比赛（R2 油门、第一人称） | 25.1 fps | **25.7 fps** |
+| 片头影片 | 17.8 fps | **16.3 fps** |
+
+结论：这批 PR 没有明显改善本作的比赛/影片帧率；瓶颈不在它们修的那几处。
+比赛段 3 秒线程采样仍是两条 host 线程各 ~100%（3031ms/2828ms），
+且这两条**不是** guest PPU 线程（hosttid 不在 `[THREAD n]` 列表里）——
+更像 live-draw 渲染线程 + SPU workload 线程。下一步给这两条线程加名字/计时再定。

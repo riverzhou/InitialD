@@ -1,0 +1,166 @@
+From b2d15eeaa2982868c556387b1974f51c5d7935b6 Mon Sep 17 00:00:00 2001
+From: undecuple <125844332+undecuple@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 09:15:17 -0600
+Subject: [PATCH] rsx_vertex_compact, live draw: INLINE_ARRAY vertices ignore
+ the frequency divider and base index
+
+Vertex n of an INLINE_ARRAY draw is element n of the inline stream. RPCS3
+treats inline data this way: analyse_inputs_interleaved registers inline
+attributes with frequency 1 and no modulo, and the inline draw uses
+vertices 0..n-1 with no base-index rebase. The fetch paths ran inline
+vertices through rsx_vertex_element_index like array vertices, so a
+divider left by an earlier instanced draw made inline vertex n read
+element n/f or n%f (issue #457, item E1). Inline references already carry
+base index 0 in both renderers; the change ignores the base index for
+inline data as well, so no caller can misread the stream.
+
+rsx_vertex_fetch_attr_value and rsx_vertex_fetch_many's block loop take the
+vertex id as the element when the plan has inline data, and live draw's
+fetch_attr does the same when dc.inl is set. Array draws are unchanged.
+
+Test: test_inline_ignores_divider in libs/video/tests/test_vertex_fetch_plan.c
+(frequency 0-3, both operation modes, base index 0 and 7, fetch_one and
+fetch_many) fails on master and passes with the change.
+---
+ libs/video/rsx_live_draw.c                |  4 +-
+ libs/video/rsx_vertex_compact.c           | 15 ++++--
+ libs/video/tests/test_vertex_fetch_plan.c | 60 +++++++++++++++++++++++
+ 3 files changed, 74 insertions(+), 5 deletions(-)
+
+diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
+index 3f20747af..8d19f8b23 100644
+--- a/libs/video/rsx_live_draw.c
++++ b/libs/video/rsx_live_draw.c
+@@ -5316,7 +5316,9 @@ static int fetch_attr(u32 i, u32 base, u32 vertex_id, u32 base_index,
+     const u32 divider_mask = rsx_dsp_reg(&g.rsx, 0x1FC0);
+     if (a.frequency >= 2)
+         g_ld_divider_fetches++;
+-    const u32 source_element = rsx_vertex_element_index(
++    /* An INLINE_ARRAY vertex n reads element n of the stream: no divider,
++     * modulo or base index (see rsx_vertex_fetch_attr_value). */
++    const u32 source_element = dc.inl ? vertex_id : rsx_vertex_element_index(
+         vertex_id, base_index, a.frequency,
+         (divider_mask >> i) & 1u);
+     const u8* p;
+diff --git a/libs/video/rsx_vertex_compact.c b/libs/video/rsx_vertex_compact.c
+index 0695bb93b..5ce06794a 100644
+--- a/libs/video/rsx_vertex_compact.c
++++ b/libs/video/rsx_vertex_compact.c
+@@ -281,9 +281,14 @@ static int rsx_vertex_fetch_attr_value(
+         return 1;
+     }
+ 
+-    const u32 element = rsx_vertex_element_index(
+-        ref->vertex_id, ref->base_index, fetch->desc.frequency,
+-        (plan->divider_mask >> attr) & 1u);
++    /* INLINE_ARRAY vertex n is element n of the stream: the frequency
++     * divider, its operation bit and the base index apply to vertex arrays
++     * only, and a divider left in the format word by an earlier array draw
++     * must not reach an inline draw. */
++    const u32 element = plan->inline_data ? ref->vertex_id
++        : rsx_vertex_element_index(
++            ref->vertex_id, ref->base_index, fetch->desc.frequency,
++            (plan->divider_mask >> attr) & 1u);
+     const u8* source = NULL;
+     if (fetch->stable_base &&
+         element >= fetch->stable_first && element <= fetch->stable_last) {
+@@ -333,7 +338,8 @@ int rsx_vertex_fetch_one(
+ #define RSX_FETCH_LOOP(decode)                                                  \
+     for (u32 i = 0; i < count; i++) {                                           \
+         float* v = (float*)(out + (size_t)i * stride + slot * 16u);             \
+-        const u32 element = plain                                               \
++        const u32 element = inl ? refs[i].vertex_id                             \
++            : plain                                                             \
+             ? ((refs[i].vertex_id + refs[i].base_index) & 0x000FFFFFu)          \
+             : rsx_vertex_element_index(refs[i].vertex_id, refs[i].base_index,   \
+                                        fetch->desc.frequency, modulo);          \
+@@ -353,6 +359,7 @@ int rsx_vertex_fetch_many(
+     if (!plan || (!refs && count) || (!out && plan->layout.stride && count))
+         return 0;
+     const u32 stride = plan->layout.stride;
++    const int inl = plan->inline_data != NULL;   /* element = vertex id */
+     for (u32 slot = 0; slot < plan->layout.count; slot++) {
+         const u32 attr = plan->layout.attrs[slot];
+         const rsx_vertex_fetch_attr* fetch = &plan->attr[attr];
+diff --git a/libs/video/tests/test_vertex_fetch_plan.c b/libs/video/tests/test_vertex_fetch_plan.c
+index ed04a52d8..60323508e 100644
+--- a/libs/video/tests/test_vertex_fetch_plan.c
++++ b/libs/video/tests/test_vertex_fetch_plan.c
+@@ -16,6 +16,9 @@
+  * Also: frequency 1 under a modulo operation bit reads element 0 for every
+  * vertex (vertex % 1), while frequency 1 under division stays per vertex.
+  *
++ * Also: an INLINE_ARRAY vertex n reads element n of the stream, whatever
++ * frequency divider, operation bit or base index an earlier array draw left.
++ *
+  * Build (from the repo root):
+  *   clang -std=gnu17 -O2 -Wall -Wextra -Wno-unused-parameter -I include -I libs/video \
+  *     -o /tmp/test_vertex_fetch_plan libs/video/tests/test_vertex_fetch_plan.c \
+@@ -230,10 +233,67 @@ static void test_modulo_frequency_one(void)
+     }
+ }
+ 
++/* An INLINE_ARRAY stream of six float3 vertices (10,11,12), (20,21,22), ...
++ * drawn while attribute 0's format word still holds a divider and the base
++ * index register is not 0, as an earlier instanced or indexed array draw
++ * leaves them: vertex i must read element i, through the one-vertex fetch and
++ * the batched one. */
++static void test_inline_ignores_divider(void)
++{
++    enum { VERTS = 6 };
++    static u8 inl[VERTS * 12];
++    for (u32 e = 0; e < VERTS; e++)
++        for (u32 c = 0; c < 3; c++)
++            put_be_f32(&inl[e * 12 + c * 4], (float)(10 * (e + 1) + c));
++    static const u32 freqs[] = { 0, 1, 2, 3 };
++    for (u32 fi = 0; fi < sizeof freqs / sizeof freqs[0]; fi++)
++    for (u32 modulo = 0; modulo < 2; modulo++)
++    for (u32 base_index = 0; base_index < 8; base_index += 7) {
++        rsx_vertex_ref refs[VERTS];
++        for (u32 i = 0; i < VERTS; i++) { refs[i].vertex_id = i; refs[i].base_index = base_index; }
++        rsx_vertex_fetch_plan plan;
++        memset(&plan, 0, sizeof plan);
++        rsx_vertex_layout_plan_init(&plan.layout, 1u);
++        plan.divider_mask = modulo;
++        plan.guest_ptr = guest_ptr;
++        rsx_vertex_fetch_attr* f = &plan.attr[0];
++        f->desc.type = RSX_VTX_TYPE_FLOAT;
++        f->desc.size = 3;
++        f->desc.stride = 12;
++        f->desc.frequency = freqs[fi];
++        f->desc.offset = 4096;    /* a stale array offset: an inline draw ignores it */
++        f->elem_size = 12;
++        f->stride = 12;
++        plan.inline_data = inl;
++        plan.inline_bytes = sizeof inl;
++        plan.inline_stride = 12;
++        plan.inline_off[0] = 0;
++        rsx_vertex_fetch_plan_prepare(&plan, refs, VERTS);
++
++        float many[VERTS][4];
++        memset(many, 0xCD, sizeof many);
++        const int ok_many = rsx_vertex_fetch_many(&plan, refs, VERTS, (u8*)many);
++        for (u32 i = 0; i < VERTS; i++) {
++            const float want = (float)(10 * (i + 1));
++            float one[4] = { -1.0f, -1.0f, -1.0f, -1.0f };
++            const int ok_one = rsx_vertex_fetch_one(&plan, &refs[i], (u8*)one);
++            CHECK(ok_one && one[0] == want && one[2] == want + 2.0f,
++                  "inline, frequency %u, %s, base index %u, vertex %u: fetch_one %d (%g,%g,%g), want x %g",
++                  freqs[fi], modulo ? "modulo" : "divide", base_index, i, ok_one,
++                  one[0], one[1], one[2], want);
++            CHECK(ok_many && many[i][0] == want && many[i][2] == want + 2.0f,
++                  "inline, frequency %u, %s, base index %u, vertex %u: fetch_many %d (%g,%g,%g), want x %g",
++                  freqs[fi], modulo ? "modulo" : "divide", base_index, i, ok_many,
++                  many[i][0], many[i][1], many[i][2], want);
++        }
++    }
++}
++
+ int main(void)
+ {
+     test_offset_wraps_at_28_bits();
+     test_modulo_frequency_one();
++    test_inline_ignores_divider();
+ 
+     enum { PLANS = 6000, MAXV = 200 };
+     static rsx_vertex_ref refs[MAXV];

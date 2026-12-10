@@ -1,0 +1,204 @@
+From c6a929d322e8b5511a9ac85800d9c77e69b49a60 Mon Sep 17 00:00:00 2001
+From: xuxinsss <397334202@qq.com>
+Date: Sat, 28 Nov 2026 10:35:19 +0800
+Subject: [PATCH] Decode complete D3D12 fragment programs beyond 4 KiB
+
+---
+ libs/video/rsx_d3d12_backend.c        | 15 ++++---
+ libs/video/rsx_d3d12_fp_size.h        | 24 +++++++++++
+ libs/video/rsx_fp_decompiler.c        |  3 +-
+ libs/video/tests/test_d3d12_long_fp.c | 62 +++++++++++++++++++++++++++
+ tools/test_d3d12_long_fp.py           | 14 ++++++
+ 5 files changed, 111 insertions(+), 7 deletions(-)
+ create mode 100644 libs/video/rsx_d3d12_fp_size.h
+ create mode 100644 libs/video/tests/test_d3d12_long_fp.c
+ create mode 100644 tools/test_d3d12_long_fp.py
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 902381505..ddc5af9a0 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -1912,6 +1912,7 @@ static void compile_vp(void)
+  * hardcoded pixel shaders for draws whose FP we can translate -- e.g.
+  * gcm/cube's plasma FP `c = tex2D(t0, uv).x; out = (c, 0, c, 1)`. */
+ #include "rsx_fp_decompiler.h"
++#include "rsx_d3d12_fp_size.h"
+ 
+ /* Hash + compile the CURRENT rsx_state vertex program into the VS cache;
+  * returns the cache slot (or -1). Called at draw-record time so each draw
+@@ -2348,10 +2349,10 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     /* Hash the CODE, not the constants: with fp_k[] hoisted into the per-draw
+      * constant buffer the compiled shader is invariant under constant changes,
+      * so hashing them made the pipeline key move every draw. */
++    const u32 usz = d3d12_fp_program_size(vm_base + off);
++    if (!usz) return NULL;
+     u32 uhash;
+     {
+-        u32 usz = rsx_fp_program_size(vm_base + off, 4096);
+-        if (usz == 0) usz = 64;
+         s_perf_pso_hashbytes += (int)usz;
+         static int consts_inline = -1;
+         if (consts_inline < 0) { const char* e = getenv("FP_CONSTBUF");
+@@ -2361,7 +2362,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+             const u8* up = vm_base + off;
+             for (u32 i = 0; i < usz; i++) { uhash ^= up[i]; uhash *= 16777619u; }
+         } else {
+-            uhash = rsx_fp_code_hash(vm_base + off, 4096);
++            uhash = rsx_fp_code_hash(vm_base + off, usz);
+         }
+     }
+ 
+@@ -2447,7 +2448,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     static int ctrl_auto = -1;
+     if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
+     u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : ctrl;
+-    int n = rsx_fp_decompile(vm_base + off, 4096, fp_ctrl, hlsl, sizeof(hlsl));
++    int n = rsx_fp_decompile(vm_base + off, usz, fp_ctrl, hlsl, sizeof(hlsl));
+     if (n <= 0) { static int _e=0; if(PS3_LOG_FIRST(_e, 16)) printf("[FP] decompile fail (fp=0x%08X)\n", fp_addr); return NULL; }
+     if (unnorm_mask) {
+         rsx_fp_apply_unnorm_scale(hlsl, sizeof(hlsl), unnorm_mask, (const u32 (*)[3])unnorm_dim, cube_mask, 0);
+@@ -3541,8 +3542,10 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+             extern u32 cellGcmResolveLocated(int, u32);
+             u32 foff = cellGcmResolveLocated((dr->fp_addr & 0x3u) == 1,
+                                              dr->fp_addr & ~0x3u);
+-            if (vm_base && foff != 0xFFFFFFFFu)
+-                rsx_fp_extract_consts(vm_base + foff, 4096, &ts[20], 64);   /* fp_k[64] */
++            if (vm_base && foff != 0xFFFFFFFFu) {
++                const u32 size = d3d12_fp_program_size(vm_base + foff);
++                if (size) rsx_fp_extract_consts(vm_base + foff, size, &ts[20], 64);
++            }
+             /* FPK_DBG=1: the fragment constants as the shader will see them.
+              * A program whose only output is fp_k[0].xxxx renders black if
+              * those constants never arrive, which looks identical from the
+diff --git a/libs/video/rsx_d3d12_fp_size.h b/libs/video/rsx_d3d12_fp_size.h
+new file mode 100644
+index 000000000..377d40a9a
+--- /dev/null
++++ b/libs/video/rsx_d3d12_fp_size.h
+@@ -0,0 +1,24 @@
++#ifndef PS3RECOMP_RSX_D3D12_FP_SIZE_H
++#define PS3RECOMP_RSX_D3D12_FP_SIZE_H
++
++#include <windows.h>
++#include "rsx_fp_decompiler.h"
++
++#define RSX_D3D12_FP_MAX_BYTES 0x10000u
++
++/* The caller supplies the same readable 4 KiB prefix used by the old path.
++ * Ordinary programs never query virtual memory. Extend only when END lies
++ * beyond that prefix, bounded by the committed region and a 64 KiB ceiling. */
++static u32 d3d12_fp_program_size(const u8* ptr)
++{
++    const u32 short_size = rsx_fp_program_size(ptr, 4096);
++    if (short_size) return short_size;
++    MEMORY_BASIC_INFORMATION mbi;
++    if (!VirtualQuery(ptr, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
++        (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
++    SIZE_T available = mbi.RegionSize - (SIZE_T)(ptr - (const u8*)mbi.BaseAddress);
++    if (available > RSX_D3D12_FP_MAX_BYTES) available = RSX_D3D12_FP_MAX_BYTES;
++    return rsx_fp_program_size(ptr, (u32)available);
++}
++
++#endif
+diff --git a/libs/video/rsx_fp_decompiler.c b/libs/video/rsx_fp_decompiler.c
+index c2c760e8c..4eefac9f9 100644
+--- a/libs/video/rsx_fp_decompiler.c
++++ b/libs/video/rsx_fp_decompiler.c
+@@ -127,7 +127,8 @@ u32 rsx_fp_program_size(const u8* ucode, u32 max_bytes)
+         if (((w1 & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) == FP_REG_TYPE_CONST ||
+             ((w2 & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) == FP_REG_TYPE_CONST ||
+             ((w3 & FP_REG_TYPE_MASK) >> FP_REG_TYPE_SHIFT) == FP_REG_TYPE_CONST) {
+-            if (off + 16 <= max_bytes) off += 16;
++            if (off + 16 > max_bytes) return 0;
++            off += 16;
+         }
+         if (w0 & FP_END) return off;
+     }
+diff --git a/libs/video/tests/test_d3d12_long_fp.c b/libs/video/tests/test_d3d12_long_fp.c
+new file mode 100644
+index 000000000..330d01a7f
+--- /dev/null
++++ b/libs/video/tests/test_d3d12_long_fp.c
+@@ -0,0 +1,62 @@
++/* Synthetic long program: all observable work lies after the old 4 KiB cap. */
++#include "rsx_fp_decompiler.h"
++#include <assert.h>
++#include <stdio.h>
++#include <string.h>
++#ifdef _WIN32
++#include "rsx_d3d12_fp_size.h"
++#include <d3dcompiler.h>
++#pragma comment(lib,"d3dcompiler.lib")
++#endif
++#ifndef RSX_D3D12_FP_MAX_BYTES
++#define RSX_D3D12_FP_MAX_BYTES 0x10000u
++#endif
++static void word(u8*p,u32 v){u32 b=(v<<16)|(v>>16);p[0]=b>>24;p[1]=b>>16;p[2]=b>>8;p[3]=b;}
++static void ins(u8*p,u32 a,u32 b,u32 c,u32 d){word(p,a);word(p+4,b);word(p+8,c);word(p+12,d);}
++int main(void)
++{
++    static u8 code[RSX_D3D12_FP_MAX_BYTES];
++    static char hlsl[RSX_FP_HLSL_BUFFER_SIZE];
++    const u32 swz=(1u<<11)|(2u<<13)|(3u<<15);
++    const u32 always=(7u<<18)|(1u<<23)|(2u<<25)|(3u<<27);
++    for(u32 i=0;i<260;i++) ins(code+i*16,(1u<<24)|(15u<<9),swz|always,0,0);
++    const u32 tail=260*16;
++    ins(code+tail,(0x17u<<24)|(15u<<9)|(9u<<17)|(4u<<13),1|swz|always,0,0);
++    ins(code+tail+16,(2u<<24)|(15u<<9)|1,swz|always,2|swz,0);
++    word(code+tail+32,0x3e800000);word(code+tail+36,0x3f000000);
++    word(code+tail+40,0x3f400000);word(code+tail+44,0x3f800000);
++    const u32 size=tail+48;
++    assert(rsx_fp_program_size(code,4096)==0);
++    assert(rsx_fp_program_size(code,sizeof code)==size);
++    assert(rsx_fp_program_size(code,size-1)==0);
++    assert(rsx_fp_decompile(code,size,0x40,hlsl,sizeof hlsl)==262);
++    assert(strstr(hlsl,"rsx_tex[9].Sample"));
++    assert(rsx_fp_texture_units(code,size)==(1u<<9));
++    float constants[4]={0};assert(rsx_fp_extract_consts(code,size,constants,1)==1);
++    assert(constants[0]==.25f && constants[1]==.5f && constants[2]==.75f && constants[3]==1);
++    const u32 hash=rsx_fp_code_hash(code,size);
++    word(code+tail,(0x17u<<24)|(15u<<9)|(10u<<17)|(4u<<13));
++    assert(hash!=rsx_fp_code_hash(code,size));
++    word(code+tail,(0x17u<<24)|(15u<<9)|(9u<<17)|(4u<<13));
++    word(code+tail+32,0x3f000000);assert(hash==rsx_fp_code_hash(code,size));
++    word(code+tail+32,0x3e800000);
++#ifdef _WIN32
++    /* Exercise production sizing against a committed region followed by
++     * inaccessible memory: no END must not cause an out-of-bounds read. */
++    u8* guarded = VirtualAlloc(NULL, 0x20000, MEM_RESERVE, PAGE_NOACCESS);
++    assert(guarded && VirtualAlloc(guarded, 8192, MEM_COMMIT, PAGE_READWRITE));
++    memcpy(guarded,code,size);
++    assert(d3d12_fp_program_size(guarded)==size);
++    memset(guarded,0,8192);
++    assert(d3d12_fp_program_size(guarded)==0);
++    ins(guarded,(1u<<24)|(15u<<9)|1,swz|always,0,0);
++    assert(d3d12_fp_program_size(guarded)==16);
++    assert(VirtualFree(guarded,0,MEM_RELEASE));
++    ID3DBlob*blob=NULL,*errors=NULL;
++    HRESULT hr=D3DCompile(hlsl,strlen(hlsl),"long-fp",NULL,NULL,"main","ps_5_0",0,0,&blob,&errors);
++    if(FAILED(hr)&&errors)fprintf(stderr,"%s\n",(char*)errors->lpVtbl->GetBufferPointer(errors));
++    assert(SUCCEEDED(hr)&&blob);blob->lpVtbl->Release(blob);if(errors)errors->lpVtbl->Release(errors);
++#endif
++    puts("PASS long FP END bounds, tail sampling/constants/hash (Windows also checks guarded memory and real HLSL)");
++    return 0;
++}
+diff --git a/tools/test_d3d12_long_fp.py b/tools/test_d3d12_long_fp.py
+new file mode 100644
+index 000000000..00b880ed8
+--- /dev/null
++++ b/tools/test_d3d12_long_fp.py
+@@ -0,0 +1,14 @@
++"""Long FP bounds, tail hash/constants; Windows also validates the production scan and HLSL."""
++import os, subprocess, tempfile
++from pathlib import Path
++from msvc_env import environ
++root = Path(__file__).resolve().parents[1]
++with tempfile.TemporaryDirectory(prefix='long-fp-') as tmp:
++    binary = Path(tmp)/('test.exe' if os.name == 'nt' else 'test')
++    sources = [str(root/'libs/video/tests/test_d3d12_long_fp.c'), str(root/'libs/video/rsx_fp_decompiler.c')]
++    if os.name == 'nt':
++        cmd = [os.environ.get('CC', 'clang-cl'), '/nologo', '/W0', '/UNDEBUG', '/D_CRT_SECURE_NO_WARNINGS', '/I'+str(root/'include'), '/I'+str(root/'libs/video'), *sources, '/Fe:'+str(binary)]
++    else:
++        cmd = [os.environ.get('CC', 'cc'), '-std=gnu17', '-O1', '-UNDEBUG', '-I'+str(root/'include'), '-I'+str(root/'libs/video'), *sources, '-lm', '-o', str(binary)]
++    subprocess.run(cmd, cwd=tmp, env=environ(), check=True)
++    subprocess.run([str(binary)], cwd=tmp, check=True, timeout=30)

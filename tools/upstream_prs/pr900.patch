@@ -1,0 +1,212 @@
+From 1ee5268d3ed54d718e6c51c6ba4fbb85741aeb8e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Robin=20Fr=C3=B6hlich?= <r.froehlich.itf@gmail.com>
+Date: Fri, 4 Dec 2026 11:50:58 +0100
+Subject: [PATCH] fix(rsx): count presents in title FPS
+
+Hand-port fork commit 84f0d07fa48f5881469523ac344f86513db80d85 to upstream master. Count presents instead of renderer batches in the D3D12 and Windows null-backend window titles. Add a fixed-clock null-backend regression fixture under tools/test_null_title_fps.py.
+---
+ libs/video/rsx_d3d12_backend.c         |   2 +-
+ libs/video/rsx_null_backend.c          |   6 +-
+ libs/video/tests/test_null_title_fps.c | 104 +++++++++++++++++++++++++
+ tools/test_null_title_fps.py           |  32 ++++++++
+ 4 files changed, 141 insertions(+), 3 deletions(-)
+ create mode 100644 libs/video/tests/test_null_title_fps.c
+ create mode 100644 tools/test_null_title_fps.py
+
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 902381505..1163f9551 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -6038,7 +6038,7 @@ skip_dump_consider: ;
+     {
+         static ULONGLONG s_tt0 = 0;
+         static u64 s_tframes = 0;
+-        s_tframes++;
++        if (s_present_this_frame) s_tframes++;
+         ULONGLONG tnow = GetTickCount64();
+         if (s_tt0 == 0) s_tt0 = tnow;
+         if (tnow - s_tt0 >= 1000 && s_d3d.hwnd) {
+diff --git a/libs/video/rsx_null_backend.c b/libs/video/rsx_null_backend.c
+index 32e8a959c..680943862 100644
+--- a/libs/video/rsx_null_backend.c
++++ b/libs/video/rsx_null_backend.c
+@@ -33,6 +33,7 @@ typedef struct {
+ 
+     /* Frame counter */
+     u64      frame_count;
++    u64      present_count;
+     u64      last_fps_time;
+     u32      fps;
+ 
+@@ -147,6 +148,7 @@ static void null_present(void* ud, u32 buffer_id)
+     if (s_present_suppressed) return;
+     (void)ud;
+     (void)buffer_id;
++    s_state.present_count++;
+ 
+     /* Trigger a repaint */
+     if (s_state.hwnd)
+@@ -313,13 +315,13 @@ int rsx_null_backend_pump_messages(void)
+         /* Live draw owns presentation (and end_frame never runs) when enabled. */
+         double fps = rsx_live_draw_get_present_fps();
+         if (fps <= 0.0)
+-            fps = (s_state.frame_count - s_state.title_frames) * 1000.0 /
++            fps = (s_state.present_count - s_state.title_frames) * 1000.0 /
+                   (double)(now - s_state.title_time);
+         char tb[256];
+         snprintf(tb, sizeof(tb), "%s | FPS: %.2f | draws: %u | %ux%u", s_state.title, fps,
+                  rsx_live_draw_get_last_draws(), s_state.width, s_state.height);
+         SetWindowTextA(s_state.hwnd, tb);
+-        s_state.title_frames = s_state.frame_count;
++        s_state.title_frames = s_state.present_count;
+         s_state.title_time = now;
+     }
+     return s_state.window_closed ? -1 : 0;
+diff --git a/libs/video/tests/test_null_title_fps.c b/libs/video/tests/test_null_title_fps.c
+new file mode 100644
+index 000000000..f7d678a44
+--- /dev/null
++++ b/libs/video/tests/test_null_title_fps.c
+@@ -0,0 +1,104 @@
++/* Check the public null-backend callbacks without a window or game data. */
++#ifdef NDEBUG
++#undef NDEBUG
++#endif
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include <assert.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++static ULONGLONG clock_ms = 100;
++static char caption[256];
++static unsigned caption_updates;
++static double live_fps;
++static ULONGLONG WINAPI test_clock(void) { return clock_ms; }
++static BOOL WINAPI test_caption(HWND hwnd, LPCSTR text)
++{
++    (void)hwnd;
++    snprintf(caption, sizeof(caption), "%s", text);
++    caption_updates++;
++    return TRUE;
++}
++static HWND WINAPI test_window(DWORD ex, LPCSTR cls, LPCSTR title, DWORD style,
++                              int x, int y, int w, int h, HWND parent,
++                              HMENU menu, HINSTANCE inst, LPVOID param)
++{
++    (void)ex; (void)cls; (void)title; (void)style; (void)x; (void)y;
++    (void)w; (void)h; (void)parent; (void)menu; (void)inst; (void)param;
++    return (HWND)(uintptr_t)1;
++}
++static HDC WINAPI test_dc(HWND hwnd) { (void)hwnd; return NULL; }
++static ATOM WINAPI test_class(const WNDCLASSEXA* cls) { (void)cls; return 1; }
++static EXECUTION_STATE WINAPI test_power(EXECUTION_STATE flags) { return flags; }
++static BOOL WINAPI test_invalidate(HWND hwnd, const RECT* rect, BOOL erase)
++{ (void)hwnd; (void)rect; (void)erase; return TRUE; }
++static BOOL WINAPI test_messages(LPMSG msg, HWND hwnd, UINT first, UINT last, UINT mode)
++{ (void)msg; (void)hwnd; (void)first; (void)last; (void)mode; return FALSE; }
++static BOOL WINAPI test_destroy(HWND hwnd) { (void)hwnd; return TRUE; }
++static int WINAPI test_release(HWND hwnd, HDC dc) { (void)hwnd; (void)dc; return 1; }
++
++#define GetTickCount64 test_clock
++#define SetWindowTextA test_caption
++#define CreateWindowExA test_window
++#define GetDC test_dc
++#define RegisterClassExA test_class
++#define SetThreadExecutionState test_power
++#define InvalidateRect test_invalidate
++#define PeekMessageA test_messages
++#define DestroyWindow test_destroy
++#define ReleaseDC test_release
++#include "../rsx_null_backend.c"
++
++static rsx_backend* backend;
++void rsx_set_backend(rsx_backend* value) { backend = value; }
++u32 rsx_live_draw_get_last_draws(void) { return 7; }
++double rsx_live_draw_get_present_fps(void) { return live_fps; }
++
++static void expect_fps(const char* expected)
++{
++    assert(rsx_null_backend_pump_messages() == 0);
++    assert(strstr(caption, expected));
++}
++
++int main(void)
++{
++    assert(rsx_null_backend_init(640, 480, "fixture") == 0);
++    assert(backend);
++    for (unsigned i = 0; i < 12; ++i) backend->end_frame(backend->userdata);
++    for (unsigned i = 0; i < 3; ++i) backend->present(backend->userdata, 0);
++    clock_ms = 1099;
++    assert(rsx_null_backend_pump_messages() == 0);
++    assert(caption_updates == 0);
++    clock_ms = 1100;
++    expect_fps("FPS: 3.00");
++    assert(strstr(caption, "draws: 7 | 640x480"));
++
++    /* An offscreen-only interval has no presents. */
++    for (unsigned i = 0; i < 20; ++i) backend->end_frame(backend->userdata);
++    clock_ms = 2100;
++    expect_fps("FPS: 0.00");
++
++    /* The denominator uses elapsed time, not an assumed one-second interval. */
++    for (unsigned i = 0; i < 5; ++i) backend->present(backend->userdata, 0);
++    clock_ms = 4600;
++    expect_fps("FPS: 2.00");
++
++    rsx_null_backend_suppress_present(1);
++    for (unsigned i = 0; i < 9; ++i) backend->present(backend->userdata, 0);
++    live_fps = 17.5;
++    clock_ms = 5600;
++    expect_fps("FPS: 17.50");
++    live_fps = 0;
++    clock_ms = 6600;
++    expect_fps("FPS: 0.00");
++    rsx_null_backend_suppress_present(0);
++    backend->present(backend->userdata, 0);
++    clock_ms = 7600;
++    expect_fps("FPS: 1.00");
++    assert(caption_updates == 6);
++    rsx_null_backend_shutdown();
++    puts("PASS: title counts presents, not batches");
++    return 0;
++}
+diff --git a/tools/test_null_title_fps.py b/tools/test_null_title_fps.py
+new file mode 100644
+index 000000000..7d9ee90ca
+--- /dev/null
++++ b/tools/test_null_title_fps.py
+@@ -0,0 +1,32 @@
++#!/usr/bin/env python3
++"""Check null-backend title FPS with a fixed clock and no window (Windows)."""
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def main():
++    if os.name != "nt":
++        print("SKIP: the title uses Win32")
++        return 0
++    compiler = shutil.which(os.environ.get("CC", "clang-cl"))
++    if not compiler:
++        raise RuntimeError("clang-cl is required in an x64 MSVC environment")
++    with tempfile.TemporaryDirectory(prefix="null-title-") as tmp:
++        exe = Path(tmp) / "title.exe"
++        subprocess.run([
++            compiler, "/nologo", "/std:c17", "/O1", "/MT", "/W4", "/UNDEBUG",
++            "/D_CRT_SECURE_NO_WARNINGS", "/Iinclude", "/I.", f"/Fo{tmp}\\",
++            "libs/video/tests/test_null_title_fps.c", f"/Fe{exe}", "/link",
++            "user32.lib", "gdi32.lib",
++        ], cwd=ROOT, check=True)
++        subprocess.run([str(exe)], cwd=tmp, check=True, timeout=10)
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
