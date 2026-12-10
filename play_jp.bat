@@ -31,6 +31,11 @@ if not exist "%EXE%" (
 set "PS3_VFS_ROOT=%GAME_DIR%"
 set "GCM_CTX_PUTGET=1"
 set "ID_LIVE_DRAW=1"
+rem The accelerator is the ANALOG right trigger (R2 pressure word, pad byte 19).
+rem The runtime only fills the pressure words when PAD_PRESS_FILL is set, so
+rem without this the car never leaves the start line (measured: p19=0 while the
+rem digital R2 bit was held).  See docs/FINDINGS.md round 228.
+set "PAD_PRESS_FILL=1"
 
 rem --- audio diagnostics ------------------------------------------------------
 rem On by default so one run leaves evidence: work\audio_user.f32 is the final
