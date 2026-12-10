@@ -1,0 +1,67 @@
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -301,7 +301,7 @@
+ #define PADKEY_TAB SDL_SCANCODE_TAB
+ #endif
+ 
+-static void pad_poll_keyboard(void)
++static void pad_poll_keyboard(int merge)
+ {
+     static int off = -1;
+     if (off < 0) off = getenv("PAD_NO_KEYBOARD") ? 1 : 0;
+@@ -310,11 +310,14 @@
+     PadHostState* hs = &s_host_state[0];
+     if (!pad_host_window_focused()) {
+         /* Release everything on focus loss, or a key held while alt-tabbing
+-         * would stay down forever. */
+-        hs->buttons = 0;
+-        hs->analog_lx = hs->analog_ly = 128;
+-        hs->analog_rx = hs->analog_ry = 128;
+-        hs->connected = 1;
++         * would stay down forever.  In merge mode the pad owns the state, so
++         * losing focus must not wipe it. */
++        if (!merge) {
++            hs->buttons = 0;
++            hs->analog_lx = hs->analog_ly = 128;
++            hs->analog_rx = hs->analog_ry = 128;
++            hs->connected = 1;
++        }
+         return;
+     }
+ 
+@@ -331,6 +334,24 @@
+     u16 btns = 0;
+     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++)
+         if (pad_key_down(map[i].vk)) btns |= map[i].btn;
++
++    if (merge) {
++        /* A pad is connected: add the keyboard on top instead of replacing the
++         * pad.  Until round 219 the keyboard was a fallback that ran ONLY when
++         * no pad was present, so arrow keys did nothing for a player who had a
++         * controller plugged in -- while that controller's buttons kept working,
++         * which reads exactly like "directions are broken". */
++        if (!btns) return;
++        hs->buttons |= btns;
++        if (btns & CELL_PAD_CTRL_LEFT)       hs->analog_lx = 0;
++        else if (btns & CELL_PAD_CTRL_RIGHT) hs->analog_lx = 255;
++        if (btns & CELL_PAD_CTRL_UP)         hs->analog_ly = 0;
++        else if (btns & CELL_PAD_CTRL_DOWN)  hs->analog_ly = 255;
++        if (btns & CELL_PAD_CTRL_L2) hs->trigger_l2 = 255;
++        if (btns & CELL_PAD_CTRL_R2) hs->trigger_r2 = 255;
++        hs->connected = 1;
++        return;
++    }
+ 
+     hs->buttons   = btns;
+     hs->connected = 1;
+@@ -806,7 +827,9 @@
+ #elif PAD_BACKEND_SDL2
+     pad_poll_sdl2();
+ #endif
+-    if (!s_host_state[0].connected) pad_poll_keyboard();
++    /* Always merge the keyboard: a player with a pad plugged in may still use
++     * the arrow keys, and this game reads directions from the stick. */
++    pad_poll_keyboard(s_host_state[0].connected ? 1 : 0);
+     pad_track_assign();
+     pad_unlock();
+ }
