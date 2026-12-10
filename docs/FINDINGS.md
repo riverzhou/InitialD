@@ -7827,3 +7827,27 @@ r3 = 0x80000000 | 2;             /* 某条路径的返回值 */
 2. 运行时只加**一条**日志：在 pad init 调用 `func_0046EE68` 的同一帧打印
    `ctx->gpr[2]`（真实 TOC）、`ctx->gpr[3..5]`（参数）和 `*(*(ctx->gpr[2]-0x11BC))`；
 3. 用这条日志的事实去解释 `+0x2C/+0x34` 的值，再决定下一步。
+
+## 第二百一十七轮（2026-12-11 03:1x）：又一次假设被否 —— `sys_ppu_thread_get_id` 其实早就注册了
+
+本轮假设：`0x429D80`（open）里调用的 `func_006CF440` = `sys_ppu_thread_get_id`（NID `0x350D454E`）
+在我们的表里是 "unregistered"，所以返回 0 且不写 out 参数，open 因此失败。
+
+核对后发现**不成立**：`0x350D454E` 由运行时自己在 `runtime/ppu/ppu_sysprx.cpp:1047`
+用 `ps3_hle_register_ctx(ps3_compute_nid("sys_ppu_thread_get_id"), ...)` 注册，
+我之前的"unregistered"结论只扫了生成的 `port/build_rel/ppu_hle_nids.cpp`，漏了运行时注册表。
+
+（顺带记一笔：`libs/system/sysPrxForUser.h` 里还有一份同名声明，签名与运行时那份不同，
+但 `libs/` 里没有定义，所以生成器不会重复注册。）
+
+### 当前状态：方向键这条已无法在本会话继续推进
+
+- `+0x34` 应该是 `2 (OPENED)`、实测 `0x1B(27)`；
+- 状态对象到底是哪块内存，两条静态推导（TOC 位移 / thunk 目标）各自都给出过被运行时否定的结果；
+- 每一个新假设（LDD attach、伪造设备数、替游戏调 open、thread_get_id 未注册）
+  都在验证后被推翻，说明**我还缺一条能同时解释所有观测的关键事实**。
+
+建议下一会话从零开始、只沿一条路径重建坐标：
+在 `func_00429D80` 入口处（它是 open）打一条日志，打印 `r3/r4`、`ctx->gpr[2]`（TOC）、
+`*(ctx->gpr[2]-0x11BC)` 及其 `+0x2C/+0x34`，然后**用这一次实测**作为唯一基准，
+往上追 `sub_D4D50` 的调用参数、往下追它写回的字段。
