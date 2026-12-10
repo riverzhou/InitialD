@@ -32,19 +32,21 @@ set "PS3_VFS_ROOT=%GAME_DIR%"
 set "GCM_CTX_PUTGET=1"
 set "ID_LIVE_DRAW=1"
 
-rem --- audio diagnostics (uncomment what you need) ----------------------------
-rem AUDIO_WAV writes the final stereo mix as raw f32le 48 kHz, two channels:
-rem   ffmpeg -f f32le -ar 48000 -ac 2 -i work\audio.f32 work\audio.wav
-rem set "AUDIO_WAV=%~dp0work\audio.f32"
+rem --- audio diagnostics ------------------------------------------------------
+rem On by default so one run leaves evidence: work\audio_user.f32 is the final
+rem stereo mix (raw f32le 48 kHz x2). AUDIO_RATE prints blocks/s + silent% +
+rem ring holes every 5 s; AUDIO_PEAK prints the mixed peak and the port ring map.
+rem Set AUDIO_DIAG=0 to turn all of it off.
+if not "%AUDIO_DIAG%"=="0" (
+    set "AUDIO_WAV=%~dp0work\audio_user.f32"
+    set "AUDIO_RATE=1"
+    set "AUDIO_PEAK=1"
+)
 rem AUDIO_GAIN scales the whole mix (1.0 = unchanged) before the soft limiter.
-rem set "AUDIO_GAIN=0.6"
+rem set "AUDIO_GAIN=0.8"
 rem AUDIO_LFE=1 folds the LFE channel back into the stereo downmix (off by
 rem default, matching the Dolby downmix RPCS3 uses).
 rem set "AUDIO_LFE=1"
-rem AUDIO_RATE=1 prints blocks/s, silent %, and ring holes once per 5 s.
-rem set "AUDIO_RATE=1"
-rem AUDIO_PEAK=1 prints the mixed block peak and the port ring map.
-rem set "AUDIO_PEAK=1"
 
 echo [play-jp] %EXE%
 echo [play-jp] VFS=%PS3_VFS_ROOT%
