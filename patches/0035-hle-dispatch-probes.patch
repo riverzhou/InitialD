@@ -1,0 +1,70 @@
+diff --git a/runtime/ppu/ppu_hle.cpp b/runtime/ppu/ppu_hle.cpp
+index 14e411e..da4cbf0 100644
+--- a/runtime/ppu/ppu_hle.cpp
++++ b/runtime/ppu/ppu_hle.cpp
+@@ -320,6 +320,65 @@ static void hle_top_note(uint32_t nid, const char* name, const ppu_context* ctx,
+ extern "C" uint32_t ppu_prof_resolve_host(void* ra);
+ extern "C" void ps3_hle_call(uint32_t nid, ppu_context* ctx)
+ {
++    /* PS3_HLE_NIDDBG=<nid>[,<nid>...] (hex, comma separated): log the first N
++     * calls of those imports with r3..r5 and the guest caller. This is the only
++     * place that sees a dispatch BEFORE any handler decides whether to log, so
++     * "did the title call this import at all, and with what arguments" has a
++     * straight answer here -- the alternative is guessing from a decompiler
++     * which of several identical-looking call sites ran.
++     * docs/FINDINGS.md round 200. */
++    { static const char* sel = (const char*)-2;
++      static uint32_t want[8]; static int nwant;
++      static int nleft = 64;
++      if (sel == (const char*)-2) {
++          sel = getenv("PS3_HLE_NIDDBG");
++          if (sel) {
++              const char* q = sel;
++              while (*q && nwant < 8) {
++                  while (*q == ',' || *q == ' ') q++;
++                  if (!*q) break;
++                  want[nwant++] = (uint32_t)strtoul(q, (char**)&q, 16);
++              }
++          }
++      }
++      /* PS3_HLE_FOLLOW=<nid>[,<r3>]: after that import is called (optionally
++       * with that exact r3), log the next 16 HLE calls whatever they are. The
++       * call a branch takes right after a specific import is otherwise invisible
++       * without disassembling every callee. */
++      { static const char* fsel = (const char*)-2;
++        static uint32_t fnid, fr3; static int have_r3, nfollow;
++        if (fsel == (const char*)-2) {
++            fsel = getenv("PS3_HLE_FOLLOW");
++            if (fsel) {
++                fnid = (uint32_t)strtoul(fsel, (char**)&fsel, 16);
++                if (*fsel == ',') { fr3 = (uint32_t)strtoul(fsel + 1, (char**)&fsel, 16); have_r3 = 1; }
++            }
++        }
++        if (fsel && ctx) {
++            if (nfollow > 0) {
++                if (nfollow-- <= 16)
++                    fprintf(stderr, "[follow] nid=0x%08X r3=0x%08X r4=0x%08X lr=0x%08X tid=%u%c",
++                            nid, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4],
++                            (uint32_t)ctx->lr, (unsigned)ctx->thread_id, 10);
++            } else if (nid == fnid && (!have_r3 || (uint32_t)ctx->gpr[3] == fr3)) {
++                nfollow = 17;
++                fprintf(stderr, "[follow] ---- armed at nid=0x%08X r3=0x%08X lr=0x%08X%c",
++                        nid, (uint32_t)ctx->gpr[3], (uint32_t)ctx->lr, 10);
++            }
++        } }
++      if (sel && ctx) {
++          for (int i = 0; i < nwant; i++) {
++              if (want[i] != nid) continue;
++              if (nleft-- > 0)
++                  fprintf(stderr, "[niddbg] nid=0x%08X r3=0x%08X r4=0x%08X r5=0x%08X "
++                          "lr=0x%08X tid=%u%c",
++                          nid, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4],
++                          (uint32_t)ctx->gpr[5], (uint32_t)ctx->lr,
++                          (unsigned)ctx->thread_id, 10);
++              break;
++          }
++      } }
++
+     if (const hle_fast_fn f = hle_fast(nid)) {
+         /* The lifted import stub does not save r2, but its caller still runs
+          * ld r2,0x28(r1) after the call. The full path's _TocGuard writes the

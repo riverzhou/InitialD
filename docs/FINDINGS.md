@@ -7219,3 +7219,60 @@ cellSyncMutexUnlock**：紧随其后的 0x80012003 常数是 cellSysmodule 的�
   这类名字哈希都与固件一致（`0x91F2B7B0 = cellSyncMutexUnlock` 同样一致）。
 
 结论：**导入表、名字表都没问题**，指针应当指向"谁调用了 init / init 走到哪一步"。
+
+## 第二百轮（2026-12-10 19:4x）：**重编译树的导入映射和日版导入表对不上**
+
+### 抓到的实证（HLE 分派入口级，绕开所有 handler）
+
+新增一个分派入口探针 `PS3_HLE_FOLLOW=<nid>[,<r3>]`：一旦某个导入被调用，
+就把**接下来 16 次 HLE 调用**（不管什么 NID）连 `r3/r4/lr` 一起打出来。
+用它跟住手柄子系统 init 的两道门：
+
+```
+[follow] ---- armed at nid=0x5A59E258 r3=0x1C lr=0x000D3540     ← 门1 的 bl 0x6CDFE0 之后
+[follow] nid=0xD0E766FE r3=0x00000000 r4=0x00000001 lr=0x000D4D8C   ← 门2 的 bl 0x6CEFA0 之后
+```
+
+对照两张导入表（同一个游戏的两张盘）：
+
+| stub | `out_jp`（日版）| `out`（亚版）| 运行时实际分派 |
+|---|---|---|---|
+| `0x6CDFE0` | `0x91F2B7B0` cellSyncMutexUnlock | `0x5A59E258` cellSysmoduleIsLoaded | **`0x5A59E258`** |
+| `0x6CEFA0` | `0x2AD091C6` UCS2stoUTF8s | `0xD0E766FE` cellUsbdInit | **`0xD0E766FE`** |
+
+也就是说：**重编译树的这两处用的是亚版映射，而游戏 ELF 是日版。**
+两张表的差别不是个别条目 —— 逐条比对 **279 个 stub 里 280 处不同**，
+整体差一个 stub 条目（亚版表从 `0x6CD3C0` 起，日版从 `0x6CD3A0` 起）。
+
+### 为什么会这样
+
+`work/out`（亚版，12-08）和 `work/out_jp`（日版，12-09 13:26）都还在，
+`work/recompiled` 的时间是 12-09 13:29 —— 但里面至少这两处是亚版 NID，
+说明**重编译树是用混了两张表的 imports 文件生成的**（或者部分 chunk 没重 lift）。
+`func_006CE540` 又确实是日版映射（`0x0B168F92` cellAudioInit），所以是"混"。
+
+### 影响
+
+- 门 2 实际调的是 `cellUsbdInit`（无参 init），`r3=0` 返回给我们未实现时的
+  假 CELL_OK → **门 2 通过**；
+- 门 1 实际调 `cellSysmoduleIsLoaded(0x1C)` → 返回 0x80012003 → 走 `LoadModule(0x1C)` 分支
+  （日志确实出现 `LoadModule(id=0x001C 'CELL_SYSMODULE_USBD')`）→ 返回 0 → **门 1 也通过**；
+- 于是 `sub_D4D50` 继续走到 libpad open —— 但 padobj 仍是全 0，
+  说明 open 里还有一步失败（`sub_429DB0` 里的 `_sys_heap_malloc` 依旧 0 次调用）。
+
+### 下一轮第一件事：**干净地整体重 lift**
+
+```bat
+python ps3recomp	ools\ppu_loader.py work\eboot_jp\EBOOT.elf -o work\out_jp
+python ps3recomp	ools\ppu_lifter.py work\eboot_jp\EBOOT.elf ^
+    --functions work\out_jp\EBOOT.functions.json ^
+    --hle-stubs work\out_jp\EBOOT.imports.json -o workecompiled -j 10
+cmake --build portuild_rel -j 10
+```
+
+然后重跑 `PAD_NIDDBG=1 ID_WATCH_PADOBJ=1`，看：
+- 门 1 / 门 2 的 NID 是否变成 `0x91F2B7B0` / `0x2AD091C6`；
+- `_sys_heap_malloc` 是否被调用（libpad open 的第一步）；
+- padobj 的槽是否出现 `-1`（init 副作用）。
+
+这一步是**机械的、可验证的**，而且能顺带消掉"两张盘映射混用"这一整类隐患。
