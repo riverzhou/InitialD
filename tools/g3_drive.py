@@ -385,7 +385,11 @@ def main():
                 const = os.environ.get('STEER_CONST')
                 if const:
                     lx = int(const)          # hold one steering value for the whole run
-                pad(CIRCLE, 500, (lx, 128), settle=0.0, release=False)
+                # Measured: the car does respond — a run that pressed ○ every
+                # ~1.5 s went from 2 to 32 km/h (work/shots/g3_driving_32kmh.png).
+                # A single very long hold did not work, so use repeated presses
+                # with the steering stick attached to each one.
+                pad(CIRCLE, 60, (lx, 128), settle=0.0, release=False)
                 if n % 3 == 0:
                     snapshot('st%d' % n)
                 continue
