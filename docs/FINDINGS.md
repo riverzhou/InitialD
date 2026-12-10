@@ -6299,3 +6299,32 @@ sample 0..5: 2 / 3 / 2 / 2 / 1 / 2 km/h
 
 1. 让帧转储在比赛期间也工作（它现在只在 UI 渲染路径上触发，比赛换了渲染路径就不写了）；
 2. 或者改用 D3D12 侧的抓帧（例如从我们自己的后端取回读结果，而不是 `PrintWindow`）。
+
+## 第一百七十三轮（2026-12-10 11:30）：帧转储为什么在比赛里停 —— 代码位置已定位
+
+`ps3recomp/libs/video/rsx_live_draw.c` 里转储挂在 **flip** 处理上：
+
+```c
+const int dump_now = dump_every > 0 && (long)g_ld_frames >= dump_from &&
+                     (dump_n++ % dump_period) == 0;
+...
+if (dump_now) { ...写 frame_NNNNNN.ppm... }
+```
+
+而且目标 surface 是这样选的：先按 `display_buffers[buffer_id]` 的 location/offset
+在 `g_surfaces` 里找；找不到再用 `resolve_src`，最后退到 `current_surface()`。
+
+比赛期间帧号不再前进，说明**比赛走的是另一条呈现路径**（很可能是 `cellResc` 那条），
+flip 钩子根本没被走到，或者走到的目标 surface 不在 `g_surfaces` 里。
+
+### 这意味着
+
+- 菜单/UI 路径的转储是好的（所以之前的菜单/漫画/结算截图都正常）；
+- **比赛路径没有可用的抓帧**，这是所有"比赛内 A/B"卡住的真正原因；
+- 要恢复比赛内观测，要么修 flip 钩子让它覆盖 cellResc 路径，
+  要么绕开画面，改成**盯内存里的车辆状态**（速度/位置变量）。
+
+### 交接时优先做的一件事
+
+先做一个"内存版的转速表"：在比赛里扫描出会随车速变化的 float/整数，
+之后所有驾驶实验都用它做判据，不再依赖抓帧。
