@@ -295,6 +295,14 @@ endif()
 # ---------------------------------------------------------------------------
 # Build extensions (optional; see cmake/PortExtensions.cmake)
 # ---------------------------------------------------------------------------
+# ThinLTO for the lifted TUs: they cross-call between the 25 generated files
+# constantly, and a whole-program view lets those calls inline.  ID_LTO=0 in
+# the environment is not consulted here; this is a build-time choice.
+option(PORT_LTO "ThinLTO for the lifted code" ON)
+if(PORT_LTO)
+    set_property(TARGET ${PROJECT_NAME} PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PortExtensions.cmake")
 port_apply_extensions(${PROJECT_NAME})
 

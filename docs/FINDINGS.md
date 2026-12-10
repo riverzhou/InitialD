@@ -8297,3 +8297,16 @@ RPCS3 的真实管线是：raw → `NormalizeStickInput` 归一化到 **±255** 
 
 已重新应用渲染类上游 PR（#904 live-draw INLINE_ARRAY 顶点、#887 depth 快照、#879/878 D3D12），
 用于排除顶点/深度采样导致的画面异常；补丁在 `tools/upstream_prs/`。
+
+## 第二百三十三轮（2026-12-10 22:1x）：ThinLTO 再提一点片头帧率
+
+`port/CMakeLists.txt` 加 `PORT_LTO`（默认 ON，`INTERPROCEDURAL_OPTIMIZATION`），lifted 25 个 TU 做 ThinLTO：
+
+| 场景 | 原始 | -O3 -march=native | +ThinLTO |
+|---|---|---|---|
+| 片头（中位） | 16.3 | 21.3 | **21.8** |
+| 片头（均值） | 16.2 | 22.8 | **24.2** |
+| 比赛（中位） | 25.1–25.7 | 20.5–26.5 | **24.7** |
+
+片头从 16.3 → 21.8（+34%），仍未到 30；比赛基本不变（ppu main 仍是 114%）。
+构建时间明显变长（ThinLTO 链接几分钟），日常迭代可 `-DPORT_LTO=OFF`。
