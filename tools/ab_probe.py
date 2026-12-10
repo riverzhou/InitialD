@@ -70,7 +70,7 @@ def main():
             print('[ab] never reached a race', flush=True)
             return
         print('[ab] in a race', flush=True)
-        phases = (('O', ('mask', g.CIRCLE)), ('idle', ('mask', 0)))
+        phases = (('X', ('mask', g.CROSS)), ('idle', ('mask', 0)))
         for cycle in range(3):
             for phase, (kind_, val) in phases:
                 g.pad(val, 900, (128, 128), settle=0.0, release=False)
