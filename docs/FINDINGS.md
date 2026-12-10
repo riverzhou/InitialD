@@ -7466,3 +7466,50 @@ port\build_rel\InitialD.exe work\eboot_jp\EBOOT.elf > work\ct_padopen.log 2>&1
 - 无命中 → **本作在 PC 上根本不会走到 libpad open**，那就要么是它依赖某个我们没实现的
   HLE（例如 usbd/pad 的设备回调）来触发，要么这条路在本作里本来就是死代码、
   真正该 open 的是另一条（届时用 `PS3_CALLTRACE_TO=0x429AD4` 一起跟）。
+
+## 第二百零五轮（2026-12-10 22:1x）：**libpad open 一次都没被调用** → 触发点在 cellUsbd
+
+用间接调用追踪盯住 open 函数本身：
+
+```bat
+set PS3_CALLTRACE=20000
+set PS3_CALLTRACE_TO=0x00429DB0
+```
+
+跑满 30 秒（覆盖开机/厂标/标题/菜单）：**命中 0 次**。
+加上前面查到的"没有任何代码引用 thunk `0x46EE98` 或 OPD `0x85F550`"，
+可以下结论：
+
+> **本作在 PC 上从来没有 open 过 guest 的 libpad。**
+> 于是 `0xED48A4` 的 `+0x34` 永远是 0，`sub_428710` 永远返回 `0x80000009`，
+> `sub_D4228` 注册不到任何设备，`+0x191` 永远 0，`sub_D642C`（摇杆/方向→模拟量）整段被跳过。
+
+### 那真机上是谁 open 的？
+
+本作的手柄子系统 init 里，第二道门就是 **`cellUsbdInit()`**（thunk `0x6CEF80`），
+而且它导入了 **12 个 cellUsbd 函数**、并且（按前面的门）会注册 LDD。
+
+PS3 上这套流程是：
+
+```
+cellUsbdInit()  →  cellUsbdRegisterLdd(ops)  →  [USB 设备插入]
+   → 固件回调 ops->attach(device_info)  →  游戏据此 open libpad / 建立端口
+```
+
+我们的 `cellUsbdRegisterLdd()` 只是把 ops 存进数组，**从来不会回调**；
+`cellUsbdInit()` 之外也没有任何"设备已连接"的事件。所以游戏永远等不到那一次 attach。
+
+### 下一轮要做的（这就是最后一块拼图）
+
+在 `ps3recomp/libs/hardware/cellUsbd.c` 里，注册 LDD 之后**主动派发一次 attach**：
+
+1. 按 `CellUsbdLddOps` 的真实布局取 `name/probe/attach/detach` 四个指针
+   （我们已经有 `cellUsbdRegisterLdd` 读了 name 的 EA，布局就在旁边）；
+2. 构造一个 DS3 形状的 `CellUsbdDeviceInfo`（vendor 0x054C / product 0x0268、
+   device class 0（HID gamepad）、端口号 0、接口号 0…），
+3. 用 `ps3_invoke_guest()` 调一次 `attach(info_ea)`（**在注册之后的下一帧**，别在 HLE 调用里同步回调，
+   避免重入），并打日志；
+4. 然后再看 `0xED48A4` 的 `+0x34` 是否变成 2、`sub_D4228` 是否注册上设备、`+0x191` 是否变 1。
+
+如果需要，也可以把 attach 的**触发时机**做成 `cellUsbdInit` 之后 200 ms（模拟插入），
+这样时序更接近真机。这条一旦走通，方向键/油门的模拟量链路就整条接通了。
