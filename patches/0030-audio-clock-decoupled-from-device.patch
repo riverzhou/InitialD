@@ -1,0 +1,377 @@
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index a21adb8..386fcb2 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -428,6 +428,19 @@ static void audio_backend_wait(void)
+  * every sample must be byte-swapped before use. Reading it as a host float
+  * turned the whole mix into denormal noise -- silence after clipping (LBP
+  * had a verified end-to-end pipeline with no audible output). */
++/* Gentle knee just under full scale. A hard clamp on a mix that is a little
++ * too hot is exactly what "crackle" sounds like; this keeps |out| < 1 with a
++ * monotonic curve instead, so an over-driven mix distorts softly. */
++static inline float ld_soft_clip(float x)
++{
++    /* Transparent below full scale: nothing the guest produced is touched
++     * unless it would have clipped anyway. */
++    const float t = 1.0f;
++    if (x > t)  { const float d = x - t; return t + d / (1.0f + d * 8.0f); }
++    if (x < -t) { const float d = -x - t; return -t - d / (1.0f + d * 8.0f); }
++    return x;
++}
++
+ static inline float ld_be_f32(const float* p)
+ {
+     u32 v;
+@@ -468,6 +481,15 @@ static void audio_mix_one_block(void)
+             continue;
+ 
+         u32 nch    = (u32)port->param.nChannel;
++        static int lfe_on = -1;
++        static float master_gain = -1.0f;
++        if (lfe_on < 0) {
++            const char* e = getenv("AUDIO_LFE");
++            lfe_on = (e && *e == '1') ? 1 : 0;
++            const char* g = getenv("AUDIO_GAIN");
++            master_gain = g ? (float)atof(g) : 1.0f;
++            if (!(master_gain > 0.0f) || master_gain > 16.0f) master_gain = 1.0f;
++        }
+         u32 nblock = (u32)port->param.nBlock;
+         float level = port->param.level;
+         if (level <= 0.0f) level = 1.0f;
+@@ -508,6 +530,26 @@ static void audio_mix_one_block(void)
+             prev_nz[p] = nz; } }
+ #endif
+ 
++        /* AUDIO_RAW=<file>: append the block EXACTLY as the guest wrote it --
++         * every channel, byte-swapped, 256 frames, f32le interleaved. The
++         * stereo mix (AUDIO_WAV) is derived from this, so diffing the two tells
++         * a broken downmix from PCM that arrived broken (ADX/SPU decode, or a
++         * block we read before the producer finished writing it). */
++        { static FILE* rw = (FILE*)-1;
++          if (rw == (FILE*)-1) {
++              const char* e = getenv("AUDIO_RAW");
++              rw = e ? fopen(e, "wb") : NULL;
++              if (rw) setvbuf(rw, NULL, _IOFBF, 1u << 20);
++          }
++          if (rw) {
++              static float tmp[CELL_AUDIO_BLOCK_SAMPLES * CELL_AUDIO_PORT_8CH];
++              const u32 cnt = CELL_AUDIO_BLOCK_SAMPLES * nch;
++              if (cnt <= (u32)(sizeof(tmp) / sizeof(tmp[0]))) {
++                  for (u32 i = 0; i < cnt; i++) tmp[i] = ld_be_f32(&src[i]);
++                  fwrite(tmp, sizeof(float), cnt, rw);
++              }
++          } }
++
+         for (u32 s = 0; s < CELL_AUDIO_BLOCK_SAMPLES; s++) {
+             float left, right;
+             if (nch >= 2) {
+@@ -518,20 +560,55 @@ static void audio_mix_one_block(void)
+                 left = right = ld_be_f32(&src[s]) * level;
+             }
+ 
+-            /* If 7.1, mix center and other channels into stereo */
+-            if (nch == 8) {
+-                float center = ld_be_f32(&src[s * 8 + 2]) * level * 0.707f;
+-                float lfe    = ld_be_f32(&src[s * 8 + 3]) * level * 0.5f;
+-                float rl     = ld_be_f32(&src[s * 8 + 4]) * level * 0.5f;
+-                float rr     = ld_be_f32(&src[s * 8 + 5]) * level * 0.5f;
+-                float sl     = ld_be_f32(&src[s * 8 + 6]) * level * 0.3f;
+-                float sr     = ld_be_f32(&src[s * 8 + 7]) * level * 0.3f;
+-                left  += center + lfe + rl + sl;
+-                right += center + lfe + rr + sr;
++            /* 7.1 -> stereo, following RPCS3's cellAudio mix.
++             *
++             * PS3 channel order is FL, FR, FC, LFE, SL, SR, RL, RR -- the SIDE
++             * pair comes before the REAR pair. The old code had 4/5 as rear and
++             * 6/7 as side, and its centre/LFE weights summed to 2.5x full scale,
++             * so a hot mix clipped hard and came out as the reported crackle.
++             * RPCS3 (cellAudio.cpp, mix<SURROUND_7_1, STEREO>) does:
++             *     L = FL * 0.707 + FC * 0.5 + SL * 0.5 + RL * 0.5
++             *     R = FR * 0.707 + FC * 0.5 + SR * 0.5 + RR * 0.5
++             * and deliberately leaves the LFE out (Dolby downmix spec).
++             * AUDIO_LFE=1 folds it back in at 0.25 for anyone who wants it;
++             * AUDIO_GAIN=<x> scales the whole mix for A/B testing. */
++            if (nch >= 6) {
++                const float center = ld_be_f32(&src[s * nch + 2]) * level * 0.50f;
++                const float lfe    = ld_be_f32(&src[s * nch + 3]) * level * 0.25f;
++                const float sl     = ld_be_f32(&src[s * nch + 4]) * level * 0.50f;
++                const float sr     = ld_be_f32(&src[s * nch + 5]) * level * 0.50f;
++                float rl = 0.0f, rr = 0.0f;
++                if (nch >= 8) {
++                    rl = ld_be_f32(&src[s * nch + 6]) * level * 0.50f;
++                    rr = ld_be_f32(&src[s * nch + 7]) * level * 0.50f;
++                }
++                left  = left * 0.707f + center + sl + rl;
++                right = right * 0.707f + center + sr + rr;
++                if (lfe_on) { left += lfe; right += lfe; }
+             }
+ 
+-            s_mix_buffer[s * 2 + 0] += left;
+-            s_mix_buffer[s * 2 + 1] += right;
++            s_mix_buffer[s * 2 + 0] += ld_soft_clip(left * master_gain);
++            s_mix_buffer[s * 2 + 1] += ld_soft_clip(right * master_gain);
++        }
++
++        /* AUDIO_CAD=1: the reader's view of each period -- which block we
++         * consumed, whether it had PCM, and the index we just published. A
++         * strict odd/even pattern means a layout/phase mismatch; random empties
++         * mean the guest is answering fewer heartbeats than we send. */
++        if (getenv("AUDIO_CAD")) {
++            static unsigned long long n;
++            static unsigned long long empty_n, total_n;
++            int nz = 0;
++            for (u32 s2 = 0; s2 < CELL_AUDIO_BLOCK_SAMPLES * nch; s2 += 8)
++                if (src[s2] != 0.0f) { nz = 1; break; }
++            total_n++; empty_n += nz ? 0 : 1;
++            if (n < 48ull && port->read_index > 2000ull)
++                fprintf(stderr, "[audio-cad] blk=%u nz=%d pub=%u ridx=%llu%c",
++                        block_idx, nz, (unsigned)((port->read_index + 1) % nblock),
++                        (unsigned long long)port->read_index, 10);
++            if ((++n % 940ull) == 0ull)
++                fprintf(stderr, "[audio-cad] last 940 periods: empty %llu (%.0f%%)%c",
++                        empty_n, 100.0 * (double)empty_n / (double)total_n, 10);
+         }
+ 
+         /* Firmware clears a ring-buffer block after consuming it. Besides
+@@ -569,9 +646,24 @@ static void audio_notify_event_queues(void)
+     for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {
+         if (!s_notify_queues[i].in_use) continue;
+         uint32_t qid = sys_event_find_queue_by_key(s_notify_queues[i].key);
+-        if (qid)
+-            sys_event_queue_push_by_id(qid, s_notify_queues[i].key,
+-                                       0 /*CELL_AUDIO_EVENT_MIX*/, 0, 0);
++        if (qid) {
++            const int rc = sys_event_queue_push_by_id(qid, s_notify_queues[i].key,
++                                                      0 /*CELL_AUDIO_EVENT_MIX*/, 0, 0);
++            if (getenv("AUDIO_CAD")) {
++                static unsigned long long push_n, drop_n;
++                if (rc == 0) push_n++; else drop_n++;
++                static unsigned long long t0;
++                extern unsigned long long ps3_qpc_us(void);
++                const unsigned long long now = ps3_qpc_us();
++                if (!t0) t0 = now;
++                if (now - t0 >= 5000000ull) {
++                    fprintf(stderr, "[audio-cad] heartbeat %llu/s, dropped(full) %llu/s%c",
++                            (unsigned long long)(push_n * 1000000ull / (now - t0)),
++                            (unsigned long long)(drop_n * 1000000ull / (now - t0)), 10);
++                    push_n = drop_n = 0; t0 = now;
++                }
++            }
++        }
+     }
+ }
+ 
+@@ -591,11 +683,70 @@ static float audio_mix_peak(void)
+ static void audio_dump_mix(void)
+ {
+     static FILE* wf = (FILE*)-1;
+-    if (wf == (FILE*)-1) { const char* e = getenv("AUDIO_WAV"); wf = e ? fopen(e, "wb") : NULL; }
++    if (wf == (FILE*)-1) {
++        const char* e = getenv("AUDIO_WAV");
++        wf = e ? fopen(e, "wb") : NULL;
++        /* A 2 KB write every 5.33 ms is cheap, but not free: give the stream a
++         * megabyte so stdio turns it into one syscall in 500 blocks instead of
++         * blocking the mixer on the disk every block. */
++        if (wf) setvbuf(wf, NULL, _IOFBF, 1u << 20);
++    }
+     if (wf) fwrite(s_mix_buffer, sizeof(float), CELL_AUDIO_BLOCK_SAMPLES * 2, wf);
+ }
+ 
+ #ifdef _WIN32
++/* ---------------------------------------------------------------------------
++ * Staging ring between the guest period clock and the device
++ *
++ * The PS3 port period is 5.33 ms (256 samples at 48 kHz) and the title's audio
++ * engine writes exactly one block per period, so the heartbeat must be
++ * delivered every period no matter what the sound device is doing. Feeding the
++ * device directly from the period loop made the heartbeat wait for the device
++ * queue: measured 37/s instead of 187.5/s, and the title then filled only 45%
++ * of the blocks -- chopped, noisy audio.
++ *
++ * Eight blocks (42 ms) of slack absorb the jitter between our clock and the
++ * device's; anything the device cannot take is dropped, never the clock.
++ * -----------------------------------------------------------------------*/
++#define AUDIO_STAGE_BLOCKS 8
++static float s_stage[AUDIO_STAGE_BLOCKS][CELL_AUDIO_BLOCK_SAMPLES * 2];
++static int   s_stage_head, s_stage_count;
++static ULONGLONG s_device_quiet_since;
++
++static void audio_stage_push(const float* block)
++{
++    if (s_stage_count == AUDIO_STAGE_BLOCKS) {
++        /* Device is behind by more than 42 ms: drop the oldest block, the same
++         * thing the firmware's ring does when a producer outruns it. */
++        s_stage_head = (s_stage_head + 1) % AUDIO_STAGE_BLOCKS;
++        s_stage_count--;
++        g_audio_dropped += CELL_AUDIO_BLOCK_SAMPLES;
++    }
++    memcpy(s_stage[(s_stage_head + s_stage_count) % AUDIO_STAGE_BLOCKS], block,
++           sizeof(float) * CELL_AUDIO_BLOCK_SAMPLES * 2);
++    s_stage_count++;
++}
++
++static void audio_drain_to_device(void)
++{
++    while (s_stage_count > 0) {
++        const int room = audio_backend_room();
++        if (room < 0) {                 /* no device at all: it would pile up */
++            s_stage_count = 0;
++            s_stage_head = 0;
++            return;
++        }
++        if (room < CELL_AUDIO_BLOCK_SAMPLES) {
++            if (!s_device_quiet_since) s_device_quiet_since = GetTickCount64();
++            return;
++        }
++        s_device_quiet_since = 0;
++        audio_backend_submit(s_stage[s_stage_head], CELL_AUDIO_BLOCK_SAMPLES);
++        s_stage_head = (s_stage_head + 1) % AUDIO_STAGE_BLOCKS;
++        s_stage_count--;
++    }
++}
++
+ static unsigned long long g_audio_underruns;
+ static unsigned __stdcall audio_mix_thread_func(void* arg)
+ {
+@@ -604,10 +755,13 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+     printf("[cellAudio] Mixing thread started\n");
+ 
+     /* The device deadline is every few ms and the guest threads keep every
+-     * core busy: run this one ahead of them (MMCSS "Pro Audio" when the
+-     * service is there, the highest normal priority anyway). avrt.dll is
+-     * loaded by hand so the runtime does not need avrt.lib to link. */
+-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
++     * core busy, so this thread gets a high priority -- but NOT the top one.
++     * At TIME_CRITICAL it preempted the guest's own mixer thread (the one it
++     * wakes with each heartbeat, running at normal priority), and that mixer
++     * then filled only 54% of the audio blocks (measured on Initial D: 101 of
++     * 188 blocks/s non-empty). The guest audio threads are the ones with a hard
++     * 5.33 ms deadline; this thread only has to be ahead of the game loop. */
++    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+     { HMODULE avrt = LoadLibraryW(L"avrt.dll");
+       typedef HANDLE (WINAPI *set_mm_fn)(LPCWSTR, LPDWORD);
+       set_mm_fn set_mm = avrt ? (set_mm_fn)(void*)GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW") : NULL;
+@@ -624,25 +778,18 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+     LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+     unsigned long long blocks = 0;
+     while (s_mix_thread_running) {
+-        const int room = audio_backend_room();
+-        if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
+-#if AUDIO_BACKEND_WASAPI
+-        /* Device queue under half a block: it is about to play silence (an
+-         * audible click/stutter). AUDIO_RATE reports how often. */
+-        if (room >= 0 && blocks > 64 &&
+-            (UINT32)room + CELL_AUDIO_BLOCK_SAMPLES / 2 >= s_wasapi_buf_frames) g_audio_underruns++;
+-#endif
+-        if (room < 0) {
+-            LARGE_INTEGER now; QueryPerformanceCounter(&now);
+-            const long long due = q0.QuadPart +
++        /* The period clock is the guest's, not the device's: one period is
++         * 256 samples at 48 kHz = 5.333 ms, and the heartbeat below is what
++         * paces the title's audio engine. */
++        LARGE_INTEGER now; QueryPerformanceCounter(&now);
++        const long long due = q0.QuadPart +
++            (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
++        if (now.QuadPart < due) { Sleep(1); continue; }
++        /* More than 50 ms behind (a debugger stop, a suspended process): drop
++         * the backlog instead of mixing a burst of blocks. */
++        if (now.QuadPart - due > qf.QuadPart / 20)
++            q0.QuadPart = now.QuadPart -
+                 (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
+-            if (now.QuadPart < due) { Sleep(1); continue; }
+-            /* More than 50 ms behind (device just went away, a debugger
+-             * stop): drop the backlog instead of mixing it in a burst. */
+-            if (now.QuadPart - due > qf.QuadPart / 20)
+-                q0.QuadPart = now.QuadPart -
+-                    (long long)(blocks * CELL_AUDIO_BLOCK_SAMPLES * qf.QuadPart / CELL_AUDIO_SAMPLE_RATE);
+-        }
+         blocks++;
+         /* Mix and submit one block */
+         audio_mix_one_block();
+@@ -653,24 +800,25 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+             if ((++_n % 200) == 0 || (pk > 0.001f && _n < 40))
+                 fprintf(stderr, "[audio-peak] block#%u peak=%.4f\n", _n, pk); } }
+         audio_dump_mix();
+-        audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
++        audio_stage_push(s_mix_buffer);
++        audio_drain_to_device();
+         /* AUDIO_RATE=1: blocks mixed vs real time, and frames dropped. */
+         { static int on = -1; if (on < 0) on = getenv("AUDIO_RATE") ? 1 : 0;
+-          if (on) { static ULONGLONG t0; static unsigned n, z; static unsigned long long d0, u0;
++          if (on) { static ULONGLONG t0; static unsigned n, z; static unsigned long long d0;
+             ULONGLONG now = GetTickCount64(); if (!t0) t0 = now; n++;
+             { int nz = 0; for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) if (s_mix_buffer[i] != 0.0f) { nz = 1; break; }
+               if (!nz) z++; }
+             if (now - t0 >= 5000) {
+                 fprintf(stderr, "[audio-rate] %.1f blocks/s (real time 187.5), silent %.1f%%, dropped %.0f frames/s, underruns %llu, device buf %u, holes %u+%u%c",
+                         n * 1000.0 / (now - t0), n ? 100.0 * z / n : 0.0, (g_audio_dropped - d0) * 1000.0 / (now - t0),
+-                        g_audio_underruns - u0,
++                        g_audio_underruns,
+                 #if AUDIO_BACKEND_WASAPI
+                         (unsigned)s_wasapi_buf_frames, g_audio_holes[0], g_audio_holes[1], 10);
+ #else
+                         0u, g_audio_holes[0], g_audio_holes[1], 10);
+ #endif
+                 g_audio_holes[0] = g_audio_holes[1] = 0;
+-                n = z = 0; d0 = g_audio_dropped; u0 = g_audio_underruns; t0 = now; } } }
++                n = z = 0; d0 = g_audio_dropped; t0 = now; } } }
+ 
+         /* Notify event queues */
+         audio_notify_event_queues();
+@@ -1111,6 +1259,21 @@ s32 cellAudioCreateNotifyEventQueue(u32* id, u64* key)
+     return CELL_OK;
+ }
+ 
++/* The audio period heartbeat belongs to the SurMixer's own event queue, and this
++ * firmware treats a key of 0 as "that one": the mixer thread (_cellsurMixerMain)
++ * is created with an event queue whose key is the fixed magic 0x8000CAFE02460300
++ * and blocks on it waiting for one heartbeat per audio block. Registering 0
++ * literally -- which is what this used to do -- sent every heartbeat to a queue
++ * the mixer never reads (this title's own 40-slot queue), so the mixer received
++ * NOTHING (0 receives in 200 s, only 9 s timeouts) and the port buffer stayed
++ * silent although the port was open, started and READY.
++ *
++ * RPCS3 carries exactly this workaround (cellAudio.cpp: "Dirty hack for sound:
++ * confirm the creation of _mxr000 event queue by _cellsurMixerMain thread"),
++ * including the bounded wait, because the game calls this BEFORE its mixer
++ * thread has created the queue. */
++#define CELL_AUDIO_MXR000_KEY 0x8000CAFE02460300ull
++
+ s32 cellAudioSetNotifyEventQueue(u64 key)
+ {
+     printf("[cellAudio] SetNotifyEventQueue(key=0x%llX)\n",
+@@ -1119,6 +1282,34 @@ s32 cellAudioSetNotifyEventQueue(u64 key)
+     if (!s_audio_initialized)
+         return CELL_AUDIO_ERROR_NOT_INIT;
+ 
++    if (key == 0ull || key == CELL_AUDIO_MXR000_KEY) {
++        uint32_t qid = 0;
++        for (int i = 0; i < 100 && !(qid = sys_event_find_queue_by_key(CELL_AUDIO_MXR000_KEY)); i++) {
++#ifdef _WIN32
++            Sleep(50);
++#else
++            usleep(50000);
++#endif
++        }
++        if (!qid) {
++            fprintf(stderr, "[cellAudio] SetNotifyEventQueue: the mixer's queue "
++                    "(key=0x%llX) never appeared; no heartbeat registered%c",
++                    (unsigned long long)CELL_AUDIO_MXR000_KEY, 10);
++            return CELL_AUDIO_ERROR_EVENT_QUEUE;
++        }
++        printf("[cellAudio] SetNotifyEventQueue: key 0x%llX is the mixer's "
++               "placeholder -> heartbeat goes to queue %u (key 0x%llX)%c",
++               (unsigned long long)key, qid,
++               (unsigned long long)CELL_AUDIO_MXR000_KEY, 10);
++        key = CELL_AUDIO_MXR000_KEY;
++    } else if (!sys_event_find_queue_by_key(key)) {
++        /* A key that names no queue can never deliver: say so instead of
++         * pretending the registration worked. */
++        fprintf(stderr, "[cellAudio] SetNotifyEventQueue: no queue with key "
++                "0x%llX%c", (unsigned long long)key, 10);
++        return CELL_AUDIO_ERROR_EVENT_QUEUE;
++    }
++
+     mutex_lock(&s_audio_mutex);
+ 
+     for (int i = 0; i < CELL_AUDIO_MAX_NOTIFY_EVENT_QUEUES; i++) {

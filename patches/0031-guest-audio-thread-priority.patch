@@ -1,0 +1,36 @@
+diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread.c
+index 51fd2f8..b6664a4 100644
+--- a/runtime/syscalls/sys_ppu_thread.c
++++ b/runtime/syscalls/sys_ppu_thread.c
+@@ -594,6 +594,31 @@ int64_t sys_ppu_thread_create(ppu_context* ctx)
+      * ponytail: two host levels only; map the full range if a title needs it. */
+     if (priority < 256)
+         SetThreadPriority(t->host_thread, THREAD_PRIORITY_ABOVE_NORMAL);
++    /* Audio engine threads answer one heartbeat per 5.33 ms block and a late
++     * answer is an audible gap, but the guest gives them middling priorities
++     * (Initial D: _cellsurMixerMain = 400, _sys_mixerSurBusReq = 402, lgFF =
++     * 1000), so under a busy frame they lose to the renderer and fill only
++     * half the blocks. Boost them by NAME, which is the only thing that
++     * identifies them across titles. */
++    { static const char* const audio_names[] = {
++          "_cellsurMixerMain", "_sys_mixerSurBusReq", "lgFF", NULL };
++      static const char* const audio_prefixes[] = {
++          "cri_adxm", "cri_delegate", "CriDelegate", "cellsur", NULL };
++      int is_audio = 0;
++      if (t->name[0]) {
++          for (int i = 0; audio_names[i] && !is_audio; i++)
++              if (strcmp(t->name, audio_names[i]) == 0) is_audio = 1;
++          for (int i = 0; audio_prefixes[i] && !is_audio; i++)
++              if (strncmp(t->name, audio_prefixes[i], strlen(audio_prefixes[i])) == 0)
++                  is_audio = 1;
++      }
++      if (is_audio) {
++          SetThreadPriority(t->host_thread, THREAD_PRIORITY_TIME_CRITICAL);
++          static int _n = 0;
++          if (PS3_LOG_FIRST(_n, 16))
++              fprintf(stderr, "[SYS] audio thread \"%s\" -> host TIME_CRITICAL%c",
++                      t->name, 10);
++      } }
+ #else
+     /* Same reservation, for the same reason. This is the HOST stack the
+      * recompiled C frames run on, not the guest stack (allocated above out of
