@@ -356,3 +356,73 @@ RPCS3 的 GDB 线程一旦客户端断连就杀模拟器；暂停式采样会把
 | `PAD_DBG=1` | 打印给 guest 的 pad 字：buttons/D1/D2/LX/LY/RX/RY/方向压力/R2 |
 | `PAD_CALLER/PAD_RATE/PAD_EA` | 谁在轮询、频率、写入哪个 EA |
 | `play_jp_pad.bat` | 带 `PAD_DBG` + `PAD_KB_ALWAYS` 的启动脚本 |
+
+---
+
+## 17. 第 43 轮：**CriSr 是"自己 stop 掉的"，而且 PPU 从未和它通信**
+
+这一轮用三个新探针把链路钉死了。
+
+### 17.1 SPU 上下文 dump（`PPU_PC_DUMP=1` 顺带，`[spc]` 行）
+
+```
+[spc] #0 img=1  pc=0x21490 status=0x00000002 spu=0x2000   ← CriSr：停住了
+[spc] #1 img=3  pc=0x08780 status=0x00000000             ← 视频任务在跑
+[spc] #2 img=4  pc=0x18258 status=0x00000000
+[spc] #3 img=4  pc=0x205B8 status=0x00000000
+```
+
+`status=2` = STOPPED_BY_STOP：**CriSr 执行了 stop 指令**，PC 停在 0x21490。
+
+### 17.2 停在哪、为什么停（lib 代码 0x21478/0x21490）
+
+```
+0x21478: r2 = rchcnt(RdInMbox)          ; 邮箱里有几个字
+         r7 = 0x8001000A
+         若 r2 == 0 -> 0x21490           ; 邮箱空
+0x21490: wrch WrOutMbox, r3
+         stop 0x110                     ; 停！stop code = 0x110
+```
+
+即：**SPU 一启动就去取 PPU 放在入站邮箱里的命令，发现是空的，于是写状态并 halt。**
+`SPU_MBOXTRACE` 抓到的出站值都是 `0x00000000`。
+
+### 17.3 全量 syscall 直方图（`SYSCALL_HIST=1`，5 秒一行）
+
+```
+169=1   sys_spu_initialize
+170=1   sys_spu_thread_group_create
+172=1   sys_spu_thread_initialize
+173=1   sys_spu_thread_group_start
+191=1   sys_spu_thread_connect_event
+193=2   sys_spu_thread_bind_queue
+（184 write_snr / 190 write_spu_mb / 181 write_ls：**一次都没有**）
+```
+
+⇒ **PPU 对 SPU 的通信 syscall 全程为零**：既没写过邮箱、没写过 SNR、也没写过 LS。
+所以 SPU 那边"邮箱空"是真实的：不是我们丢了消息，是游戏根本没发。
+
+### 17.4 同时排除：SPURS 是好的
+
+`[cellSpurs] EventFlagSet ... satisfies SPU task slot` 出现 **1400+ 次**，
+`EventFlagWait WAKE` 40 次 —— cellSpurs 的 event flag / task 调度在正常工作。
+
+### 17.5 结论与下一步
+
+链路事实：**CriSr 被创建、启动一次 → 立刻取不到命令 → 自己 halt → 从此再没被叫醒、也没被喂数据**；
+PPU 侧的 CRI 驱动（`CriDelegatePs3ppu` ×4、`cri_adxm_*` ×4）既不调用任何 SPU 通信 syscall，也不重启渲染器。
+
+下一步要回答的是"驱动为什么不出活"，两个方向：
+
+1. 在 `sys_spu_thread_group_start` 处看启动参数（r3=0x110D7E00 / r4=0x64 / r5=0x02 / r6=0x1100008C），
+   确认 SPU 期望的"命令"到底是邮箱还是主存命令块；若是主存命令块，就是 PPU 没写那个块；
+2. 用 `ID_TRACE_EA` 盯住命令块首字（我们这边是 0x11000480 一族），确认比赛中它是否被 PPU 写过；
+   同时对照 RPCS3（同一存档）——那边若写了，就说明差异在我们某个 HLE 返回值。
+
+### 17.6 本轮新增探针
+
+| 探针 | 作用 |
+|---|---|
+| `PPU_PC_DUMP=1` | 每秒打印所有 guest PPU 线程 + **SPU 上下文**（img/pc/status/spu）|
+| `SYSCALL_HIST=1` | 每 5 秒按编号打印 LV2 syscall 计数与错误数（本轮的核心证据）|
+| `SPU_MBOXTRACE=1` | SPU 出/入站邮箱逐条打印（**注意：会产生 GB 级日志，用完立刻删**）|
