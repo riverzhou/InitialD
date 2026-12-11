@@ -11170,3 +11170,35 @@ VOICE_LIMIT_GROUP, TBLCUE, TBLSYN, TBLCSB
 1. 在 SPU 镜像里找 synth 特征（滤波器系数 `f_cof1/f_cof2`、包络状态机）判断渲染端在哪一侧；
 2. 若在 SPU：检查该任务的输入（voice 参数区）是否被 PPU 正确写入；
 3. 若在 PPU：查 `cri_adxm_vv_proc` 等线程为何不处理 synth voice。
+
+## 第三百六十三轮（2026-12-12 17:0x，goal 第 27 轮）：RZ 否掉；vtbl+0x40/+0x48 是参数设置器
+
+### 1. `SPU_FLOAT_RZ=1` A/B：不成立
+
+把 SPU 浮点改为"向零舍入 + flush-to-zero"跑一轮并录音：
+
+```
+比赛段 140–360 Hz 占比 10–26%、rms 恒定 ≈0.056
+频谱图（work/audio_ref/lo_rz.png）是全频段密集竖条纹 = 失真/噪声，不是引擎
+```
+
+⇒ 浮点舍入模式**不是**原因（且该模式下音频质量更差），此路排除。
+
+### 2. `vtbl+0x40` / `vtbl+0x48` 不是"启动 voice"
+
+反汇编 0x367BF8 / 0x367C18：
+
+```asm
+0x367BF8: li r0,0 ; addi r3,r3,0x18 ; stw r0,0(r5) ; stfs f1,0x24(r3) ; stw r0,0x20(r3) ; blr
+0x367C18: addi r3,r3,0x18 ; lfs f0,-0x41AC(r2) ; stw r0,0(r5) ; stfs f0,0x2C(r3) ; stfs f1,0x28(r3) ; blr
+```
+
+⇒ 它们只是**把参数写进 cue 对象 +0x24/+0x28/+0x2C** 的小 setter，立即返回。
+所以"引擎 voice 的启动"不在 `sub_47B08` 的那两个调用里，需要另找。
+
+### 3. 当前最可能的机制（待验证）
+
+ADX2 的 synth voice 由 `cri_adxm_vv_proc`（virtual voice processing）处理，
+而该 PPU 线程实测几乎不吃 CPU、也几乎没有等待记录 ⇒ **它没有 voice 可处理**。
+声音链的断点因此在"**游戏没能成功创建/启动 voice**"这一步，
+且这一步发生于 CRI 内部，光靠现有探针看不到返回值。
