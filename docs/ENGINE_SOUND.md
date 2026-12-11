@@ -532,3 +532,50 @@ PPU 侧的 CRI 驱动（`CriDelegatePs3ppu` ×4、`cri_adxm_*` ×4）既不调�
 这样无论这作是读摇杆字节 6/7 还是读方向压力字节 8–11，都能拿到方向。
 若仍无效，则说明它读的是别的东西（例如自己缓存的另一份拷贝），届时按 FINDINGS 第 15 节的
 `ID_TRACE_EA=0xED5C08` 路线继续。
+
+---
+
+## 21. 第 46 轮：CRI 驱动线程"停在自家人回调里"，不在我们的 HLE 上
+
+### 21.1 新增工具：guest 栈回链扫描
+
+`PPU_PC_DUMP=1` 现在除了 img/pc/status，还会**扫每个 PPU 线程的 guest 栈**
+（`stack_addr+stack_size` 往下 0x600 字节里落在 ELF 代码区间 0x10000–0x900000 的字），
+即该线程当前调用链的返回地址。
+
+### 21.2 四个 CRI 线程都停在同一个函数的间接调用之后
+
+```
+tid=13 cri_adxm_vv_proc     chain: 00395ECC 003958AC 0038FAB4 0038F61C 0038F490
+tid=14 cri_adxm_vsync_proc  chain: 00395F24 003958AC 003B2568 0038EA98 003B2384
+tid=15 cri_adxm_fs_proc     chain: 00395F24 00390710 003B2568 0038EA30 003B2384
+tid=16 cri_adxm_idle_proc   chain: 00395F24 003958AC 0038F490 003B2568 003B2384
+```
+
+0x395ECC / 0x395F24 落在 **func_00395E18（0x395E18–0x395FB0，OPD=0x859238）** 里，
+而这个 OPD 正是 `cri_adxm_*` 四个线程的入口 —— 也就是说它们都卡在自己的线程主循环里，
+位置就在 `ps3_indirect_call(ctx)` 之后（`ctr = *(*(r31+0x28)+0)`）：
+
+```
+00395EAC: r9 = *(r31+0x28)        ; 回调对象（OPD 指针）
+00395EBC: ctr = *(r9+0)
+00395EC0: r2  = *(r9+4)
+00395ECC: ps3_indirect_call(ctx)  ← 四个线程都停在这个调用里面
+```
+
+⇒ **卡住点在我们之外的 guest 回调里**（由游戏/CRI 注册的函数），不是我们某个 HLE 调用没返回。
+
+### 21.3 同时确认的旁证
+
+- `sys_spu_thread_write_snr` / `write_spu_mb` / `write_ls`：全场 **0 次**（第 43 轮）；
+- 只有 tid=18 `_cellsurMixerMain` 在真正收音频心跳（8319 次/45 s）；
+- 主线程在 `sem=4`（SurMixer bus 请求）上等待 1721 次；
+- 两个 host 线程各吃满 100% CPU（17384 / 17180，非 guest 线程：一个是 RSX/D3D12，一个是音频设备）。
+
+### 21.4 下一步（把回调点破）
+
+1. 从 guest 栈里找出该线程的 `r31`（CriSr 上下文结构），读出 `*(r31+0x28)` → 回调 OPD →
+   代码地址，再在 `work/recompiled/*.cpp` 里读它的 C 代码，看它等的是什么
+   （若是 `cellSpursEventFlagWait` / `sys_event_queue_receive`，就对上了）；
+2. 若回调等的是"SPU 停止/邮箱事件"，就检查 `sys_spu_thread_connect_event`（游戏只调用 1 次，et=1）
+   的事件有没有被 `ydkj_spu_out_mbox_deliver` 真正投递到队列 5。
