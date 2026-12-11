@@ -630,3 +630,36 @@ lv2_syscall(ctx)
   若编码不符，游戏会把事件当噪音丢掉；
 - 另一个待验点：SPU 侧那 99M 次 `wrch WrOutMbox` 的值恒为 0 —— 真机上 CRI 的 SPU 服务循环
   通常发"端口号+命令"的打包值，我们发 0 说明 SPU 选错了分支或被我们执行错了。
+
+---
+
+## 23. 第 48 轮：把 SPU 的"停住"确定成"等命令的空转循环"
+
+### 23.1 `SPU_STOP_CONTINUE=1`（新开关）证明它是 wait 循环，不是出错退出
+
+`spu_stop()` 里把 `stop-and-signal` 当作"信号后继续"（status 保持 RUNNING）后再跑：
+
+```
+[spc] #0 img=1 pc=0x213AC status=0x00000001 st=1     ← SPU 在跑（不是 halted）
+[spu-stop] ... ×40（dump 上限）                       ← 仍在反复执行 stop
+```
+
+即：**CriSr 的主循环就是"查邮箱 → 空 → stop(0x110) 发信号 → 再来一遍"**，
+它缺的是一条来自 PPU 的命令，而不是"执行崩了"。
+
+### 23.2 A/B 结果一览（三组，全部无效）
+
+| 开关 | 结果 |
+|---|---|
+| `SPU_MBOX_EVENT=1`（普通邮箱投事件，边沿触发）| 事件确实投到 q=5、主线程在 q=5 上收；但 SPU 仍不渲染、PPU 仍 0 次 SPU 通信 |
+| `SPU_STOP_EVENT=1`（stop 时也投事件）| 无变化 |
+| `SPU_STOP_CONTINUE=1`（stop 后继续执行）| SPU 变成 pc=0x213AC 的 RUNNING 循环，仍不产生 DMA |
+
+### 23.3 结论（现在可以写死）
+
+> **CriSr 在等 PPU 的第一条命令；PPU 侧的 CRI 驱动线程活着（`timer_usleep` 轮询，40 秒 58 万次）、
+> 但从不发命令、也从不写 voice 块。** 问题不在 SPU 执行、不在邮箱事件、不在 cellAudio 心跳。
+
+下一步只能从 PPU 驱动侧下手：用它们的上下文结构（`ctx=0xED90C8/0xED9138/0xED91A8/0xED9218`，
+`+0x1C` 是循环计数、`+0x28` 是回调）观察哪个字段/条件卡住不动，
+或者反编译它们"发送命令"的那条分支，看它被什么条件挡住。
