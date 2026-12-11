@@ -461,6 +461,18 @@ def main():
                 # right-trigger pressure word, which PAD_PRESS_FILL fills in.
                 # ○ only confirms menus, so the earlier long ○ hold left the
                 # car at 1-2 km/h in the driver runs.
+                # AUDIO SE TEST (SE_PROBE=1): tap START twice, 8 s apart, so the
+                # pause menu's own sound effect fires at two known moments.  The
+                # captured AUDIO_WAV then shows whether memory voices (ADXM) make
+                # any sound at all.
+                if raced_t is None:
+                    raced_t = time.time()   # the log-trigger path sets raced without it
+                if os.environ.get('SE_PROBE'):
+                    dtp = time.time() - raced_t
+                    if 12.0 <= dtp < 15.0 or 22.0 <= dtp < 25.0:
+                        pad(START, 20, (128, 128), settle=0.0, release=False); time.sleep(0.5)
+                        print('[drive] SE probe: START at +%.1fs' % dtp, flush=True)
+                        continue
                 pad(R2, 300, (lx, 128), settle=0.0, release=False)
                 # Guest-memory snapshots exactly at the race (VMGATE=<file>, used
                 # with ID_VM_DUMP_GATE): on at the race, off, then on again so
