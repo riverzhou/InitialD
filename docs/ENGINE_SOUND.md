@@ -242,3 +242,66 @@ GET/PUT 0x11000480 0x11011880 0x11020A00 …（16 个，96B，srcNonZero=0）
    目前它没有任何 `[WAIT]` 记录，说明它在 guest 代码里空转或从未被唤醒。
 3. 顺带检查 `cellAudioSetNotifyEventQueue(key=0)` 的替代路径：我们把 0 映射到 SurMixer 的队列 2，
    若 CRI 的 vsync 线程依赖这个心跳而拿不到，整条 ADX2 输出就会永远不动。
+
+## 14. 第 38 轮：CriSr 在初始化后**零 DMA**（渲染器根本没被驱动）
+
+`SPU_IOSTAT=1`（新探针，按 image 统计 GET/PUT 次数与"带非零数据"的次数）跑一整场，
+每 2 秒一行，实测（跑到比赛、自动挡在开车）：
+
+```
+[iostat] img1 get=101(nz 1) put=101(nz 0) bytes=20404     ← 每次都完全一样
+[iostat] img1 get=101(nz 1) put=101(nz 0) bytes=20404
+[iostat] img1 get=101(nz 1) put=101(nz 0) bytes=20404
+[iostat] img3 get=20557(nz 0) put=20329(nz 16333) bytes=1792616   ← 视频，持续涨
+[iostat] img4 get=994614(nz 983484) put=820820(nz 820344) bytes=536641720
+```
+
+结论（硬证据）：
+
+- **image 1 = CriSr（ADX2 渲染器，含 `CriAuSynth`）在开机做完 101 次 DMA 后彻底停住**，
+  整场比赛零 GET、零 PUT；
+- 同期 image 3/4（视频解码）DMA 持续增长 → SPU 运行时本身是活的、调度在跑；
+- 结合第 36 轮"SPU 从未写 0x58000000 音频环"，可以确定：**ADX2/SE 这条链路死在
+  "PPU 不再踢 SPU 渲染器"这一步**，不是渲染成静音，是根本没开始渲染。
+
+### 14.1 排除过的"踢不动"候选
+
+- `cellAudioSetNotifyEventQueue(key=0)` → 心跳进 SurMixer 队列（与 RPCS3 同样的 workaround），
+  `_cellsurMixerMain` 整场收到 20647 次心跳、`sem=4` post 3515 次 / wait 4209 次 → 音频周期在跑；
+- 游戏没有导入 `cellAudioAddData/Add2chData`，所以 SE 不可能是走 PPU 混音漏掉的；
+- SPU 侧无 `[spu_interp] unimplemented op`、无 stop/halt 日志。
+
+### 14.2 下一步（下一棒从这里继续）
+
+1. 找到 PPU 侧"踢 CriSr"的调用（CRI 的 raw SPU 通讯通常是：写主存命令块 → 写 SPU 邮箱/中断）。
+   给 `ps3recomp` 的 SPU MMIO / mailbox 写路径加计数探针，看整场比赛有没有 PPU→SPU 的 kick；
+2. 若完全没有 kick：从 `CriDelegatePs3ppu`（tid 19–22）入手，看它们是否被 SurMixer 的 bus
+   回调唤醒（它们目前没有任何 `[WAIT]` 记录，说明既没阻塞在 HLE 也没被记录到）；
+3. 若有 kick 但 S​PU 不响应：查我们 raw SPU 的 mailbox/中断投递（`spu_channels.c` 的
+   `SPU_WrOutMbox` / intr 路径）。
+
+---
+
+## 15. 方向输入（与本目标无关，但用户实机复现，记录在此避免重复排查）
+
+现象：**菜单里十字键/摇杆都正常；进比赛后油门（R2）正常，但摇杆和十字键完全没反应。**
+（第 9966–10003 行 FINDINGS 里记过一次"未归因"，这次复现了。）
+
+本轮测到的输入事实：
+
+```
+[padcaller] func_002A841C+0x4E27 (port 0)     ← 全程只有一个调用者
+[padrate]   约 250 次/5 秒（≈50 Hz），ports 0/0/0/0/0/0/0/0   ← 只读 port 0
+[padea]     data_guest=0x00ED5C08             ← 游戏自己的固定缓冲
+```
+
+即：菜单和比赛走的是**同一个 HLE 调用、同一个 port、同一个缓冲**，所以不是"HLE 路不同"。
+下一步用现成工具直接在比赛里看游戏看到的那份数据：
+
+```
+ID_TRACE_EA=0xED5C08     # 每 20ms 打印该 EA 起 16 个 dword，变化时打印
+PAD_FILE / PAD_SCRIPT    # 注入满舵左/右
+```
+
+若缓冲里的 LX/LY 字节不动 → 我们的 poll 没写进去；若动了但车不转向 → 比赛读的是别的字段
+（压力字节 8–11 / 数字位 / 另一份拷贝），再按那条路补。
