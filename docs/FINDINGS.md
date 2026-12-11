@@ -8930,3 +8930,19 @@ a1[8..10] = f;       a1[3]/[7]/[11] = -dot(...) 平移
 - 未定位：真正上传给 RSX 的 VP 从哪个结构/哪一步组合出来（与所有相机对象矩阵都不匹配）；
 - 工具：IDA GUI+MCP（`tools/start_ida_mcp.py`）、`ID_VM_DUMP_GATE`、`ID_GUARD_EA`（含 r9-r11/r27）、`PS3_ICALL_TRACE`；
 - 证据与代码路径：`docs/CAMERA_HANDOFF.md`、`work/outs/ida/`。
+
+## 第二百七十轮（2026-12-12 08:1x）：无头 IDA 搞定了（批量反编译 + 立即数扫描）
+
+之前无头失败的原因是 MCP 插件依赖 IDA 主循环（execute_sync），无头脚本阻塞主线程没有消息泵。
+改用**不需要 MCP 的批处理脚本**后无头可用：
+
+- `tools/ida_batch.py <outdir> <addr1,addr2,...>`：`idat.exe -A -S"tools\ida_batch.py ..." EBOOT.elf`
+  → 等自动分析完成，逐个反编译写 `<outdir>/fn_<addr>.c`，结束退出。实测 79 个函数约 1 分钟。
+- `tools/ida_scan_imm.py <out.txt> <v1,v2,...>`：扫描全代码里操作数等于给定立即数的位置，输出 `值 函数地址 指令地址`。
+
+已用它做了第一轮：扫 GCM 变换常量方法字（`0x4002C0`/`0x2002C0`/`0x1002C0`）→ 0 命中；
+扫 `0x4002`/`0x2C0` → 79 个函数含 `0x2C0`，已批量反编译到 `work/outs/ida_cands/`，逐个看下来没有直接写 16 个
+float 的常量上传函数（`0x2C0` 都是结构偏移）。说明该方法字是**寄存器拼出来**的（count 在寄存器里），
+需要换一种定位方式：
+- 用运行时把 `0x0B00` 常量数据的 guest 地址（FIFO 里的位置）打出来，再在 IDA 里找写那个地址的函数；
+- 或找“读相机对象 +0x04 的 12 个 float 并写 16 个 float”的函数。
