@@ -579,3 +579,54 @@ tid=16 cri_adxm_idle_proc   chain: 00395F24 003958AC 0038F490 003B2568 003B2384
    （若是 `cellSpursEventFlagWait` / `sys_event_queue_receive`，就对上了）；
 2. 若回调等的是"SPU 停止/邮箱事件"，就检查 `sys_spu_thread_connect_event`（游戏只调用 1 次，et=1）
    的事件有没有被 `ydkj_spu_out_mbox_deliver` 真正投递到队列 5。
+
+---
+
+## 22. 第 47 轮：CRI 线程是在"轮询"，不是卡死；补上了**普通邮箱事件**的投递
+
+### 22.1 线程上下文找到了（`sys_ppu_thread_create` 的 arg 就是 r31）
+
+```
+tid 13 cri_adxm_vv_proc    ctx=0xED90C8  +1C=0x788(循环计数) +20=2  +28=OPD 0x858B58 -> 0x38FA98
+tid 14 cri_adxm_vsync_proc ctx=0xED9138  +1C=0x773              +28 -> 0x390728
+tid 15 cri_adxm_fs_proc    ctx=0xED91A8  +1C=0x777              +28 -> 0x390700
+tid 16 cri_adxm_idle_proc  ctx=0xED9218  +1C=0x7FB              +28 -> 0x390560
+```
+
+### 22.2 它们停在 `timer_usleep` 里，是**轮询循环**，不是死锁
+
+栈上返回地址 0x38FAB4 就在 `func_0038FA98`（tid13 的回调）里，该处调用的
+`func_0038F3C8` 全文只有：
+
+```
+r11 = 0x8D (141)     ; SYS_TIMER_USLEEP
+lv2_syscall(ctx)
+```
+
+而 syscall 直方图里 **141 = 586,252 次**（40 秒）——四个 CRI 线程都在"睡一会儿、看一眼、再睡"。
+所以它们**活着**，只是永远等不到要等的东西。
+
+### 22.3 修掉一个真实的缺口：普通出站邮箱没有投递 PPU 事件
+
+`SPU_WrOutMbox`（普通邮箱）只写通道、从不调 `g_spu_out_mbox_hook`；
+只有 `WrOutIntrMbox`（中断邮箱）会投递。而游戏用
+`sys_spu_thread_connect_event(tid=0x2000, queue=5, et=1, spup=0)` 绑的正是**普通邮箱事件**。
+
+已补上（`spu_channels.c`，边沿触发：仅当写入前邮箱为空时投递一次，避免渲染器循环写导致队列被灌爆；
+可用 `SPU_MBOX_EVENT=0` 关闭）。实测生效：
+
+```
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000000 -> q=5
+[WAIT] event_queue_receive(q=5 timeout=16666) tid=1 lr=0x0037408C   ← 主线程在 q=5 上等
+```
+
+**但**：img1 仍然 `get=101/put=101`（不渲染），PPU 仍然 0 次 SPU 通信 syscall。
+所以这一条是必要的正确性修复，但不是全部原因。
+
+### 22.4 下一步
+
+- 主线程每 16.6ms 从 q=5 收事件（`lr=0x37408C`）。反编译那个接收点，看它期望的
+  **事件 source/data 编码**是什么（我们的投递是 `(spu_id<<32)|0x1`，data1=邮箱值）；
+  若编码不符，游戏会把事件当噪音丢掉；
+- 另一个待验点：SPU 侧那 99M 次 `wrch WrOutMbox` 的值恒为 0 —— 真机上 CRI 的 SPU 服务循环
+  通常发"端口号+命令"的打包值，我们发 0 说明 SPU 选错了分支或被我们执行错了。
