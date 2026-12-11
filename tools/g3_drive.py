@@ -529,6 +529,11 @@ def main():
                     press(CROSS)
                     LIST[0] = 0
             elif kind in ('menu', 'other'):
+                # MENU_DWELL=<s>: sit on menus before confirming (lets the
+                # car-select preview load its per-car sound bank).
+                dw = float(os.environ.get('MENU_DWELL', '0') or 0)
+                if dw > 0:
+                    time.sleep(dw)
                 press(CIRCLE)
             elif kind in ('disclaimer', 'black'):
                 pass    # boot sequence: let it play, pressing keys can restart it
