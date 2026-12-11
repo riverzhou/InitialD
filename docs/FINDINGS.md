@@ -11131,3 +11131,42 @@ SPU 那段代码（`spu_0002` 的 `spu_func_0000BCF0`）要求 `*(u32*)(EA+0x24)
 若这条队列属于 Atom，则说明 **Atom 的 PPU↔SPU 握手从未完成**。
 但该队列的归属尚未证实（`[bink-desc]` 那个引用是**另一个对象**，两者相差 0x1900，
 所以上一轮"它是 bink 的"这个推断依据不足）。
+
+## 第三百六十二轮（2026-12-12 16:0x，goal 第 26 轮）：**引擎/轮胎是 ADX2 的 Synth 合成音色，不需要采样**
+
+### 证据：打开对手车的 cue sheet（条目 6728）看内容
+
+```
+squeal_dry
+ICS_squeal_l / ICS_squeal_r
+Synth/ICS_squeal_l, Synth/ICS_squeal_r
+synth, syntype, volume, pitch
+eg_dly eg_atk eg_hld eg_dcy eg_rel eg_sus     ← 振幅包络
+f_type f_cof1 f_cof2 f_reso f_roff             ← 滤波器
+cmplxtype, lnkname, issetname, dlytim, s_cntrl
+VOICE_LIMIT_GROUP, TBLCUE, TBLSYN, TBLCSB
+```
+
+⇒ 引擎/轮胎声是 **ADX2 的 Synth（程序合成）音色**：靠振荡器 + 包络 + 滤波**实时合成**，
+**不加载任何采样**。
+
+### 这解释了此前所有"矛盾"
+
+| 之前的困惑 | 现在的解释 |
+|---|---|
+| 引擎的 ADX 条目（2920）从不被读 | 因为它不是引擎声（引擎是 synth，无采样）|
+| 对手车包加载了却没声音 | 包加载只代表 cue 定义在内存，**synth 渲染是另一条路** |
+| 按键音/倒计时也没加载 | 它们可能也是 synth 或按需且从未播放 |
+| 音乐有声 | 音乐走 ADXT 流式解码，与 synth 完全无关 |
+
+### 所以真正要查的是
+
+**ADX2 的 Synth 渲染**（振荡器/包络/滤波）在我们的端口里为什么不出声。
+它要么在 PPU（`cri_adxm_*` 线程）里算，要么在 SPU（`CriSr`）里算；
+找到它就能解释"为什么所有实时合成音（引擎/轮胎）全哑，而流式与一次性声音正常"。
+
+### 下一轮
+
+1. 在 SPU 镜像里找 synth 特征（滤波器系数 `f_cof1/f_cof2`、包络状态机）判断渲染端在哪一侧；
+2. 若在 SPU：检查该任务的输入（voice 参数区）是否被 PPU 正确写入；
+3. 若在 PPU：查 `cri_adxm_vv_proc` 等线程为何不处理 synth voice。
