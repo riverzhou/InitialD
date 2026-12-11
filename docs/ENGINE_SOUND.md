@@ -663,3 +663,33 @@ lv2_syscall(ctx)
 下一步只能从 PPU 驱动侧下手：用它们的上下文结构（`ctx=0xED90C8/0xED9138/0xED91A8/0xED9218`，
 `+0x1C` 是循环计数、`+0x28` 是回调）观察哪个字段/条件卡住不动，
 或者反编译它们"发送命令"的那条分支，看它被什么条件挡住。
+
+---
+
+## 24. 第 49 轮：SPU MMIO 也是零 —— 游戏的"通信面"已经全部查空
+
+新增 `SPU_MMIO_STAT=1`（在 `vm_write32` 里统计落在 0xE0000000–0xE6000000 的 guest 存储），
+跑 40 秒到菜单：**0 次**。
+
+把所有可能的 PPU→SPU 通道列一遍，全部为零：
+
+| 通道 | 观测 | 结果 |
+|---|---|---|
+| `sys_spu_thread_write_snr` (184) | syscall 直方图 | 0 |
+| `sys_spu_thread_write_spu_mb` (190) | 同上 | 0 |
+| `sys_spu_thread_write_ls` (181) | 同上 | 0 |
+| `sys_spu_thread_read_spu_mb` (189) | 同上 | 0 |
+| SPU problem-state MMIO (0xE0xxxxxx) | 本轮 | 0 次 store |
+| 主存 voice 块（0x11000480 一族）| `ID_TRACE_EA` + 内存 dump | 全零、从不写 |
+
+**结论：这款游戏启动 CriSr 之后，确实只用主存 voice 表与它交互；而 PPU 侧一个字节都没写过。**
+
+⇒ 引擎声（及全部 SE）缺失的根因，最终落在 **PPU 侧 CRI 驱动没有产出 voice 参数** 这一点上。
+驱动线程活着（usleep 轮询），所以是"该写的时候没写"，而不是"线程死了"。
+
+### 24.1 下一轮计划
+
+1. 菜单里按确定键会产生音效 → 在这个窗口内对 0x11000480 一族做高频采样（`ID_TRACE_EA` 已经是 20ms），
+   确认**按键那一下**也没有写；
+2. 用 IDA/反编译找游戏调用 CRI "play SE" 的那条链（Atom player start），
+   在移植版里给该 guest 函数加调用计数（`SPU_CALLTRACE` 类似机制），确认它是否被调用、返回值是什么。
