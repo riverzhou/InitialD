@@ -9289,3 +9289,18 @@ a2 = (2.292, 1.734, -1.800)   a3 = (7.292, 1.534, -1.800)   a2-a3 = (-5.0,0.2,0)
 2. 在 port 里对 func_004B19EC 的 **host 函数入口做 detour**（记录 ctx->gpr[3..6] 再跳回原函数）。
 
 两种都需要新的实现/环境工作，本轮先记录现状与结论。
+
+## 第二百八十八轮（2026-12-12 10:5x）：detour 方案评估
+
+- `func_004B19EC` 在 `work/recompiled/ppu_recomp.h` 里只有声明，port 可以直接取地址
+  （`extern void func_004B19EC(ppu_context*);`），理论上可以做入口 detour：
+  用 12 字节 `mov rax, logger; jmp rax` 覆盖函数头，logger 打印 `ctx->gpr[3..6]`（guest 参数）
+  再跳到保存的 trampoline。
+- 风险：需要准确复制函数头的完整指令（至少 12 字节且落在指令边界），没有反汇编辅助容易切坏指令；
+  另外该函数被频繁调用，logger 必须限量。
+- 备选：装 Windows SDK Debugging Tools 用 cdb 下断点（最稳，但需要用户装工具）。
+
+建议下一步（按优先级）：
+1. 用户装 Windows SDK Debugging Tools（cdb），我用断点直接看 `func_004B19EC` 入口的 r3-r6，
+   对比第一人称/追尾的 a2/a3/a4（10 分钟内可定位符号错误）；
+2. 或者我实现上面的 detour（需要先反汇编函数头、确认指令边界，约 1-2 轮）。
