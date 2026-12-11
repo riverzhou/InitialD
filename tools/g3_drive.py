@@ -533,7 +533,11 @@ def main():
                 else:
                     press(CIRCLE)
             elif kind == 'nameentry':
-                press(CIRCLE)
+                # The name-entry OSK confirms with CROSS on this title; CIRCLE only
+                # moves the caret, which is why the new-game flow used to stall here.
+                press(CROSS)
+                time.sleep(0.6)
+                press(START)
                 time.sleep(5.0)
             elif kind == 'results':
                 press(START)        # "▶ START : 次へ"
