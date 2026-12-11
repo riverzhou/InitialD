@@ -9358,3 +9358,27 @@ a2 = (2.292, 1.734, -1.800)   a3 = (7.292, 1.534, -1.800)   a2-a3 = (-5.0,0.2,0)
 
 下一步：对比我们起跑帧的主视图内容与追尾帧（两者相机朝向相同但位置不同），
 以及车在起跑点的实际坐标朝向，确认“车是否朝反”。
+
+## 第二百九十二轮（2026-12-12 11:2x）：**根因找到并修复——缩小的 RSX viewport 没有应用到 D3D12 draw**
+
+### 根因
+
+这个游戏的**后视镜/反射 pass** 用同一个 render target 的**缩小 viewport**（实测 `425,562,431,91`）渲染；
+但 `rsx_d3d12_backend.c` 在绑定 RT 时只设置**整个 target** 的 D3D12 viewport/scissor，
+`dr->vp_x/vp_y/vp_w/vp_h` 只被 `subvp_note()` 记录、**从未应用**。
+
+结果：后视镜那组几何**画满整个屏幕**。第一人称下主视图先画、后视镜后画 → 后视镜（后视相机）盖住主画面，
+于是看起来“第一人称朝后”；追尾下顺序相反所以看起来正常；后视镜区域里显示的其实是主画面。
+
+### 修复
+
+在每次 3D draw 前，按 `dr->vp_x/vp_y/vp_w/vp_h` 设置 D3D12 viewport + scissor（RT 垂直翻转，y = target_h - vp_y - vp_h），
+viewports 与 scissor 逐 draw 应用。
+
+### 验证
+
+修复后第一人称起跑画面（`work/shots/vpfix.png`）：
+- 前方是「進入禁止」路障、绿色屋顶建筑、石墙——**与 RPCS3 参考 ref_10 的构图一致**；
+- 后视镜里是另一段路（后视），不再与主画面相同。
+
+修复文件：`ps3recomp/libs/video/rsx_d3d12_backend.c`（`sink` 前的 draw 循环里新增逐 draw viewport/scissor）。
