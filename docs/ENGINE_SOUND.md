@@ -305,3 +305,54 @@ PAD_FILE / PAD_SCRIPT    # 注入满舵左/右
 
 若缓冲里的 LX/LY 字节不动 → 我们的 poll 没写进去；若动了但车不转向 → 比赛读的是别的字段
 （压力字节 8–11 / 数字位 / 另一份拷贝），再按那条路补。
+
+---
+
+## 16. 第 39–40 轮：收敛结论与交接（目标在此收尾）
+
+### 16.1 引擎声/全部 SE 的最终诊断链
+
+1. **不是"引擎声缺失"，是全部 ADX2/SE 无声**（用户实测：只有音乐）。
+2. 引擎声 = ADX2 的 ICS 合成音，代码在 **SPU image 1（CriSr）** 里，字符串可证：
+   `CriSrSpu`、`CriSrVoiceCoreSjSpu`、`CriSrDataSenderSpu`、`CriAuSynth`、`CriAuVoice`。
+3. **SPU 从未写 cellAudio 环**：`SPU_PUTHIST` 整场 PUT 目的地址直方图里 0x58000000 为 0
+   （只有 0x135–0x13E 视频、0x110 的 96 字节状态）。
+4. **CriSr 初始化后零 DMA**：`SPU_IOSTAT` 每 2 秒一行，img1 恒为
+   `get=101(nz 1) put=101(nz 0) bytes=20404`；同期 img3/img4 持续增长。
+5. **PPU 从不 kick**：`sys_spu_thread_write_snr` 整场 **0 次**调用（该 HLE 前 12 次本会打印，
+   一条都没有）。`cellAudioSetNotifyEventQueue(0)` 的心跳、`sem=4` 的 post/wait、
+   `_cellsurMixerMain` 的 20647 次周期心跳都正常 → 音频周期在跑，但 CRI 的驱动侧不出活。
+6. `CriDelegatePs3ppu`（tid 19–22）既不阻塞在任何 HLE 调用上、也没有退出记录 →
+   它们停在 guest 代码里等某个永不满足的条件。
+
+⇒ 结论：**根因在游戏自身 CRI 驱动与 SPU 渲染器之间的"启动/喂数据"握手**，
+我们的 SPU 执行、cellAudio、SurMixer 心跳均已自证正常。下一步唯一高效手段是
+**RPCS3 侧对照**（同一存档、比赛中看 CriSr 是否有 DMA/SNR），本机多轮尝试受阻于：
+RPCS3 的 GDB 线程一旦客户端断连就杀模拟器；暂停式采样会把画面卡住；进比赛必须手动操作。
+
+### 16.2 方向输入回归（未修，已定位到可复现的判定点）
+
+用户实测：**菜单里十字键/摇杆都正常；进比赛后完全不动（不是慢），油门 R2 正常。**
+
+- 菜单与比赛共用同一 HLE 调用 `func_002A841C+0x4E27`、同一 port 0、同一缓冲
+  `CellPadData @ 0x00ED5C08`，轮询频率两种状态下都约 50–60 Hz（`PAD_RATE` 只见到 port 0）；
+- 用 `ID_TRACE_EA=0xED5C08` 抓到该缓冲的 16 个 dword 实时值，可见
+  `... 0000001C 0000007E 00000000 007E0082 00800080 ...`，
+  其中 `00800080` 正是我们写的居中摇杆（0x80/0x80）；`0x1C` 疑似 len。
+- 尚未完成：**该缓冲的字段布局与实际读取点（哪个字节是 LX/LY）没有对上**，
+  所以还不能判定是"没写进去"还是"比赛读别的字段"。下一棒从这里继续：
+  1. `ID_TRACE_EA=0xED5C08` + 注入满舵（`PAD_STICK="0,128,128,128,<from>,<until>"`）
+     在**比赛内**看哪几个字节变化；
+  2. 反编译 `func_002A841C+0x4E27` 附近的读点，确认它读的是 button[6]/[7] 还是压力字节 8–11；
+  3. 若是压力字节，给 `PAD_PRESS_FILL` 增加"摇杆→方向压力"的映射（当前只从数字位映射）。
+
+### 16.3 本轮新增/保留的工具
+
+| 工具 | 用途 |
+|---|---|
+| `SPU_IOSTAT=1` | 每 2 秒按 SPU image 打印 GET/PUT 次数与其中带非零数据的次数（本轮核心证据）|
+| `SPU_PUTHIST=1` / `SPU_GETHIST=1` | DMA 目的/源地址直方图 |
+| `ID_TRACE_EA=<ea>` | 每 20ms 采样 16 个 dword，变化时打印（看 guest 结构体用）|
+| `PAD_DBG=1` | 打印给 guest 的 pad 字：buttons/D1/D2/LX/LY/RX/RY/方向压力/R2 |
+| `PAD_CALLER/PAD_RATE/PAD_EA` | 谁在轮询、频率、写入哪个 EA |
+| `play_jp_pad.bat` | 带 `PAD_DBG` + `PAD_KB_ALWAYS` 的启动脚本 |
