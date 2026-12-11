@@ -1,41 +1,45 @@
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 9023815..e4e8255 100644
+index 9023815..0ad9887 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -5290,11 +5470,27 @@ static void render_frame(void)
-             int cur_z = -1, cur_nc = 0, force_rebind = 0;   /* OffDS bound (-1 = shared buffer) */
-             D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv = dsv_handle;
-             double _rec0 = perf_on() ? perf_now() : 0.0;
+@@ -5293,8 +5473,25 @@ static void render_frame(void)
              int seen_small_vp = 0, captured = 0;
-+            /* Two passes: full-screen passes first, the reduced-viewport
-+             * (mirror/reflection) passes afterwards, so the mirror content is
-+             * not overwritten by the main scene regardless of the guest's
-+             * submission order. */
-+            for (int _pass = 0; _pass < 2; _pass++)
              for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
                  const D3D12DrawRecord* dr = &s_d3d.draws[d];
                  if (!dr->is_vp) continue;
-+                const int _is_small = dr->vp_w >= 64 && dr->vp_w < s_d3d.width &&
-+                                      dr->vp_h >= 32 && dr->vp_h < s_d3d.height;
-+                /* The reduced-viewport pass (this title's rear-view mirror) is
-+                 * broken: its geometry keeps covering the main view, which makes
-+                 * first person look like it faces backwards (measured: road
-+                 * texture recedes with the mirror on, approaches with it off).
-+                 * Skip it by default; LD_MIRROR=1 re-enables the deferred pass. */
-+                static int _mirror_on = -1;
-+                if (_mirror_on < 0) _mirror_on = getenv("LD_MIRROR") ? 1 : 0;
-+                if (_is_small && !_mirror_on) continue;
-+                if ((_pass == 0 && _is_small) || (_pass == 1 && !_is_small)) continue;
++                /* The reduced-viewport (rear-view mirror) pass renders with a
++                 * stale camera state in this port and keeps covering the main
++                 * view, which makes first person look backwards (measured:
++                 * texture recedes with it, approaches without).  Skip it by
++                 * default; LD_MIRROR=1 re-enables it for experiments. */
++                { static int mo = -1;
++                  if (mo < 0) mo = getenv("LD_MIRROR") ? 1 : 0;
++                  if (!mo && dr->vp_w >= 64 && dr->vp_w < s_d3d.width &&
++                      dr->vp_h >= 32 && dr->vp_h < s_d3d.height) continue; }
++                { static int vd = -1, vn = 0;
++                  if (vd < 0) vd = getenv("LD_VPDBG") ? 1 : 0;
++                  if (vd && vn < 12) {
++                      vn++;
++                      fprintf(stderr, "[vpdbg] d=%u vp=%u,%u,%u,%u rt=%08X%c", d,
++                              dr->vp_x, dr->vp_y, dr->vp_w, dr->vp_h, dr->rt_off, 10);
++                      fflush(stderr);
++                  } }
                  for (int _u = 0; _u < 16; _u++) {
                      const int ds = dr->tex_ds[_u];
                      if (ds < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
                          continue;
-@@ -5575,8 +5771,22 @@ static void render_frame(void)
+@@ -5575,8 +5772,28 @@ static void render_frame(void)
                            if (cur_m[_m] >= 0) brh[bn++] = off_rt_rtv(cur_m[_m]);
                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
                            s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
                    } }
-+                if (_is_small) {
++                /* The vertex-shader epilogue only carries the viewport's Z
++                 * lane (see the vpx[] build in the constant upload): the X/Y
++                 * viewport mapping is the D3D12 viewport, so it must be set per
++                 * draw from the RSX viewport.  Without this the reduced-viewport
++                 * rear-view mirror pass covered the whole target and first
++                 * person looked backwards. */
++                if (dr->vp_w && dr->vp_h) {
 +                    D3D12_VIEWPORT dvp;
 +                    const int th = (int)(vp_last_h > 0.0f ? vp_last_h : (float)s_d3d.height);
 +                    dvp.TopLeftX = (float)dr->vp_x;
@@ -53,3 +57,20 @@ index 9023815..e4e8255 100644
                      if (!ib_bound) {
                          D3D12_INDEX_BUFFER_VIEW ibv;
                          ibv.BufferLocation = s_d3d.vp_ib->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_ib)
+@@ -6296,10 +6540,14 @@ static void d3d12_set_render_target(void* ud, const rsx_state* state)
+ 
+ static void d3d12_set_viewport(void* ud, const rsx_state* state)
+ {
+     (void)ud;
+-    /* TODO: update D3D12 viewport from RSX state */
+-    (void)state;
++    if (!state) return;
++    /* The draw records read the viewport from current_rsx_state; without this
++     * the state still pointed at whatever the last shader/attrib callback had,
++     * so a reduced-viewport pass (this title's rear-view mirror) was recorded
++     * with the previous full-target viewport and covered the whole frame. */
++    s_d3d.current_rsx_state = state;
+ }
+ 
+ /* Our host vertex layout for the fallback path: position (xyz) + color (rgba)
+  * + texcoord (uv), 36 bytes. (The real VP path feeds raw float4 attrib0.) */
