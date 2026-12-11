@@ -9486,3 +9486,11 @@ Y 做 RT 翻转 `H - y - h`，scissor 与 guest scissor 取交集。
 
 起跑帧 `rs3420.png`（TIME 86、第一人称）：主画面朝前（路障/行人/街道），
 后视镜里是天空+电线（与主画面**不同**，不再是主画面的一体化内容）。
+
+## 第三百轮（2026-12-12 15:0x）：live-draw 视口改用**dispatch（绘制时刻）**而不是全局 g.rsx
+
+- `sink_end_impl(void* user, const rsx_dispatch* r)` 里有 `r`（绘制时刻的 dispatch），
+  但之前读的是 `&g.rsx`（可能是上一组状态）；改为 `rsx_dsp_get_viewport(r, &gvp)`。
+- 起跑线静止帧（`dv2.png`，TIME 36、1 km/h）：主画面朝前；后视镜矩形里是主画面的天空/电线
+  ——静止时后视镜 pass 似乎不绘制（或绘制被 guest scissor 裁掉），所以还不能用起跑帧判定；
+  需要在**行驶中**看后视镜内容（之前行驶帧里镜子内容与主画面不同）。
