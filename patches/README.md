@@ -16,7 +16,7 @@ git apply ..\patches\0001-scanout-clamp.patch
 
 | 补丁 | 内容 | 依据 |
 |---|---|---|
-| `0049-per-draw-viewport.patch` | live-draw：缩小视口 pass（后视镜 431×91、导航小地图 189×189，仅主显示目标）按 guest RSX viewport 设 D3D12 viewport/scissor，并对其关闭 shader 的视口变换 `xf`（否则同一变换应用两次）；其余缩小视口保持整屏 |
+| `0049-per-draw-viewport.patch` | live-draw：缩小视口 pass（后视镜 431×91、导航小地图 189×189，仅主显示目标）按 guest RSX viewport 设 D3D12 viewport/scissor，并对其关闭 shader 的视口变换 `xf`（否则同一变换应用两次）；其余缩小视口保持整屏。导航 pass 的识别必须用**旋转不变**的矩阵行模长+正交（`|c256.xz|≈|c257.xz|≈0.0075`），不能只看某分量：小地图随车头旋转，用分量判定过弯即失配、退化成双重变换（赛道图缩成 1/3 并左下偏移） |
 | `0001-scanout-clamp.patch` | `scanout_auto_present` 把 guest 扫描源裁剪到 backbuffer 尺寸 | kensaiken/max-racer-7 `INFORME_FASE4A.md` §7.10：1920×1080 的 GCM framebuffer 拷进 1280×720 backbuffer → `DXGI_ERROR_INVALID_CALL` → **设备移除**，后续 PSO 全报“设备已丢”的假象 |
 | `0002-cellresc-gcmsurface2rescsrc.patch` | 空实现 -> 打印 surface 字段（为 0007 的布局取证） | 本作每帧 `SetSrc` 拿到未初始化栈：`offset=0x2 pitch=11797136 0x0` |
 | `0003-present-rt.patch` | `ID_PRESENT_RT`：按 display buffer 的 offset 取对应 host RT 上屏 | FINDINGS 第十三轮 |
@@ -26,7 +26,11 @@ git apply ..\patches\0001-scanout-clamp.patch
 | `0007-cellresc-surface-src.patch` | `cellRescSetConvertAndFlip(con, idx)` 上下文优先 ABI + 按**实测布局**填 `CellRescSrc` + 把 RESC src 收编为 display buffer 0 | FINDINGS 第四十三轮；结果 `flip, 1 display buffer(s)`、`RescSrc fmt=8 pitch=5120 1280x720 off=0xA50000` |
 | `0008-vertex-frequency-plain.patch` | **G1 根因**：`rsx_vertex_freq_plain()` 应当是 `frequency <= 1`（与 modulo 无关）；原写法 `frequency == 1 && !modulo` 让本作（`0x1FC0 = 0xFFFF` 全属性 MODULO + 每属性 `frequency = 1`）落进 `vertex_id % 1` → 恒 0 → 四个顶点全塌成第 0 个 | FINDINGS 第四十七轮；RPCS3 `RSXThread.cpp:85-95` 先判 `frequency <= 1`。结果：主面 `nonblack=920930/921600`，厂标/字体声明/免责声明依次上屏 |
 | `0009-vertex-trace.patch` | `LD_VTX_TRACE=<面 offset hex>`：逐顶点打印取到的坐标、fetch plan（slot/stride/elem/type/size/loc/off/freq/divider）、ref→element 链，以及源区域 hexdump | 就是靠它抓到 0008：VRAM 里是**正确的**全屏四边形，但四个 ref 的 element 全是 0 |
-| `0010-pad-debug.patch` | `PAD_DBG=1`：把 **guest 实际收到的**按键掩码打到 stderr（`(D2<<8)|D1`，与 `PAD_SCRIPT` 同编码），按键变化时 + 每秒一次 | 用来把「菜单不动」在「title 忽略手柄」和「我们没置位」之间归因；实测 CROSS=0x4000 / START=0x0008 都能到达 guest |## 规则
+| `0010-pad-debug.patch` | `PAD_DBG=1`：把 **guest 实际收到的**按键掩码打到 stderr（`(D2<<8)|D1`，与 `PAD_SCRIPT` 同编码），按键变化时 + 每秒一次 | 用来把「菜单不动」在「title 忽略手柄」和「我们没置位」之间归因；实测 CROSS=0x4000 / START=0x0008 都能到达 guest |
+| `0100-ps3recomp-current-state.patch` | **权威全量补丁**：`git diff` 出当前 `ps3recomp/` 相对基线 `e85647a` 的**完整**状态（38 文件 / 5324 行，含 3 个未跟踪新文件）。已验证：干净 worktree `e85647a` + `git apply` → 产物与工作区逐字节一致 |
+| | ⚠ 用 0100 时**不要**再逐个应用 0001–0049，二选一。存在的理由：增量链对 `libs/video/rsx_live_draw.c` 已经 apply 不上（0015/0016 的 hunk 与基线冲突），换机器重放会失败；0100 是唯一能一次性复原的路径 |
+
+## 规则
 | `0011-spurs-lfqueue-push.patch` | 实现 `_cellSpursLFQueuePushBody`（PPU→SPU lock-free 队列推送，RPCS3 `CellSyncLFQueue` 协议，step==1）+ 注册 NID `0x8A85674D` + `GCM_LFQDBG`/`GCM_LFQ_MODULUS` 两个开关 | FINDINGS 第四十九轮：本作 push 一帧视频描述符（1270x720）进 depth=1 的队列，原来只回 `CELL_OK` 什么都不写。落地后影片多读 1 MB，但 SPU 侧仍不 pop（`h1` 恒 0） |
 | `0027-movie-skip-and-probes.patch` | 三个文件的**完整**改动：`ID_SKIP_OPENING`（用游戏自己的 START 跳过片头）、`g_id_movie_fd` 发布、`[spu-spin]` 打印 48 字节、`ID_WATCH_EA` 内存探针 | 第 113 轮：片头只预读 3.75 MB 后 PPU 不再推进，SPU 解码任务在 `0x100D4D00` 空转；跳过功能让日版能进标题菜单 |
 1. 只放**通用**修复（任何 title 都可能踩），游戏特有的东西放 `port/`。

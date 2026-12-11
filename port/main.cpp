@@ -973,6 +973,93 @@ static DWORD WINAPI perf_threads_thread(LPVOID)
 #endif
 
 #ifdef _WIN32
+/* ID_CAM_SCAN=1 ID_CAM_SCAN_GATE=<file>: at the gate, read the camera object's
+ * matrix (0x100D2640 + 4, 8 floats) and look for a copy of it in guest memory
+ * (the per-view config array), then for pointers to that copy (the host). */
+static DWORD WINAPI cam_scan_thread(LPVOID)
+{
+    const char* gate = getenv("ID_CAM_SCAN_GATE");
+    if (!gate) return 0;
+    for (;;) {
+        Sleep(200);
+        FILE* f = fopen(gate, "rb");
+        const int on = f != NULL;
+        if (f) fclose(f);
+        if (!on) continue;
+        extern uint8_t* vm_base;
+        if (!vm_base) { continue; }
+        const uint32_t obj = 0x100D2640u;
+        unsigned char pat[32];
+        memcpy(pat, vm_base + obj + 4, 32);
+        fprintf(stderr, "[camscan] pattern:");
+        for (int k = 0; k < 32; k++) fprintf(stderr, " %02X", pat[k]);
+        fprintf(stderr, "%c", 10);
+        const uint32_t lim = 0x14000000u;
+        for (uint32_t ea = 0; ea + 32 <= lim; ea += 4) {
+            if (memcmp(vm_base + ea, pat, 32) == 0) {
+                fprintf(stderr, "[camscan] copy at 0x%08X%c", ea, 10);
+                /* find a pointer to the copy in the heap */
+                unsigned char pb[4];
+                pb[0] = (unsigned char)(ea >> 24); pb[1] = (unsigned char)(ea >> 16);
+                pb[2] = (unsigned char)(ea >> 8);  pb[3] = (unsigned char)ea;
+                for (uint32_t q = 0x10000000u; q + 4 <= lim; q += 4) {
+                    if (memcmp(vm_base + q, pb, 4) == 0) {
+                        fprintf(stderr, "[camscan]   ptr at 0x%08X%c", q, 10);
+                        fflush(stderr);
+                    }
+                }
+            }
+        }
+        fflush(stderr);
+        return 0;
+    }
+}
+#endif
+
+#ifdef _WIN32
+/* ID_RIG_GATE=<file>: sample the camera rig object (*(race+40) = 0x10DE29A0)
+ * matrices A (+0x34) and B (+0x04) for ~2 s after the gate appears.  These are
+ * the two inputs of the 4x4 multiply in sub_1027C4 that produces the camera
+ * state. */
+static DWORD WINAPI rig_dump_thread(LPVOID)
+{
+    const char* gate = getenv("ID_RIG_GATE");
+    if (!gate) return 0;
+    for (;;) {
+        Sleep(200);
+        FILE* f = fopen(gate, "rb");
+        const int on = f != NULL;
+        if (f) fclose(f);
+        if (!on) continue;
+        extern uint8_t* vm_base;
+        if (!vm_base) continue;
+        const uint32_t rig = 0x100D2640u;   /* camera object: +72 dir, +84 pos */
+        for (int n = 0; n < 12; n++) {
+            Sleep(150);
+            fprintf(stderr, "[rig] n=%d dir+48=", n);
+            for (int k = 0; k < 3; k++) {
+                uint32_t b = __builtin_bswap32(*(volatile uint32_t*)(vm_base + rig + 0x48 + 4 * k));
+                float v; memcpy(&v, &b, 4); fprintf(stderr, "%.3f,", v);
+            }
+            fprintf(stderr, " pos+54=");
+            for (int k = 0; k < 3; k++) {
+                uint32_t b = __builtin_bswap32(*(volatile uint32_t*)(vm_base + rig + 0x54 + 4 * k));
+                float v; memcpy(&v, &b, 4); fprintf(stderr, "%.3f,", v);
+            }
+            fprintf(stderr, " m+04=");
+            for (int k = 0; k < 8; k++) {
+                uint32_t b = __builtin_bswap32(*(volatile uint32_t*)(vm_base + rig + 0x04 + 4 * k));
+                float v; memcpy(&v, &b, 4); fprintf(stderr, "%.3f,", v);
+            }
+            fprintf(stderr, "%c", 10);
+            fflush(stderr);
+        }
+        return 0;
+    }
+}
+#endif
+
+#ifdef _WIN32
 /* ID_CAM_GATE=<file>: when the gate appears, sample the race object's camera
  * list and print each camera's dir/pos/up + matrix for ~2 s.  The race object
  * address and offsets come from the page-guard run
@@ -1141,6 +1228,21 @@ static DWORD WINAPI vm_dump_thread(LPVOID)
 }
 #endif
 
+#ifdef _WIN32
+/* Print the host address of the look-at function and the module base so a
+ * debugger can break at it and read ctx->gpr[3..6] (the guest arguments). */
+extern void func_004B19EC(ppu_context*);
+static void print_lookat_addr(void)
+{
+    HMODULE base = GetModuleHandleA(NULL);
+    fprintf(stderr, "[lookat] host=0x%llX base=0x%llX off=0x%llX\n",
+            (unsigned long long)(uintptr_t)&func_004B19EC,
+            (unsigned long long)(uintptr_t)base,
+            (unsigned long long)((uintptr_t)&func_004B19EC - (uintptr_t)base));
+    fflush(stderr);
+}
+#endif
+
 int main(int argc, char** argv)
 {
     if (argc < 2) {
@@ -1198,6 +1300,13 @@ int main(int argc, char** argv)
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
 #ifdef _WIN32
+#ifdef _WIN32
+    print_lookat_addr();
+#endif
+    if (getenv("ID_CAM_SCAN_GATE"))
+        CreateThread(NULL, 256u * 1024, cam_scan_thread, NULL, 0, NULL);
+    if (getenv("ID_RIG_GATE"))
+        CreateThread(NULL, 256u * 1024, rig_dump_thread, NULL, 0, NULL);
     if (getenv("ID_CAM_GATE"))
         CreateThread(NULL, 256u * 1024, cam_dump_thread, NULL, 0, NULL);
     if (getenv("ID_GUARD_GATE"))
