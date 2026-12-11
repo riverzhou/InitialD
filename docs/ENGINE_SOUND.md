@@ -790,3 +790,55 @@ diff 00-01: 336 块     diff 01-02: 68 块     两次都在变: 66 块
 - 盯 q=5 的事件消费者：它收到我们的 mailbox 事件后做了什么（`lr=0x37408C` 附近的函数返回 bool，真正的分派在调用者）；
 - 若确认"voice 分配是发给 SPU 的请求"，那 SPU 的 stop 循环就必须被硬件式地"唤醒"——
   下一步试：把 `wrch WrOutMbox` 的**值**按 CRI 协议补成端口号（当前恒为 0），看 PPU 是否开始响应。
+
+---
+
+## 28. 第 53 轮：收束 —— 现状、证据链、以及为什么需要换手段
+
+### 28.1 已经**排除**的（逐条都有实测数据）
+
+| # | 假设 | 证据 | 结论 |
+|---|---|---|---|
+| 1 | 资源缺失/损坏 | `inid4.afs` 6732 条目齐全，条目 6694–6722 就是引擎 ICS 合成包 | 否 |
+| 2 | ACB 没装载 | `@UTF` 在 CRI 堆里（0x1112CB50 等） | 否 |
+| 3 | 文件读取被截断/失败 | `FS_READ_ALL` 全量日志，无失败 open、无零长 read | 否 |
+| 4 | SPU 执行崩了 | `[spc]` 显示 img1 在跑（stop 循环 / RUNNING） | 否 |
+| 5 | SPU 输出没进音频环 | `SPU_PUTHIST`：对 0x58000000 的 PUT = 0，但音乐可听（PPU 侧写环） | 已定性 |
+| 6 | 邮箱事件没投递 | 已补 `SPU_MBOX_EVENT`（普通邮箱按硬件语义投递，实测到 q=5） | 已修，但非根因 |
+| 7 | SPU 该被 halt/继续 | `YDKJ_STOP_HALT` / `SPU_STOP_CONTINUE` A/B 均无变化 | 否 |
+| 8 | PPU→SPU 用 MMIO | `SPU_MMIO_STAT`：0 次 store | 否 |
+| 9 | PPU 用 SNB/MB/LS syscall | 直方图：184/190/181/189 全 0 | 否 |
+| 10 | SPURS 调度坏了 | `EventFlagSet ... satisfies SPU task slot` 1400+ 次 | 否 |
+| 11 | 内存分配失败 | `[sys_memory] allocate` 18 次全部成功 | 否 |
+| 12 | cellAudio 心跳/端口 | 187 次/秒 block tag 轮询；端口 8ch/8blk/0x58000000 READY | 否 |
+| 13 | 存档/设置问题 | 用户确认同一存档在 RPCS3 有声 | 否 |
+
+### 28.2 现在**确定**的事实
+
+1. **CriSr（SPU image 1）从不上工**：开机 101 次 DMA 后零 DMA；它停在
+   `rchcnt(RdInMbox)==0 → wrch WrOutMbox(0) + stop 0x110` 的等待循环里。
+2. **PPU 侧从不给它任何东西**：不写 voice 块（0x11000480 一族全程为零）、不发任何 SPU 通信。
+3. **Atom 的 voice 从未被分配**：所以任何 cue（含菜单音效、引擎 ICS）都不会出声。
+4. ADX（音乐）那条路在跑（`0x110D1784 = 22050.0` 等参数在快照间变化）。
+
+### 28.3 为什么这一轮到此为止
+
+剩下的问题是"**CRI 的 Atom 初始化/voice 分配为什么在 PPU 侧没有产出**"。
+这需要按 CRI ADX2 的 PS3 协议（`criAtomEx_Initialize` → voice pool → `criAtomExPlayer_Start`）
+逐函数核对，而 9MB ELF 里 CRI 部分**没有符号、没有 assert 字符串**，
+静态定位只能靠"cue 名表指针 → 谁引用 0x8634A0"这类反查，本轮试了三种（直接立即数、TOC 相对、二级指针）
+都没命中。
+
+要往下走，需要下列任一条件（都不是本会话内能自造的）：
+
+1. **IDA 侧的人工xref**：在 `0x887468`（SE 定义表）/`0x8634A0`（表之表）上做 xref，找出引用它的函数；
+2. **RPCS3 战斗内对照**：同一存档进比赛后，看 RPCS3 是否也把 0x11000480 一族写非零
+   （需要在 RPCS3 里定位同样的结构；本机已有 GDB 通道 `work/rspd.py`，但地址布局不同，需要先扫内存）；
+3. 一份 CRI ADX2 PS3 的"sound server"启动时序文档或 SDK 头文件。
+
+### 28.4 已交付的修复（与本目标相关的）
+
+- `fix(spu)`: 普通出站邮箱按硬件语义投递 PPU 事件（`SPU_MBOX_EVENT`，边沿触发）；
+- `pad`: 摇杆→方向压力映射（本地实测 pL 随摇杆 0x00↔0xFF），`PAD_DBG` 移到填充之后；
+- 一批可复用探针：`SPU_IOSTAT`、`PPU_PC_DUMP`（含 guest 栈回链 + SPU 上下文）、`SYSCALL_HIST`、
+  `SPU_STOP_DUMP`、`SPU_STOP_EVENT`、`SPU_STOP_CONTINUE`、`SPU_MMIO_STAT`、`AUDIO_TAGDBG`。
