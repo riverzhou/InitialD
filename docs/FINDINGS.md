@@ -10965,3 +10965,35 @@ top2  ppu main                   每秒  +900 ms
 反编译"加载对手车资源包(6728)那次调用"的上游函数——即 `func_003B92F8` 的调用方，
 看它按什么条件决定加载哪个 car 音源；再顺着这个条件找玩家车为什么没走到。
 这是目前唯一还没走完的独立路径。
+
+## 第三百五十七轮（2026-12-12 10:4x，goal 第 21 轮）：**中间件其实是 CRI ADX2（AtomCraft），带 Synth 元素**
+
+### 证据
+
+对手车的资源包（条目 6728，YABX）里有一批字符串：
+
+```
+CACueSheet  CAudio  Object  Globals  cuelist  cuesheetbin  afsname
+Synth  SYNTH  SOUND_ELEMENT  Part1..Part5  ISAAC
+VOICE_LIMIT_GROUP  TBLCSB  TBLCUE  TBLIGR  TBLIPT  TBLISC  TBLSDL  TBLSYN  TBLVLG
+ICS_squeal_l  ICS_squeal_r
+```
+
+⇒ 这不是"采样包"，而是 **ADX2/AtomCraft 的 cue-sheet 二进制**，并且**包含 Synth（合成）元素**。
+`ICS_squeal_l/r` 说明轮胎摩擦音（squeal）也在这个体系里。
+
+### 为什么这条重要
+
+1. 之前"样本没加载"的推理建立在"引擎声 = 一个 ADX 采样"上；
+   但 ADX2 的 cue 可以是 **Synth 音色（程序合成）**，**不需要加载样本**——
+   这能解释"为什么没有任何读取，却也不该是静音"。
+2. Synth 音色的渲染走 ADX2 自己的合成器（振荡器/包络/LFO），
+   它依赖的 SPU/PPU 代码路径与"播放采样"完全不同。
+3. `CUE:AE86 → 条目 2920` 确实是纯 ADX（`80 00`），但 `CUE:RIVCAR_AE85 → 6728` 是 ADX2 cue sheet：
+   说明这套 cue 表里**两种资源混用**，不能一概而论。
+
+### 下一轮
+
+1. 扫 inid4.afs 里所有含 `CACueSheet`+`Synth` 的条目，弄清"哪些 cue 是合成音色、哪些是采样"；
+2. 重点确认**玩家车引擎 cue** 属于哪一类；若是 Synth，则根因在 ADX2 合成器侧，
+   与"加载"无关，要转向 ADX2 的 synth 渲染路径（很可能是 SPU 侧或 PPU 侧一段我们没跑到的代码）。
