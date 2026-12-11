@@ -75,6 +75,10 @@ SPU 侧同刻的状态是 CRI 解码任务在控制块 `0x100D4D00` 上自旋：
 |---|---|
 | ![导航小地图](docs/images/nav_fixed_chase.png) | ![标题](docs/images/title.png) |
 
+导航小地图对照（左：移植版，右：RPCS3 参考）：
+
+![导航对照](docs/images/nav_compare.png)
+
 ## 快速开始（双击）
 
 | 文件 | 作用 |
