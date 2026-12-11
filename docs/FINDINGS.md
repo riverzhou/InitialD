@@ -11218,3 +11218,31 @@ ADX2 的 synth voice 由 `cri_adxm_vv_proc`（virtual voice processing）处理�
 ADX2 的合成/voice 通路在端口里没有产出；而 ADXT 流式正常。
 区分"synth 整体哑"还是"只有引擎这一路"的关键，仍然是一个**听感问题**：
 **轮胎摩擦声（同样是 synth 音色）能不能听到？**
+
+## 第三百六十五轮（2026-12-12 18:4x，goal 第 29 轮）：**修正**——6728 是"轮胎打滑"包，不是引擎包
+
+把对手车包（6728）的 346 个字符串全列出：
+
+```
+squeal_dry
+ICS_squeal_l / ICS_squeal_r
+Synth/ICS_squeal_l/skid_041b, skid_069c, skid_183c, skid_131b, skid_111c
+Synth/source/skid_041b.aif          ← synth 的振荡器源是 AIF 波形文件
+Synth/ICS_squeal_l/Part1
+```
+
+⇒ 这个包是**轮胎打滑（skid/squeal）音**，**没有引擎 cue**。
+我第 26 轮"对手车包 = 引擎包"的推断作废；"对手车包加载了却没引擎声"这条反证也随之失去意义
+（它本来就不含引擎）。
+
+### 由此重新整理
+
+- 引擎声仍然指向 `CUE:AE86` → 条目 2920（**ADX 采样**，非 synth）；
+- 该条目**从未被请求加载**；
+- ADX2 里确实有 synth 体系（带 `f_cof1/f_cof2/eg_*` 的合成音色），但它服务于**轮胎打滑**这类音，
+  不是引擎。
+
+### 因此现在的问题回到一句更朴素的话
+
+**引擎（ADX 循环采样）从未被加载**，而同一套加载器对其它 cue 工作正常。
+下一轮：把"引擎 cue 的加载请求"追到调用点——从 `CUE:AE86` 这条数据往下找是谁该请求它。
