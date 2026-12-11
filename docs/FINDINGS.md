@@ -9468,3 +9468,21 @@ viewports 与 scissor 逐 draw 应用。
 
 实测这一版：追尾正常（`fpc_late.png`），第一人称起跑 `fpc_003267.png` 的后视镜显示的是**车后**内容
 （与主画面不同），主画面朝前。
+
+## 第二百九十九轮（2026-12-12 14:5x）：**真正的渲染器是 `rsx_live_draw.c`**（ID_LIVE_DRAW=1），viewport 在那里面
+
+关键架构发现：`play_jp.bat` 设 `ID_LIVE_DRAW=1`，实际 3D 渲染走 **`rsx_live_draw.c`** 的 draw 路径，
+`rsx_d3d12_backend.c` 的 VP/legacy 路径在该模式下**不执行**——这解释了之前所有 backend 补丁和调试打印都没反应。
+
+live-draw 的 3D draw 原来固定用整屏视口：
+
+```c
+D3D12_VIEWPORT dvp = {0, 0, W, H, 0, 1};
+RSSetViewports(...)   // 忽略游戏的 RSX viewport
+```
+
+修复（`rsx_live_draw.c`）：按当前 RSX viewport 计算 dvp（`rsx_dsp_get_viewport`），
+Y 做 RT 翻转 `H - y - h`，scissor 与 guest scissor 取交集。
+
+起跑帧 `rs3420.png`（TIME 86、第一人称）：主画面朝前（路障/行人/街道），
+后视镜里是天空+电线（与主画面**不同**，不再是主画面的一体化内容）。
