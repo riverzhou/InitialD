@@ -178,3 +178,67 @@ Sound）合成音**，双层振荡器 lo/hi：
    （我们的 port 只有一个 port：8ch / 8block / bufEA=0x58000000，已 READY）。
 2. 若 CriSr 输出有数据 ⇒ 问题在合成/voice 参数；若没有 ⇒ 问题在 SPU 程序执行或输出 DMA。
 3. RPCS3 侧可用断点（guest 代码地址两边一致）取到对象指针，再回移植版对同一结构取证。
+
+## 13. 第 36 轮：ADX2 渲染器（SPU image 1）在跑，但 PPU 从不喂它
+
+### 13.1 用户实测把范围又收窄一次
+
+- 手柄方向问题已恢复（throttle/方向都正常），本轮的"方向键坏了"是输入层偶发，不是渲染/音频回归。
+- 音效侧仍只有音乐：**全部 ADX2 音源无声**。
+
+### 13.2 SPU image 1 = CRI 的完整音频渲染器（含 ICS 引擎合成）
+
+按 `work/spu/spu_workloads.c` 的映射（image id 与 `spu_000N_at_*` 目录一一对应），
+从 `EBOOT.elf` 对应偏移抽字符串：
+
+| image | 来源 | 内容 |
+|---|---|---|
+| 1 | 0x742880（raw import，entry 0x100）| **CriSr**：`CriSrSpu`、`CriSrVoiceCoreSjSpu`、`CriSrDataSenderSpu`、**`CriAuSynth`**、`CriAuVoice`、`CriAuAisac`、`CriAuTimer` |
+| 2/3 | 0x767D80 / 0x78D580 | CRI Audio/ADX Decoder 变体 |
+| 4 | 0x798100 | CRI CRW:STD / DCT（视频解码相关）|
+| 5 | 0x89A880 | 无 CRI 字符串（游戏自研 SPU job）|
+
+关键：`CriAuSynth` 就在 image 1 里 → 引擎的 ICS 合成也在 image 1，和"全部 SE 无声"是同一个断点。
+
+### 13.3 硬证据：SPU 从没往 cellAudio 环形缓冲写过
+
+`SPU_PUTHIST=1` 跑一整场，PUT 目的地址直方图只有：
+
+```
+0x13500000..0x13E00000   视频/工作缓冲（每桶百万级）
+0x11000000（96B，srcNonZero=0）
+0x00F00000
+```
+
+**0x58000000（cellAudio 环）为零**。而环里确实有音乐（用户能听到）⇒ 音乐是 **PPU 侧**写进去的，
+ADX2/SE 这条 SPU 链路整条没出过音频。
+
+### 13.4 SPU 侧行为：开机后轮询 16 个全零的 96 字节槽
+
+`SPU_GETHIST=1` / `[putea]`：
+
+```
+GET 0x110D7E00 size=1200 srcNonZero=147     ← 初始化配置
+GET/PUT 0x11000480 0x11011880 0x11020A00 …（16 个，96B，srcNonZero=0）
+```
+
+即 CriSr 起来后拿到配置，然后反复读 16 个槽位并回写 96 字节（内容是 0）。
+天然解释：**PPU 从未往这些槽写工作** ⇒ SPU 没有 voice 可渲染 ⇒ 全体 SE 静音。
+
+### 13.5 本轮新增工具
+
+- `SPU_IOSTAT=<img>`（`spu_dma.h`）：每 2 秒打印该 image 的 GET/PUT 次数与**其中带非零数据的次数**。
+  "轮询"和"收到工作"在 DMA 计数上完全一样，只有 nz 计数能区分。**注意**：本轮带该探针的
+  自动挡跑到 disclaimer 后画面卡住（同日同构建的 60 秒裸跑 1632 帧正常，故为偶发挂在启动期，
+  不是探针引入；下次带它跑需要留意）。
+- `PAD_KB_ALWAYS=1`（`cellPad.c`）：跳过"本进程窗口必须在前台"的检查，供 `.bat` 启动时键盘可用；
+  `play_jp_pad.bat` 同时开 `PAD_DBG=1`。
+
+### 13.6 下一步
+
+1. 带 `SPU_IOSTAT=1` 再跑一次到比赛，确认 image 1 的 `get(nz)` 在整个比赛中是否始终为 0
+   —— 若始终 0，则坐实"PPU 没喂"；若 >0，则是"喂了但渲染成静音"，方向转到 voice 参数/合成。
+2. 若坐实"PPU 没喂"：查 `cri_adxm_vv_proc`（tid 13）为什么不出活——它是唯一可能填这批槽的线程，
+   目前它没有任何 `[WAIT]` 记录，说明它在 guest 代码里空转或从未被唤醒。
+3. 顺带检查 `cellAudioSetNotifyEventQueue(key=0)` 的替代路径：我们把 0 映射到 SurMixer 的队列 2，
+   若 CRI 的 vsync 线程依赖这个心跳而拿不到，整条 ADX2 输出就会永远不动。
