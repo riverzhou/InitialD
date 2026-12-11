@@ -9431,3 +9431,15 @@ viewports 与 scissor 逐 draw 应用。
 副作用：后视镜区域变成“透明”，显示的是主画面（前向）内容；第一人称已经正常。
 
 后续可选：正确渲染后视镜（把后视相机画进 425,562,431,91 小矩形），或把该区域涂黑。
+
+## 第二百九十六轮（2026-12-12 13:1x）：为什么“逐 draw viewport”没生效——后端记录里的 vp 是旧值
+
+- 顶点着色器尾声只用 viewport 的 **Z 分量**（`vpx[2]/vpx[6]`），**X/Y 视口映射完全依赖 D3D12 viewport**；
+- 但 D3D12 后端的 draw 记录 `dr->vp_*` 取自 `s_d3d.current_rsx_state`，而它由
+  `set_shader`/`set_vertex_attribs` 回调写入——这些回调在 viewport 切换**之前**发生，
+  所以记录里拿到的是上一组（满屏）视口；`LD_VPDBG` 实测在比赛里一条都没打印（vp 全是 0 或 1280）；
+- 结论：要让后视镜正确，必须把**draw 发生时**的 RSX viewport 传进 D3D12 draw 记录
+  （sink 里有 `r`，可以直接 `rsx_dsp_get_viewport(r)`；后端 sink 回调没有 `r`，需要加一个 setter
+  或在 live_draw 里转发）。
+
+当前可用状态：默认跳过缩小视口 pass（`LD_MIRROR=1` 可开但会全屏覆盖）→ 第一人称正确、无后视镜内容。
