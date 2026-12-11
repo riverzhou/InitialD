@@ -347,6 +347,7 @@ def main():
     confirm_tries = 0
     n = 0
     raced = False
+    raced_t = None
     base_course = 0
     CALLS = {}
     LIST = [0]
@@ -393,6 +394,7 @@ def main():
                     last = kind
                 if kind == 'race' and not raced:
                     raced = True
+                    raced_t = time.time()
                     print('[drive] race HUD on screen -> driving', flush=True)
 
             # Pre-race dialogue (the rival intro with the manga panels) and the
@@ -451,6 +453,19 @@ def main():
                 # ○ only confirms menus, so the earlier long ○ hold left the
                 # car at 1-2 km/h in the driver runs.
                 pad(R2, 300, (lx, 128), settle=0.0, release=False)
+                # Guest-memory snapshots exactly at the race (VMGATE=<file>, used
+                # with ID_VM_DUMP_GATE): on at the race, off, then on again so
+                # the dump thread re-arms for a second snapshot 9 s later.
+                g = os.environ.get('VMGATE')
+                if g and raced_t is not None:
+                    dt = time.time() - raced_t
+                    ddir = os.environ.get('ID_VM_DUMP_DIR', '')
+                    need2 = bool(ddir) and not os.path.exists(os.path.join(ddir, 'vm_01.bin'))
+                    if dt < 1.0 or (7.0 <= dt < 40.0 and need2):
+                        try: os.remove(g)
+                        except OSError: pass
+                        try: open(g, 'w').close()
+                        except OSError: pass
                 if n % 3 == 0:
                     snapshot('st%d' % n)
                 continue

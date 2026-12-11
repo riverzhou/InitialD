@@ -973,6 +973,32 @@ static DWORD WINAPI perf_threads_thread(LPVOID)
 #endif
 
 #ifdef _WIN32
+/* ID_TRACE_EA=<hex EA>: print 16 dwords from EA-0x10 once a second, forever.
+ * The engine-sound object and its four cue handles only make sense as a TIME
+ * SERIES: one snapshot cannot tell "never started" from "started then
+ * stopped".  It needs its own thread -- the watchdog one stops after boot. */
+extern "C" uint8_t* vm_base;
+static DWORD WINAPI trace_ea_thread(LPVOID)
+{
+    const char* te = getenv("ID_TRACE_EA");
+    if (!te || !*te) return 0;
+    const unsigned ea = (unsigned)strtoul(te, NULL, 16);
+    for (;;) {
+        Sleep(500);
+        if (!vm_base) continue;
+        const unsigned char* b2 = vm_base + ea - 16u;
+        fprintf(stderr, "[trace-ea] t=%llums 0x%08X:",
+                (unsigned long long)GetTickCount64(), ea);
+        for (unsigned o = 0; o < 64u; o += 4u)
+            fprintf(stderr, " %08X", ((unsigned)b2[o] << 24) | ((unsigned)b2[o+1] << 16) |
+                                      ((unsigned)b2[o+2] << 8) | (unsigned)b2[o+3]);
+        fprintf(stderr, "%c", 10);
+        fflush(stderr);
+    }
+}
+#endif
+
+#ifdef _WIN32
 /* ID_CAM_SCAN=1 ID_CAM_SCAN_GATE=<file>: at the gate, read the camera object's
  * matrix (0x100D2640 + 4, 8 floats) and look for a copy of it in guest memory
  * (the per-view config array), then for pointers to that copy (the host). */
@@ -1215,9 +1241,17 @@ static DWORD WINAPI vm_dump_thread(LPVOID)
             /* The VM is VirtualAlloc(MEM_RESERVE) and committed lazily by the
              * fault handler; a bulk fwrite over reserved pages wrote 0 bytes.
              * Commit the range first, then write and report the count. */
-            if (!VirtualAlloc(vm_base, 0x14000000u, MEM_COMMIT, PAGE_READWRITE))
+            /* ID_VM_DUMP_HI=<hex>: dump 0..HI (default 0x14000000 = 256 MB
+             * main + 64 MB heap).  This title's sound objects live above
+             * that window (observed 0x112xxxxx / 0x192xxxxx). */
+            static unsigned dump_hi = 0;
+            if (!dump_hi) { const char* e = getenv("ID_VM_DUMP_HI");
+                            dump_hi = (e && *e) ? (unsigned)strtoul(e, NULL, 16)
+                                                : 0x14000000u; }
+            unsigned hi = dump_hi > 0x1000000u ? dump_hi : 0x1000000u;
+            if (!VirtualAlloc(vm_base, hi, MEM_COMMIT, PAGE_READWRITE))
                 fprintf(stderr, "[vmdump] commit failed (%lu)\n", GetLastError());
-            const size_t got = fwrite(vm_base, 1, 0x14000000u, w);   /* 256MB main + 64MB heap */
+            const size_t got = fwrite(vm_base, 1, hi, w);   /* 256MB main + 64MB heap */
             fclose(w);
             fprintf(stderr, "[vmdump] %s -> %zu bytes\n", path, got);
             fprintf(stderr, "[vmdump] wrote %s\n", path);
@@ -1303,6 +1337,8 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     print_lookat_addr();
 #endif
+    if (getenv("ID_TRACE_EA"))
+        CreateThread(NULL, 256u * 1024, trace_ea_thread, NULL, 0, NULL);
     if (getenv("ID_CAM_SCAN_GATE"))
         CreateThread(NULL, 256u * 1024, cam_scan_thread, NULL, 0, NULL);
     if (getenv("ID_RIG_GATE"))
