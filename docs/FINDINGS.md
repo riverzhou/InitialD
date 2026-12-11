@@ -9610,3 +9610,18 @@ x*0.0106 (=2/189)、y*-0.0106（翻转）、z*2、平移(-1,1,-1,1)
 它用了与组 A 转置的矩阵，最可能是**被剔除/混合/变换后不可见**（不是“游戏没画”）。
 
 下一步：打印组 B 的 blend/cull/FP，确认它为什么不可见（大概率是 cull 面剔除或 blend 状态）。
+
+## 第三百零九轮（2026-12-12 17:0x）：导航三组的渲染状态
+
+| 组 | blend | sf/df | cull | depth test | color mask |
+|---|---|---|---|---|---|
+| A 世界网格 | off | — | **on** | on | RGBA |
+| B 黑底 quad | **on** | SRC_ALPHA / 1-SRC_ALPHA | off | on | RGB（不写 A）|
+| C 标记 | on | 同上 | off | on | RGB |
+
+黑底 quad 的顶点变换后覆盖 NDC ±1.88（确实盖住 189 视口），混合因子是标准 alpha 混合；
+所以它“不可见”最可能是**深度测试失败**：世界网格先画且写深度，quad 的 z≈-0.94 落在世界 z 范围内，
+被世界几何遮挡。（真机上能看见，可能是因为真机/驱动的深度精度或该 pass 前有 scissored 深度 clear。）
+
+下一步（很小）：打印 depth_write/depth_func，并确认游戏是否在导航 pass 前对该视口做了深度 clear；
+若是 clear 缺失，补上带 scissor 的 clear 即可让 quad 显示。
