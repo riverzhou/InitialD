@@ -1,9 +1,8 @@
 diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
-index 3f20747..8fcaf15 100644
+index 3f20747..1cdf0eb 100644
 --- a/libs/video/rsx_live_draw.c
 +++ b/libs/video/rsx_live_draw.c
-@@ -7226,8 +7394,90 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
-                 fflush(stderr);
+@@ -7227,6 +7235,88 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
              }
          }
      }
@@ -92,9 +91,130 @@ index 3f20747..8fcaf15 100644
      /* A polygon is a convex fan around its first vertex -- what the register-
       * file engine (rsx_draw_engine.c) and the null backend already make of one.
       * Left unmapped it was dropped outright: Twisted Metal's legal screens
-      * submit 16-vertex polygons. */
-@@ -7909,14 +8160,39 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
-         g.list->lpVtbl->SetGraphicsRootDescriptorTable(
+@@ -7289,12 +7379,86 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+     }
+ 
+     live_a010_geom_trace(prim, n_tri);
++    { static int nd = -1;
++      if (nd < 0) nd = getenv("LD_NAVDBG") ? 1 : 0;
++      if (nd) {
++          rsx_dsp_viewport nvp; rsx_dsp_get_viewport(r, &nvp);
++          if (nvp.w >= 170u && nvp.w <= 210u && nvp.h >= 170u && nvp.h <= 210u) {
++              fprintf(stderr, "[navm] f=%u prim=%u n=%u xywh=%u,%u,%u,%u c256=(%.4f,%.4f,%.4f,%.4f) c257=(%.4f,%.4f,%.4f,%.4f)\n",
++                      g_ld_frames, prim, n_tri, nvp.x, nvp.y, nvp.w, nvp.h,
++                      ld_c2f(g.rsx.constants[256][0]), ld_c2f(g.rsx.constants[256][1]),
++                      ld_c2f(g.rsx.constants[256][2]), ld_c2f(g.rsx.constants[256][3]),
++                      ld_c2f(g.rsx.constants[257][0]), ld_c2f(g.rsx.constants[257][1]),
++                      ld_c2f(g.rsx.constants[257][2]), ld_c2f(g.rsx.constants[257][3]));
++              fflush(stderr);
++          }
++      } }
++
++    { static int nd = -1;
++      if (nd < 0) nd = getenv("LD_NAVDBG") ? 1 : 0;
++      if (nd) {
++          rsx_dsp_viewport nvp; rsx_dsp_get_viewport(r, &nvp);
++          if (nvp.w >= 170u && nvp.w <= 210u && nvp.h >= 170u && nvp.h <= 210u) {
++              fprintf(stderr, "[navvp] xywh=%u,%u,%u,%u scale=(%.3f,%.3f,%.3f,%.3f) translate=(%.3f,%.3f,%.3f,%.3f)\n",
++                      nvp.x, nvp.y, nvp.w, nvp.h,
++                      nvp.scale[0], nvp.scale[1], nvp.scale[2], nvp.scale[3],
++                      nvp.translate[0], nvp.translate[1], nvp.translate[2], nvp.translate[3]);
++              fflush(stderr);
++          }
++      } }
++
++    /* LD_SURF_DUMP_RACE=<dir>: dump every live surface once, deterministically,
++     * on the first draw of the navigation-window pass (a fixed frame number
++     * does not work: the boot/navigation time varies between runs). */
++    { static int rd = -1; static int rdone = 0;
++      if (rd < 0) rd = getenv("LD_SURF_DUMP_RACE") ? 1 : 0;
++      if (rd && !rdone) {
++          rsx_dsp_viewport rvp; rsx_dsp_get_viewport(r, &rvp);
++          if (rvp.w >= 170u && rvp.w <= 210u && rvp.h >= 170u && rvp.h <= 210u) {
++              rdone = 1;
++              const char* dir = getenv("LD_SURF_DUMP_RACE");
++              for (u32 i = 0; i < g.n_surfaces; i++) {
++                  char path[MAX_PATH * 2];
++                  snprintf(path, sizeof path, "%s/race_surf_%02u_%08X_%ux%u.ppm",
++                           dir, i, g.surfaces[i].offset,
++                           g.surfaces[i].w, g.surfaces[i].h);
++                  ld_dump_surface_ppm(path, &g.surfaces[i]);
++              }
++              fprintf(stderr, "[surf-race] dumped %u surfaces at frame %u\n",
++                      g.n_surfaces, g_ld_frames);
++              fflush(stderr);
++          }
++      } }
++
+ 
+     const u32 vertex_stride =
+         ld_vertex_compact_payload() ? used_layout.stride : VERT_STRIDE;
+     const u32 uploaded_vertices = indexed ? dc.n_verts : n_tri;
+     const void* vertex_data = ld_vertex_compact_payload()
+         ? (const void*)dc.compact_verts : (const void*)dc.verts;
++    { static int nb = -1;
++      if (nb < 0) nb = getenv("LD_NAVDBG") ? 1 : 0;
++      if (nb) {
++          rsx_dsp_viewport nvb; rsx_dsp_get_viewport(r, &nvb);
++          if (nvb.w >= 170u && nvb.w <= 210u) {
++              const float* p = (const float*)vertex_data;
++              const u32 st = vertex_stride / 4;
++              float mn[3] = {1e30f,1e30f,1e30f}, mx[3] = {-1e30f,-1e30f,-1e30f};
++              if (p && st) {
++                  for (u32 i = 0; i < uploaded_vertices; i += 1) {
++                      const float* q = p + (size_t)i * st;
++                      for (int k = 0; k < 3; k++) {
++                          if (q[k] < mn[k]) mn[k] = q[k];
++                          if (q[k] > mx[k]) mx[k] = q[k];
++                      }
++                  }
++              }
++              fprintf(stderr, "[navbbox] n=%u stride=%u x=[%.1f..%.1f] y=[%.1f..%.1f] z=[%.1f..%.1f]\n",
++                      uploaded_vertices, vertex_stride, mn[0],mx[0],mn[1],mx[1],mn[2],mx[2]);
++              fflush(stderr);
++          }
++      } }
++
+     const u64 draw_vb_bytes = (u64)uploaded_vertices * vertex_stride;
+     const u64 draw_ib_bytes = indexed ? (u64)n_tri * sizeof(u32) : 0;
+     const u64 vb_capacity = VERT_BUFFER_SIZE;
+@@ -7881,8 +8045,34 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+      * samples (aa_sx x aa_sy per pixel), so map NDC over the pixel extent. */
+     const float Wv = W / (float)sf.aa_sx;
+     const float Hv = H / (float)sf.aa_sy;
++    /* Lines the draw up with the guest viewport.  When the D3D12 viewport is
++     * set to the guest rect below (reduced-viewport passes), the shader must
++     * NOT apply the viewport transform as well: that double-applies it and
++     * squashes the content (the navigation map ended up 1/6 size in a corner). */
++    rsx_dsp_viewport gvp0;
++    rsx_dsp_get_viewport(r, &gvp0);
++    /* Only the two known reduced-viewport passes take the guest viewport in
++     * D3D12: the rear-view mirror (431x91) and the navigation minimap (189x189).
++     * Other reduced viewports (results screen panels and similar) must keep the
++     * full-target viewport exactly as before, or those screens break up. */
++    const int is_mirror0 = gvp0.w >= 420u && gvp0.w <= 440u &&
++                           gvp0.h >= 85u && gvp0.h <= 100u;
++    const int is_nav0 = gvp0.w >= 170u && gvp0.w <= 210u &&
++                        gvp0.h >= 170u && gvp0.h <= 210u;
++    const int small_vp0 = (is_mirror0 || is_nav0) &&
++                          (g.surfaces[target].w >= 1024u);
++    /* The minimap pass only: same 189x189 viewport is reused later (results
++     * screen) with other geometry, so match its own matrices as well. */
++    const float nc2 = ld_c2f(g.rsx.constants[256][2]);
++    const float nc3 = ld_c2f(g.rsx.constants[256][3]);
++    const float nc0 = ld_c2f(g.rsx.constants[256][0]);
++    const int nav_mat = (nc2 > 0.0074f && nc2 < 0.0076f) ||
++                        (nc0 > 0.0105f && nc0 < 0.0107f);
++    const int nav_vp0 = small_vp0 && nav_mat &&
++                        gvp0.w >= 170u && gvp0.w <= 210u &&
++                        gvp0.h >= 170u && gvp0.h <= 210u;
+     float xf[8] = {1, 1, 1, 0, 0, 0, 0, 0};
+-    if (vp.scale[0] != 0.0f || vp.translate[0] != 0.0f) {
++    if (!nav_vp0 && (vp.scale[0] != 0.0f || vp.translate[0] != 0.0f)) {
+         xf[0] = vp.scale[0] / (Wv * 0.5f);
+         xf[1] = -(vp.scale[1] / (Hv * 0.5f));
+         xf[2] = vp.scale[2];
+@@ -7910,12 +8100,36 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
              g.list, 3, vtex_table);
      g.cb_used += CB_BLOCK_ALIGNED;
  
@@ -104,8 +224,7 @@ index 3f20747..8fcaf15 100644
 +     * with a full-target D3D12 viewport that geometry covered the whole frame
 +     * (first person looked backwards).  Guest Y is measured from the top of the
 +     * screen; the render target is stored flipped, hence H - y - h. */
-+    rsx_dsp_viewport gvp;
-+    rsx_dsp_get_viewport(r, &gvp);
++    rsx_dsp_viewport gvp = gvp0;
 +    /* Only the reduced-viewport passes (this title's rear-view mirror) need the
 +     * guest viewport; the main scene and the HUD keep the full target so their
 +     * placement is untouched. */
@@ -136,4 +255,3 @@ index 3f20747..8fcaf15 100644
      /* Guest scissor, intersected with the surface rect. The nv40 reset value
       * is a full-window 4096x4096; never-written regs read 0 here, so an
       * unwritten scissor means "no scissor". A WRITTEN zero width or height is
-      * a real, empty scissor and must clip everything: GH3's gameplay venue
