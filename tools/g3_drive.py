@@ -235,15 +235,14 @@ def start_game():
         'set LD_FRAME_DUMP_GATE=' + GATE,
         'set LD_SURF_DUMP=' + os.path.join(ROOT, 'work', 'outs', 'surf'),
         'set LD_SURF_DUMP_GATE=' + os.path.join(ROOT, 'work', 'surfgate'),
+        # G3_EXTRA_ENV='K=V;K2=V2': arbitrary diagnostics for the game process.
+        # MUST land before the start line: command lines are executed in order,
+        # and a 'set' after 'start' never reaches the game.
+        *['set %s=%s' % (kv.split('=', 1)[0].strip(), kv.split('=', 1)[1].strip())
+          for kv in os.environ.get('G3_EXTRA_ENV', '').split(';') if '=' in kv],
         'start /b "" "' + exe + '" work' + os.sep + 'eboot_jp' + os.sep + 'EBOOT.elf'
         ' > "' + LOG + '" 2>&1',
     ]
-    # G3_EXTRA_ENV='K=V;K2=V2': pass arbitrary diagnostics through to the game
-    # process without editing this file for every probe.
-    extra = os.environ.get('G3_EXTRA_ENV', '')
-    for kv in [x for x in extra.split(';') if '=' in x]:
-        k, v = kv.split('=', 1)
-        lines.append('set %s=%s' % (k.strip(), v.strip()))
     with open(bat, 'w') as f:
         f.write('\n'.join(lines) + '\n')
     subprocess.run(['cmd', '/c', bat], check=False)

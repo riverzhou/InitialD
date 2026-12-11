@@ -973,6 +973,42 @@ static DWORD WINAPI perf_threads_thread(LPVOID)
 #endif
 
 #ifdef _WIN32
+/* ID_WRITE_F32=<hex EA>,<float>: write a 32-bit float to guest memory every
+ * 100 ms (the game rewrites its own constants every frame, so a one-shot poke
+ * is useless). Diagnostic only: used to scale one of the sound-mixer constants
+ * and watch whether the engine band appears in an AUDIO_WAV capture. */
+static DWORD WINAPI write_f32_thread(LPVOID)
+{
+    const char* e = getenv("ID_WRITE_F32");
+    if (!e || !*e) return 0;
+    char* end = NULL;
+    const unsigned ea = (unsigned)strtoul(e, &end, 16);
+    if (!end || *end != ',') return 0;
+    const float v = (float)strtod(end + 1, NULL);
+    /* Optional ",<seconds>": start writing only after that much wall time, so
+     * one run can serve as its own control (before/after the write). */
+    double start_s = 0.0;
+    { char* c = strchr(end + 1, ',');
+      if (c) start_s = strtod(c + 1, NULL); }
+    const unsigned long long t0 = (unsigned long long)GetTickCount64();
+    extern uint8_t* vm_base;
+    for (;;) {
+        Sleep(100);
+        if (start_s > 0.0 &&
+            (double)((unsigned long long)GetTickCount64() - t0) < start_s * 1000.0)
+            continue;
+        if (!vm_base || ea + 4u >= 0x14000000u) continue;
+        /* Guest memory is BIG-endian; a host memcpy here stores the float
+         * byte-reversed and the game reads garbage (measured: the boost run
+         * got QUIETER because 0.9f landed as a huge exponent). */
+        { uint32_t u; memcpy(&u, &v, 4);
+          vm_base[ea + 0] = (uint8_t)(u >> 24); vm_base[ea + 1] = (uint8_t)(u >> 16);
+          vm_base[ea + 2] = (uint8_t)(u >> 8);  vm_base[ea + 3] = (uint8_t)u; }
+    }
+}
+#endif
+
+#ifdef _WIN32
 /* ID_TRACE_EA=<hex EA>: print 16 dwords from EA-0x10 once a second, forever.
  * The engine-sound object and its four cue handles only make sense as a TIME
  * SERIES: one snapshot cannot tell "never started" from "started then
@@ -983,17 +1019,34 @@ static DWORD WINAPI trace_ea_thread(LPVOID)
     const char* te = getenv("ID_TRACE_EA");
     if (!te || !*te) return 0;
     const unsigned ea = (unsigned)strtoul(te, NULL, 16);
+    /* Poll fast and print on CHANGE (plus a 5 s heartbeat): the engine cue
+     * flag is a sub-frame event, and a 500 ms sampler aliases it into "once
+     * per sample". 20 ms resolution shows whether a start lasts one frame or
+     * a few hundred ms. */
+    unsigned last[16] = {0};
+    int have_last = 0;
+    unsigned long long hb = 0;
     for (;;) {
-        Sleep(500);
+        Sleep(20);
         if (!vm_base) continue;
         const unsigned char* b2 = vm_base + ea - 16u;
-        fprintf(stderr, "[trace-ea] t=%llums 0x%08X:",
-                (unsigned long long)GetTickCount64(), ea);
-        for (unsigned o = 0; o < 64u; o += 4u)
-            fprintf(stderr, " %08X", ((unsigned)b2[o] << 24) | ((unsigned)b2[o+1] << 16) |
-                                      ((unsigned)b2[o+2] << 8) | (unsigned)b2[o+3]);
+        unsigned w[16];
+        for (unsigned o = 0; o < 16u; o++) {
+            const unsigned char* q = b2 + 4u * o;
+            w[o] = ((unsigned)q[0] << 24) | ((unsigned)q[1] << 16) |
+                   ((unsigned)q[2] << 8) | (unsigned)q[3];
+        }
+        int changed = !have_last;
+        for (int o = 0; o < 16 && !changed; o++) if (w[o] != last[o]) changed = 1;
+        const unsigned long long now = (unsigned long long)GetTickCount64();
+        if (!changed && now - hb < 5000ull) continue;
+        if (changed) hb = now;
+        fprintf(stderr, "[trace-ea] t=%llums 0x%08X:", now, ea);
+        for (int o = 0; o < 16; o++) fprintf(stderr, " %08X", w[o]);
         fprintf(stderr, "%c", 10);
         fflush(stderr);
+        for (int o = 0; o < 16; o++) last[o] = w[o];
+        have_last = 1;
     }
 }
 #endif
@@ -1337,6 +1390,8 @@ int main(int argc, char** argv)
 #ifdef _WIN32
     print_lookat_addr();
 #endif
+    if (getenv("ID_WRITE_F32"))
+        CreateThread(NULL, 128u * 1024, write_f32_thread, NULL, 0, NULL);
     if (getenv("ID_TRACE_EA"))
         CreateThread(NULL, 256u * 1024, trace_ea_thread, NULL, 0, NULL);
     if (getenv("ID_CAM_SCAN_GATE"))
