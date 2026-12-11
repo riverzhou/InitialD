@@ -1,40 +1,38 @@
-#!/usr/bin/env python3
-"""ida_xrefs.py -- 列出引用某个 guest 地址的所有位置（数据/代码都行）。
+"""Headless IDA xref dump (idat.exe -A -S).
 
-用法：.venv\Scripts\python.exe tools\ida_xrefs.py 0x00F61000
-输出：每个 xref 的地址、类型、所在函数起始地址与名字，便于接着反编译那个函数。
+Usage: idat.exe -A -S"tools\ida_xrefs.py <out.txt> 0x4AF7C0,0x1CA280" EBOOT.elf
+For each address, writes lines: "<ea> <from_ea> <type> <from_func>"
 """
 import sys
-
-import idapro
-import ida_funcs
-import idautils
-import ida_auto
-import ida_bytes
+import idaapi
 import idc
+import idautils
+import ida_funcs
+import ida_xref
 
+def log(m):
+    print("[ida-xrefs] " + m)
+    sys.stdout.flush()
 
 def main():
-    if len(sys.argv) < 2:
-        print("usage: ida_xrefs.py <guest addr> [elf]")
-        return 2
-    target = int(sys.argv[1], 0)
-    elf = sys.argv[2] if len(sys.argv) > 2 else r"work\eboot\EBOOT.elf"
+    argv = list(idc.ARGV)
+    log("argv=" + repr(argv))
+    if len(argv) < 3:
+        log("usage: ida_xrefs.py <out.txt> <addr1,addr2,...>")
+        idc.qexit(2)
+        return
+    out = argv[1]
+    addrs = [int(a.strip(), 0) for a in argv[2].split(",") if a.strip()]
+    idaapi.auto_wait()
+    with open(out, "w", encoding="utf-8") as f:
+        for ea in addrs:
+            n = 0
+            for x in idautils.XrefsTo(ea):
+                fn = ida_funcs.get_func(x.frm)
+                f.write("0x%08X 0x%08X %d 0x%08X\n" % (ea, x.frm, x.type,
+                        fn.start_ea if fn else 0))
+                n += 1
+            log("0x%08X xrefs=%d" % (ea, n))
+    idc.qexit(0)
 
-    idapro.open_database(elf, True)
-    ida_auto.auto_wait()
-
-    n = 0
-    for xr in idautils.XrefsTo(target, 0):
-        fn = ida_funcs.get_func(xr.frm)
-        fstart = fn.start_ea if fn else 0
-        name = idc.get_func_name(fstart) if fstart else "?"
-        print("from 0x%08X type=%d func=0x%08X %s" % (xr.frm, xr.type, fstart, name))
-        n += 1
-    print("total xrefs: %d" % n)
-    idapro.close_database(False)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+main()

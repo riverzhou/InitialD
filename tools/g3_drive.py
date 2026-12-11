@@ -204,7 +204,10 @@ def start_game():
         'set ID_WATCHDOG=25',
         'set PS3_HLE_TOP=20',
         'set PAD_RATE=' + os.environ.get('PAD_RATE', '2'),
-        'set PAD_PRESS_FILL=1',
+        'set PAD_PRESS_FILL=1',
+        'set ID_VM_DUMP_GATE=' + os.environ.get('ID_VM_DUMP_GATE', ''),
+        'set ID_VM_DUMP_DIR=' + os.environ.get('ID_VM_DUMP_DIR', ''),
+        'set LD_SURF_DUMP_RACE=' + os.environ.get('LD_SURF_DUMP_RACE', ''),
         # Optional passthroughs used by the input experiments.
         'set PAD_NO_SENSOR=' + os.environ.get('PAD_NO_SENSOR', ''),
         'set ID_WATCH_EA=' + os.environ.get('ID_WATCH_EA', ''),
@@ -392,6 +395,13 @@ def main():
                     raced = True
                     print('[drive] race HUD on screen -> driving', flush=True)
 
+            # Pre-race dialogue (the rival intro with the manga panels) and the
+            # VS screen both advance on START, and waiting them out costs ~40 s
+            # per run. Press it while a race is expected but not yet detected;
+            # once racing, START would open the pause menu.
+            if not raced and time.time() - t0 > 40 and int(time.time()) % 4 == 0:
+                press(START, 30, settle=0.1)
+
             if not raced and time.time() - t0 > 55:
                 # Hold the throttle (left stick up) BEFORE the race starts: a
                 # race only begins after the menus, and by the time the HUD is
@@ -436,7 +446,11 @@ def main():
                 # ~1.5 s went from 2 to 32 km/h (work/shots/g3_driving_32kmh.png).
                 # A single very long hold did not work, so use repeated presses
                 # with the steering stick attached to each one.
-                pad(CIRCLE, 60, (lx, 128), settle=0.0, release=False)
+                # Throttle is R2 (0x0200), not ○: this title reads the analog
+                # right-trigger pressure word, which PAD_PRESS_FILL fills in.
+                # ○ only confirms menus, so the earlier long ○ hold left the
+                # car at 1-2 km/h in the driver runs.
+                pad(R2, 300, (lx, 128), settle=0.0, release=False)
                 if n % 3 == 0:
                     snapshot('st%d' % n)
                 continue

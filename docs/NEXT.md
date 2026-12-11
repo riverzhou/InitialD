@@ -74,20 +74,32 @@ const int small_vp0  = (is_mirror0 || is_nav0) && surfaces[target].w >= 1024;
 - SPU 侧只有一个线程组：`group_create name=CriSr`（CRI sound renderer），
   所以“音乐有声、引擎无声”不是渲染器整体挂掉，而是**引擎那条 voice 没被启动，或启动时音量/音高为 0**。
 
-### 下一步（按性价比排序）
+### 下一步（具体到地址，2026-12-11 收尾时更新）
 
-1. **先确认 cue 是否被启动**（最省事、能一刀切分两类原因）
-   - IDA 里找到 cue 启动函数（`EngineSound::start` / `CAudio::CACue` 相关），
-     用 `PS3_CALLTRACE` / `PS3_CALLTRACE_RANGE` 在比赛帧里看它有没有被调用、参数是什么；
-   - 注意：`EngineSound::start` 等字符串在 IDA 里 **xrefs=0**（PS3 走 TOC 偏移），
-     直接 `XrefsTo` 无效。要么按 TOC 槽反查（文件里搜 4 字节 BE 指针 `0x00706B60`，
-     再找引用该槽的 `r2` 偏移），要么改用 `media/inid4.ybo` 里的 cue 名字在**运行时**反查。
-2. 若 cue **被启动**了：查 `EngineLevel` / `ExhaustLevel`（ELF 里是独立字符串，多半是音量/音高参数）
-   与 rpm 的写入路径，看是否被我们算成 0。
-3. 若 cue **没启动**：查门控条件（多半与车辆状态/引擎开关/赛道加载有关），
-   用 `ID_WATCH_EA` 盯那个条件变量。
-4. 备选假设：引擎 voice 用了特殊的 pitch-modulation/loop 模式，
-   lifted SPU 代码在这条路径上输出静音（同组其他 voice 正常）。判据：SPU 侧按 voice 计数/能量统计。
+**已定位的代码**（详见 FINDINGS 第 333 轮）：
+
+| 地址 | 作用 |
+|---|---|
+| `sub_47B08` | EngineSound::start：从 cue 表对象取 4 个 cue id → `sub_239FDC` 启动；`*(a1+104)!=0` 时反而清空 handle（停止） |
+| `sub_5994C` / `sub_5CF94` / `sub_65350` | 事件处理器，`a2==3` 时调 `sub_47B08(*(obj+40))` |
+| `sub_239FDC` | 播放助手（`vtbl[5]` 设参 → `vtbl[10]` 播放） |
+| cue 表对象 | `*(u32*)0x8634C0` → `obj`（实测 `0x100D34E0`）；**4 个 cue id 在 `obj+0x40/+0x48/+0x54/+0x58`** |
+
+**第一刀**：比赛中抓一份 guest 快照（`ID_VM_DUMP_GATE`/`ID_VM_DUMP_DIR`），读上面 4 个 id：
+
+- 全 0 ⇒ 引擎 cue 组从未指派 → 查选车/音源加载那一侧；
+- 非 0 ⇒ cue id 没问题 → 查 `sub_47B08` 的 `a1+104` 门控与 ADXM 播放侧。
+
+**第二刀**（若 id 非 0）：`*(u32*)(*(u32*)(obj+40))` 是 EngineSound 对象，`+16/+20/+24/+28`
+是 4 个已启动的 handle 指针；比赛里若为 0 说明 `sub_47B08` 没跑成。
+
+**踩过的坑（别再犯）**
+
+1. `COURSE_DATA.ini` / `RIVAL_DATA.ini` / 第 2 次 `media/race.afs` **都不是进比赛的信号**，
+   它们在开机阶段就会打开（实测 2.5 s / 10.7 s）。要抓比赛中就按墙钟或 HUD 上屏。
+2. 用 bash/python 起进程时 `AUDIO_WAV`/`AUDIO_RAW` 全是 0（guest 端口缓冲全零），
+   **不能当证据**；真音频只在用户侧交互会话里才有。
+3. `ID_WATCH_EA` 只打印一次，不是时间序列。
 
 **判据纪律**：不要用“我听着像”来验；用 `AUDIO_WAV`（f32le 48k 双声道）抓混音，
 对 140–360 Hz 带能量和 RPCS3 参考做同样的统计（脚本已写：见 FINDINGS 第 332 轮）。
