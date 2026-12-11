@@ -10009,3 +10009,39 @@ nav_mat = nav_map || (c256.x ≈ 0.0106);
 增量补丁链对 `libs/video/rsx_live_draw.c` 已无法干净重放（0015/0016 的 hunk 与基线冲突），
 新增 `patches/0100-ps3recomp-current-state.patch`（`git diff` 全量，35 文件/5196 行）：
 干净 worktree `e85647a` + `git apply` → 产物与工作区**逐字节一致**（已验证）。
+
+## 第三百三十二轮（2026-12-11 21:3x）：引擎声缺失——已定位到“缺哪一路”，根因待查
+
+用户对照 RPCS3 录屏：我们**没有引擎声**，其他声音正常。
+
+### 取证方法（可复用）
+
+`work/port_ref.mp4` 是我们自己的比赛录像（自带音频），`work/ref_rpcs3.mp4` 是参考。
+两条都抽成 48 kHz 双声道 f32，然后：
+1. `showspectrumpic=...:scale=lin:stop=2000` 出 0–2 kHz 频谱图（`work/audio_ref/lo_*.png`）；
+2. 按 0.25 s 窗口统计 140–360 Hz 带能量（引擎基频带）。
+
+| | 中位能量 | >1e4 的窗口 | 形态 |
+|---|---|---|---|
+| RPCS3 | 1.35e5 | 135/149 | 160–330 Hz **连续亮带** + 480–1300 Hz 谐波 |
+| 我们 | 6.8e3（低 ~13 dB）| 57/131 | 只在赛前 VS 画面音乐鼓点里出现，开跑即消失 |
+
+⇒ 混音链路通（音乐/音效/语音都在），**只有引擎这一路 voice 没出来**。
+`cellAudio` ring buffer 由 guest 自己填 → 问题在 guest 侧，不在输出层。
+
+### 关键事实
+
+- 中间件是 **CRI ADX 7.69**（`ADXT/ADXF/ADXM`、`CriAcDecoderAdx`）+ 自研 `yabukita::CAudio::CACueSheet`；
+- 声音定义在 `media/inid4.ybo`（魔数 `YABX`），cue 名单已 dump：
+  引擎按车型 27 组（`CUE:AE86`、`CUE:AE86_MUF`、`CUE:RIVCAR_*_MUF`…）、
+  轮胎 `CUE:SQUEAL_DRY/WET`、`CUE:TURBO`、`CUE:SE`；BGM `SONG:`；语音 `VC:` 6546 条；
+- SPU 侧只有 `name=CriSr` 一个线程组 → 渲染器整体没挂，是**单个 voice** 的事。
+
+### 踩坑记录
+
+`EngineSound::start`、`EngineLevel` 等字符串在 IDA 里 `XrefsTo` = **0**
+（PS3 用 TOC 偏移取址，`lis/addi` 两级装载，立即数扫描也匹配不到）。
+新工具 `tools/ida_str_xref.py` 留着，但对这类字符串无效；要么按 TOC 槽反查，
+要么改在运行时用 YBO 里的 cue 名字定位。
+
+下一步见 `docs/NEXT.md` 待办 B。

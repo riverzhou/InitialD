@@ -1,4 +1,99 @@
-# NEXT — 接手先读这里（第 220 轮后，2026-12-10 晚）
+# NEXT — 接手先读这里
+
+## 待办 A（框架级，建议优先）：live-draw 的 viewport 通用化
+
+**现状（本作已修，但是白名单，不是通解）**
+
+`ps3recomp/libs/video/rsx_live_draw.c` 原实现对每个 draw 一律：
+
+```c
+D3D12_VIEWPORT dvp = {0, 0, W, H, 0, 1};      /* 整屏 */
+xf = guestViewportTransform(...)               /* viewport 搬到 NDC 里施加 */
+```
+
+对整屏 pass 等价，对**子视口 pass** 不等价（D3D12 视口覆盖整屏 + shader 再变换一次）。
+本作的后视镜（同一 RT 上的 `425,562,431x91`）和导航小地图（`102,471,189x189`）就靠这个洞
+同时中招：后视镜几何铺满全屏盖住第一人称，小地图偏左下且没有局部放大。
+
+`patches/0049` 的修法是**通用方向的**：D3D12 viewport/scissor 取 guest RSX viewport，
+同时把 `xf` 中性化（同一变换不能施加两次）。但落地时用了白名单兜底：
+
+```c
+const int is_mirror0 = gvp0.w 420..440 && gvp0.h 85..100;   /* 431x91  */
+const int is_nav0    = gvp0.w 170..210 && gvp0.h 170..210;  /* 189x189 */
+const int small_vp0  = (is_mirror0 || is_nav0) && surfaces[target].w >= 1024;
+```
+
+**为什么不敢直接全局生效**：本作在结算画面等地方还有别的缩小视口 pass，
+以及 512x256 的 2D UI 目标（它的 quad 用 guest 顶点坐标定位，重设视口会把 HUD 挪走）。
+一次全局打开会把那些画面弄坏。
+
+**通解应该怎么做**
+
+1. 把「D3D12 视口 = guest RSX viewport」+「`xf` 只保留深度车道」变成**所有 3D pass 的默认行为**；
+2. 对**2D/UI 目标**（顶点直接是像素坐标）单独排除：判据用“顶点是否已是像素空间”
+   或“目标尺寸 == 显示目标 / 是否走 2D 引擎 blit”，而不是像现在这样按视口尺寸猜；
+3. 逐标题回归：缩小视口 pass 的常见形态是 分屏、后视镜、小地图、HUD 面板、结算面板、
+   画中画/监视器；每个都要看一眼；
+4. 回归工具：`LD_SURF_DUMP` 逐面 dump + 与 RPCS3 同帧对照。
+
+**判据陷阱（已经踩过，写死在这里）**：识别 pass 时不要用“某一帧测到的矩阵分量”。
+小地图随车头旋转，`c256.z` 只对直道成立，转过 8 度就失配，失效后正好退化成**双重变换**
+（这正是本作导航过弯“变小/偏移”的根因，见 FINDINGS 第 330 轮）。
+要用**旋转不变**的量：矩阵行模长 + 行列正交。
+
+## 待办 B（研究，已取证到“缺哪一路”）：引擎声缺失
+
+用户对照 RPCS3 录屏确认：我们的移植版**没有引擎声**，其他声音正常。
+
+### 已有的硬证据（2026-12-11）
+
+一手素材：`work/port_ref.mp4`（**我们移植版的比赛录像**，42 km/h 2 档，自带音频）与
+`work/ref_rpcs3.mp4`（RPCS3 参考，带 AAC 48k 立体声）。
+
+频谱对比（0–2 kHz 线性轴，图在 `work/audio_ref/lo_port.png` / `lo_rpcs3.png`）：
+
+| | 140–360 Hz（引擎基频带）|
+|---|---|
+| RPCS3 | **全程连续亮带** + 480–1300 Hz 谐波；中位能量 1.35e5，135/149 个 0.25 s 窗口 > 1e4 |
+| 我们 | 只在赛前 VS 画面的音乐鼓点里出现，开跑后消失；中位 6.8e3（**低约 13 dB**），仅 57/131 窗口超标 |
+
+⇒ 结论：**混音链路是通的**（音乐、音效、语音都在），**唯独引擎这一路声部没有**。
+`cellAudio` 的 ring buffer（0x58000000）是 guest 自己填的，所以问题在 guest 侧
+（游戏自己的 `EngineSound` 逻辑，或 SPU 渲染器），**不在我们的输出层**。
+
+### 关键事实：这是 CRI ADX + 自研 cue 层
+
+- ELF 里有 `ADXT/ADXF/ADXM Ver…7.69`（CRI ADX，2008 年版）+ `CriAcDecoderAdx`；
+- 声音定义在 `media/inid4.ybo`（魔数 `YABX`），是 `yabukita::CAudio::CACueSheet`，
+  cue 名单已 dump 出来：
+  - **引擎（按车型）**：`CUE:AE86`、`CUE:AE86_MUF`、`CUE:FD`、`CUE:RIVCAR_AE86_MUF` ……（27 组，MUF=排气改装版）
+  - 轮胎：`CUE:SQUEAL_DRY` / `CUE:SQUEAL_WET`
+  - 其他：`CUE:TURBO`、`CUE:SUPERCHARGER`、`CUE:SE`
+  - BGM：`SONG:…`，语音：`VC:RACE:ML:…`（6546 条）
+- SPU 侧只有一个线程组：`group_create name=CriSr`（CRI sound renderer），
+  所以“音乐有声、引擎无声”不是渲染器整体挂掉，而是**引擎那条 voice 没被启动，或启动时音量/音高为 0**。
+
+### 下一步（按性价比排序）
+
+1. **先确认 cue 是否被启动**（最省事、能一刀切分两类原因）
+   - IDA 里找到 cue 启动函数（`EngineSound::start` / `CAudio::CACue` 相关），
+     用 `PS3_CALLTRACE` / `PS3_CALLTRACE_RANGE` 在比赛帧里看它有没有被调用、参数是什么；
+   - 注意：`EngineSound::start` 等字符串在 IDA 里 **xrefs=0**（PS3 走 TOC 偏移），
+     直接 `XrefsTo` 无效。要么按 TOC 槽反查（文件里搜 4 字节 BE 指针 `0x00706B60`，
+     再找引用该槽的 `r2` 偏移），要么改用 `media/inid4.ybo` 里的 cue 名字在**运行时**反查。
+2. 若 cue **被启动**了：查 `EngineLevel` / `ExhaustLevel`（ELF 里是独立字符串，多半是音量/音高参数）
+   与 rpm 的写入路径，看是否被我们算成 0。
+3. 若 cue **没启动**：查门控条件（多半与车辆状态/引擎开关/赛道加载有关），
+   用 `ID_WATCH_EA` 盯那个条件变量。
+4. 备选假设：引擎 voice 用了特殊的 pitch-modulation/loop 模式，
+   lifted SPU 代码在这条路径上输出静音（同组其他 voice 正常）。判据：SPU 侧按 voice 计数/能量统计。
+
+**判据纪律**：不要用“我听着像”来验；用 `AUDIO_WAV`（f32le 48k 双声道）抓混音，
+对 140–360 Hz 带能量和 RPCS3 参考做同样的统计（脚本已写：见 FINDINGS 第 332 轮）。
+
+---
+
 
 ## 一句话状态
 
