@@ -16,7 +16,7 @@ git apply ..\patches\0001-scanout-clamp.patch
 
 | 补丁 | 内容 | 依据 |
 |---|---|---|
-| `0049-per-draw-viewport.patch` | 后视镜/反射 pass（缩小视口）处理：`d3d12_set_viewport` 记录真实 RSX 状态、3D draw 按 `dr->vp_x/y/w/h` 设 D3D12 viewport+scissor；因该 pass 在本移植版仍会用旧状态覆盖全屏，**默认跳过**（`LD_MIRROR=1` 可开） |
+| `0049-per-draw-viewport.patch` | live-draw 的 3D draw 按**游戏 RSX viewport** 设 D3D12 viewport/scissor（Y 翻转 `H-y-h`，与 guest scissor 相交），而非整屏——修复后视镜（425,562,431,91）覆盖主画面导致的第一人称“朝后” |
 | `0001-scanout-clamp.patch` | `scanout_auto_present` 把 guest 扫描源裁剪到 backbuffer 尺寸 | kensaiken/max-racer-7 `INFORME_FASE4A.md` §7.10：1920×1080 的 GCM framebuffer 拷进 1280×720 backbuffer → `DXGI_ERROR_INVALID_CALL` → **设备移除**，后续 PSO 全报“设备已丢”的假象 |
 | `0002-cellresc-gcmsurface2rescsrc.patch` | 空实现 -> 打印 surface 字段（为 0007 的布局取证） | 本作每帧 `SetSrc` 拿到未初始化栈：`offset=0x2 pitch=11797136 0x0` |
 | `0003-present-rt.patch` | `ID_PRESENT_RT`：按 display buffer 的 offset 取对应 host RT 上屏 | FINDINGS 第十三轮 |
