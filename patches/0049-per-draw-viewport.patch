@@ -1,23 +1,35 @@
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 9023815..3b98a92 100644
+index 9023815..4e2623b 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -5575,8 +5755,30 @@ static void render_frame(void)
+@@ -5290,11 +5470,19 @@ static void render_frame(void)
+             int cur_z = -1, cur_nc = 0, force_rebind = 0;   /* OffDS bound (-1 = shared buffer) */
+             D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv = dsv_handle;
+             double _rec0 = perf_on() ? perf_now() : 0.0;
+             int seen_small_vp = 0, captured = 0;
++            /* Two passes: full-screen passes first, the reduced-viewport
++             * (mirror/reflection) passes afterwards, so the mirror content is
++             * not overwritten by the main scene regardless of the guest's
++             * submission order. */
++            for (int _pass = 0; _pass < 2; _pass++)
+             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
+                 if (!dr->is_vp) continue;
++                const int _is_small = dr->vp_w >= 64 && dr->vp_w < s_d3d.width &&
++                                      dr->vp_h >= 32 && dr->vp_h < s_d3d.height;
++                if ((_pass == 0 && _is_small) || (_pass == 1 && !_is_small)) continue;
+                 for (int _u = 0; _u < 16; _u++) {
+                     const int ds = dr->tex_ds[_u];
+                     if (ds < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
+                         continue;
+@@ -5575,8 +5763,22 @@ static void render_frame(void)
                            if (cur_m[_m] >= 0) brh[bn++] = off_rt_rtv(cur_m[_m]);
                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
                            s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
                    } }
-+                /* Apply the draw's own RSX viewport (window coords, origin
-+                 * top-left, flipped into the render target).  The bind above
-+                 * sets the whole-target viewport; this title renders its
-+                 * reflection/mirror pass into a reduced viewport of the same
-+                 * target, and without this the mirror geometry covered the
-+                 * whole screen (the visible "first-person looks backwards"). */
-+                if (dr->vp_w && dr->vp_h &&
-+                    (dr->vp_x || dr->vp_y ||
-+                     dr->vp_w != (u32)vp_last_w || dr->vp_h != (u32)vp_last_h)) {
++                if (_is_small) {
 +                    D3D12_VIEWPORT dvp;
-+                    const int th = (int)vp_last_h;
++                    const int th = (int)(vp_last_h > 0.0f ? vp_last_h : (float)s_d3d.height);
 +                    dvp.TopLeftX = (float)dr->vp_x;
 +                    dvp.TopLeftY = (float)(th - (int)dr->vp_y - (int)dr->vp_h);
 +                    dvp.Width    = (float)dr->vp_w;
