@@ -1,8 +1,8 @@
 diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
-index 9023815..4e2623b 100644
+index 9023815..e4e8255 100644
 --- a/libs/video/rsx_d3d12_backend.c
 +++ b/libs/video/rsx_d3d12_backend.c
-@@ -5290,11 +5470,19 @@ static void render_frame(void)
+@@ -5290,11 +5470,27 @@ static void render_frame(void)
              int cur_z = -1, cur_nc = 0, force_rebind = 0;   /* OffDS bound (-1 = shared buffer) */
              D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv = dsv_handle;
              double _rec0 = perf_on() ? perf_now() : 0.0;
@@ -17,12 +17,20 @@ index 9023815..4e2623b 100644
                  if (!dr->is_vp) continue;
 +                const int _is_small = dr->vp_w >= 64 && dr->vp_w < s_d3d.width &&
 +                                      dr->vp_h >= 32 && dr->vp_h < s_d3d.height;
++                /* The reduced-viewport pass (this title's rear-view mirror) is
++                 * broken: its geometry keeps covering the main view, which makes
++                 * first person look like it faces backwards (measured: road
++                 * texture recedes with the mirror on, approaches with it off).
++                 * Skip it by default; LD_MIRROR=1 re-enables the deferred pass. */
++                static int _mirror_on = -1;
++                if (_mirror_on < 0) _mirror_on = getenv("LD_MIRROR") ? 1 : 0;
++                if (_is_small && !_mirror_on) continue;
 +                if ((_pass == 0 && _is_small) || (_pass == 1 && !_is_small)) continue;
                  for (int _u = 0; _u < 16; _u++) {
                      const int ds = dr->tex_ds[_u];
                      if (ds < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
                          continue;
-@@ -5575,8 +5763,22 @@ static void render_frame(void)
+@@ -5575,8 +5771,22 @@ static void render_frame(void)
                            if (cur_m[_m] >= 0) brh[bn++] = off_rt_rtv(cur_m[_m]);
                        s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
                            s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
