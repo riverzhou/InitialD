@@ -1,0 +1,35 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 9023815..3b98a92 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5575,8 +5755,30 @@ static void render_frame(void)
+                           if (cur_m[_m] >= 0) brh[bn++] = off_rt_rtv(cur_m[_m]);
+                       s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
+                           s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
+                   } }
++                /* Apply the draw's own RSX viewport (window coords, origin
++                 * top-left, flipped into the render target).  The bind above
++                 * sets the whole-target viewport; this title renders its
++                 * reflection/mirror pass into a reduced viewport of the same
++                 * target, and without this the mirror geometry covered the
++                 * whole screen (the visible "first-person looks backwards"). */
++                if (dr->vp_w && dr->vp_h &&
++                    (dr->vp_x || dr->vp_y ||
++                     dr->vp_w != (u32)vp_last_w || dr->vp_h != (u32)vp_last_h)) {
++                    D3D12_VIEWPORT dvp;
++                    const int th = (int)vp_last_h;
++                    dvp.TopLeftX = (float)dr->vp_x;
++                    dvp.TopLeftY = (float)(th - (int)dr->vp_y - (int)dr->vp_h);
++                    dvp.Width    = (float)dr->vp_w;
++                    dvp.Height   = (float)dr->vp_h;
++                    dvp.MinDepth = 0.0f; dvp.MaxDepth = 1.0f;
++                    s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &dvp);
++                    D3D12_RECT dsc = { (LONG)dr->vp_x, (LONG)dvp.TopLeftY,
++                                       (LONG)(dr->vp_x + dr->vp_w),
++                                       (LONG)(dvp.TopLeftY + dr->vp_h) };
++                    s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &dsc);
++                }
+                 if (dr->indexed) {
+                     if (!ib_bound) {
+                         D3D12_INDEX_BUFFER_VIEW ibv;
+                         ibv.BufferLocation = s_d3d.vp_ib->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_ib)
