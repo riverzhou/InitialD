@@ -1,8 +1,99 @@
 diff --git a/libs/video/rsx_live_draw.c b/libs/video/rsx_live_draw.c
-index 3f20747..ea02ae5 100644
+index 3f20747..8fcaf15 100644
 --- a/libs/video/rsx_live_draw.c
 +++ b/libs/video/rsx_live_draw.c
-@@ -7909,14 +8160,33 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+@@ -7226,8 +7394,90 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
+                 fflush(stderr);
+             }
+         }
+     }
++    /* LD_ONLY_FULLSCREEN=1 (diagnostic): skip 3D draws whose viewport is not the
++     * full render target, i.e. leave only the main-view pass. */
++    { static int fs = -1;
++      if (fs < 0) fs = getenv("LD_ONLY_FULLSCREEN") ? 1 : 0;
++      if (fs) {
++          rsx_dsp_viewport vp; rsx_dsp_get_viewport(r, &vp);
++          if (vp.w < 1000u || vp.h < 500u) return;
++      } }
++    /* LD_CONST_GATE=<file>: for the first 400 draws after the gate that go to
++     * a 3D scene target (7/11, the flipped 720p RTs), print the camera block
++     * (constants 256..271) as one line per draw.  Comparing the same draw
++     * ordinal between the first-person and chase views isolates the camera
++     * change: everything else in the pass is identical. */
++    { static int ca = -2; static int left = 0; static unsigned ord = 0;
++      static const char* gf = (const char*)-1;
++      if (ca == -2) { ca = getenv("LD_CONST_ALL") || getenv("LD_CONST_GATE");
++                      gf = getenv("LD_CONST_GATE"); }
++      const u32 tgt = current_surface();
++      if (gf) {
++          FILE* f = fopen(gf, "rb");
++          const int on = f != NULL; if (f) fclose(f);
++          if (!on) { left = 0; ord = 0; }
++          else if (left == 0) { left = 400; ord = 0; }
++      }
++      if (ca && left > 0 && (tgt == 7 || tgt == 11)) {
++          left--;
++          fprintf(stderr, "[cam2] tgt=%u ord=%u f=%u m=", tgt, ord, g_ld_frames);
++          for (u32 r = 256; r <= 259; r++)
++              for (u32 c = 0; c < 4; c++)
++                  fprintf(stderr, "%.5f,", ld_c2f(g.rsx.constants[r][c]));
++          { extern uint8_t* vm_base; const u32 a2e = 0x100D26B8u, a3e = 0x100D26C4u;
++            if (vm_base) {
++                float a2[3], a3[3];
++                for (int k = 0; k < 3; k++) {
++                    u32 b = __builtin_bswap32(*(volatile u32*)(vm_base + a2e + 4 * k));
++                    memcpy(&a2[k], &b, 4);
++                    b = __builtin_bswap32(*(volatile u32*)(vm_base + a3e + 4 * k));
++                    memcpy(&a3[k], &b, 4);
++                }
++                float a4[3];
++                for (int k = 0; k < 3; k++) {
++                    u32 b = __builtin_bswap32(*(volatile u32*)(vm_base + 0x100D26D0u + 4 * k));
++                    memcpy(&a4[k], &b, 4);
++                }
++                fprintf(stderr, " | a2=%.3f,%.3f,%.3f a3=%.3f,%.3f,%.3f a4=%.3f,%.3f,%.3f",
++                        a2[0], a2[1], a2[2], a3[0], a3[1], a3[2],
++                        a4[0], a4[1], a4[2]);
++            } }
++          { rsx_dsp_surface sf; rsx_dsp_viewport vp;
++            rsx_dsp_get_surface(r, &sf);
++            rsx_dsp_get_viewport(r, &vp);
++            fprintf(stderr, " | surf0=0x%08X surf1=0x%08X clip=%u,%u,%u,%u vp=%u,%u,%u,%u pkts=%u",
++                    sf.color_offset[0], sf.color_offset[1],
++                    sf.clip_x, sf.clip_y, sf.clip_w, sf.clip_h,
++                    vp.x, vp.y, vp.w, vp.h, dc.n_packets); }
++          fprintf(stderr, " | c108:");          for (u32 r = 108; r <= 111; r++)
++              fprintf(stderr, " %.4f %.4f %.4f %.4f",
++                      ld_c2f(g.rsx.constants[r][0]), ld_c2f(g.rsx.constants[r][1]),
++                      ld_c2f(g.rsx.constants[r][2]), ld_c2f(g.rsx.constants[r][3]));
++          fprintf(stderr, "%c", 10);
++          fflush(stderr);
++      }
++      if (ca && (tgt == 7 || tgt == 11)) ord++;
++      if (!gf) left = 0; }
++
++    /* LD_CAM_DUMP=1: print the 4x4 camera matrix the draw consumes
++     * (constants 108..111 -- the block the a010 repair above calls the camera)
++     * every 64th draw.  Comparing the first-person and chase-frame dumps tells
++     * whether the two views really carry different camera bases, which the
++     * static screenshots could not. */
++    { static int cd = -1; static unsigned cn = 0;
++      if (cd < 0) cd = getenv("LD_CAM_DUMP") ? 1 : 0;
++      if (cd && (cn++ % 64u) == 0 && cn < 400000u) {
++          fprintf(stderr, "[cam] f=%u n=%u tgt=%u ", g_ld_frames, cn, current_surface());
++          for (u32 r = 108; r <= 111; r++)
++              fprintf(stderr, "%.4f,%.4f,%.4f,%.4f;",
++                      ld_c2f(g.rsx.constants[r][0]), ld_c2f(g.rsx.constants[r][1]),
++                      ld_c2f(g.rsx.constants[r][2]), ld_c2f(g.rsx.constants[r][3]));
++          fprintf(stderr, "%c", 10);
++          fflush(stderr);
++      } }
++
+     /* A polygon is a convex fan around its first vertex -- what the register-
+      * file engine (rsx_draw_engine.c) and the null backend already make of one.
+      * Left unmapped it was dropped outright: Twisted Metal's legal screens
+      * submit 16-vertex polygons. */
+@@ -7909,14 +8160,39 @@ static void sink_end_impl(void* user, const rsx_dispatch* r)
          g.list->lpVtbl->SetGraphicsRootDescriptorTable(
              g.list, 3, vtex_table);
      g.cb_used += CB_BLOCK_ALIGNED;
@@ -14,14 +105,20 @@ index 3f20747..ea02ae5 100644
 +     * (first person looked backwards).  Guest Y is measured from the top of the
 +     * screen; the render target is stored flipped, hence H - y - h. */
 +    rsx_dsp_viewport gvp;
-+    rsx_dsp_get_viewport(&g.rsx, &gvp);
-+    D3D12_VIEWPORT dvp = {
-+        (float)gvp.x,
-+        (float)((int)H - (int)gvp.y - (int)gvp.h),
-+        (float)gvp.w,
-+        (float)gvp.h,
-+        0.0f, 1.0f
-+    };
++    rsx_dsp_get_viewport(r, &gvp);
++    /* Only the reduced-viewport passes (this title's rear-view mirror) need the
++     * guest viewport; the main scene and the HUD keep the full target so their
++     * placement is untouched. */
++    /* Only 3D-scene passes on the large display target take the guest
++     * viewport: the 2D UI render target (512x256) positions its quads with the
++     * guest vertex coordinates, and re-scaling it there would move the HUD
++     * (the navigation window) away from its mini-map. */
++    const int small_vp = gvp.w > 0 && gvp.h > 0 &&
++                         (gvp.w < (u32)g.width || gvp.h < (u32)g.height) &&
++                         (g.surfaces[target].w >= 1024u);
++    D3D12_VIEWPORT dvp = small_vp
++        ? (D3D12_VIEWPORT){ (float)gvp.x, (float)gvp.y, (float)gvp.w, (float)gvp.h, 0.0f, 1.0f }
++        : (D3D12_VIEWPORT){ 0, 0, W, H, 0.0f, 1.0f };
      D3D12_RECT sc = {
 -        0, 0,
 -        (LONG)(g.surfaces[target].w ? g.surfaces[target].w : g.width),
