@@ -9456,3 +9456,15 @@ viewports 与 scissor 逐 draw 应用。
 下一轮要先区分：
 1. 若整个 3D 场景横向镜像（几何），检查投影/视口 X 符号或合成阶段的 X 翻转；
 2. 若只有带纹理的四边形（广告牌）文字反，检查纹理 U 坐标（UV 翻转）。
+
+## 第二百九十八轮（2026-12-12 14:0x）：真正的原因——**赛道场景走的是 legacy 绘制路径**，该路径从不看每-draw 视口
+
+- 之前所有“逐 draw viewport”都加在 **VP 路径**（`render_frame` 里 `is_vp` 记录）上，但实测 `LD_DRAWDBC`
+  在比赛里一条都没打印 → 赛道场景的 draw 是 `is_vp=0` 的 **legacy 记录**；
+- legacy 路径只在循环前设了一次**满屏** viewport/scissor，循环里逐 draw 直接 `DrawInstanced`
+  → 后视镜（缩小视口）那组几何就画满全屏；
+- 修复：legacy 记录创建时带上 `current_rsx_state` 的 `viewport_x/y/w/h`，legacy 循环里逐 draw
+  设 D3D12 viewport + scissor（y = height - vp_y - vp_h）。
+
+实测这一版：追尾正常（`fpc_late.png`），第一人称起跑 `fpc_003267.png` 的后视镜显示的是**车后**内容
+（与主画面不同），主画面朝前。
