@@ -356,6 +356,9 @@ def main():
     confirm_tries = 0
     n = 0
     raced = False
+    EXP = [0]
+    STUCK = [0]
+    CYCLE = [0]
     raced_t = None
     base_course = 0
     CALLS = {}
@@ -491,6 +494,23 @@ def main():
                     snapshot('st%d' % n)
                 continue
 
+            # STUCK BREAKER: if the screen does not change for N iterations,
+            # cycle through the confirm/back/menu buttons.  The new-game flow
+            # (name entry -> confirms -> car select) does not always advance on
+            # CIRCLE alone, and a blind fixed schedule cannot know which screen
+            # wants which button.
+            if kind == last:
+                STUCK[0] += 1
+            else:
+                STUCK[0] = 0
+            if STUCK[0] >= 10:
+                CYCLE[0] = (CYCLE[0] + 1) % 4
+                _b = (CROSS, CIRCLE, DOWN, START)[CYCLE[0]]
+                print('[drive] stuck on %s -> press 0x%04X' % (kind, _b), flush=True)
+                press(_b)
+                STUCK[0] = 0
+                time.sleep(1.0)
+                continue
             if kind == 'title':
                 press(START)
             elif kind == 'confirm':
@@ -529,6 +549,14 @@ def main():
                     press(CROSS)
                     LIST[0] = 0
             elif kind in ('menu', 'other'):
+                # MENU_EXPLORE=1: walk the menu items instead of always taking the first
+                # one, so screens the fixed flow never visits (my-car/garage, settings)
+                # get a chance to run -- the per-car sound load may live in one of them.
+                if os.environ.get('MENU_EXPLORE'):
+                    EXP[0] += 1
+                    for _k in range(EXP[0] % 6):
+                        press(DOWN, settle=0.25)
+                    time.sleep(1.5)
                 # MENU_DWELL=<s>: sit on menus before confirming (lets the
                 # car-select preview load its per-car sound bank).
                 dw = float(os.environ.get('MENU_DWELL', '0') or 0)
