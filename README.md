@@ -69,6 +69,12 @@ SPU 侧同刻的状态是 CRI 解码任务在控制块 `0x100D4D00` 上自旋：
 `patches/0012-boot-mask.patch` 把这段时间的窗口遮成中性炭灰 `#1A1A1E`，
 标题显示 `Initial D EXTREME STAGE -- loading`；渲染一开始就被每秒刷新的 FPS 标题覆盖。
 
+## 屏幕截图
+
+| 赛道（第三人称 + 修好的导航小地图） | 标题画面 |
+|---|---|
+| ![导航小地图](docs/images/nav_fixed_chase.png) | ![标题](docs/images/title.png) |
+
 ## 快速开始（双击）
 
 | 文件 | 作用 |
