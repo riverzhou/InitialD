@@ -1316,3 +1316,55 @@ PPU_RWATCH=0xED5C08,0x40   →  [rwatch] read4 0x00ED5C08 = 0x1C guest-fn=0x002A
 2. 在运行时对该全局做 `PPU_RWATCH/PPU_WWATCH`：若它一直是 0（未初始化），就找到"谁写了 0"；
 3. 也检查 `cellSysmoduleIsLoaded(0x1C)`/`LoadModule(0x1C)` 的返回值（boot 时确实调用过，
    模块号 28），确认我们没让游戏误判"声音模块不可用"。
+
+---
+
+## 40. 最终交接（第 66 轮）：证据链、结论、以及继续所需的三个条件
+
+### 40.1 一句话结论
+
+> **INITIAL D EXTREME STAGE 移植版里，ADX2（Atom）音效子系统从未被"使用"**：
+> 游戏从不在菜单/比赛中查任何 `CUE:` 名、不读 SE 定义表、不调用声音模块 API；
+> CRI 的 4 个音频 delegate 线程因此永远停在各自的 cond（20–23）上，
+> SPU 渲染器 CriSr 无事可做，全部 SE（含引擎 ICS 合成）静音。
+> 音乐走 ADXT/PPU 的另一条路，所以正常。
+
+### 40.2 逐层实测（都是"正常"）
+
+| 层 | 证据 |
+|---|---|
+| 文件/ACB | `FS_READ_ALL` 无失败、无零长读；`@UTF` 驻留 CRI 堆（0x1112CB50 一族）|
+| 内存 | 18 次 `sys_memory_allocate` 全部成功（0x10000000 起）|
+| 线程 | CRI 线程（13–16）正常：定时器 109=4563 / 141=1522 每 30 s，全成功 |
+| 同步 | delegate(19–22) 各等 cond 20–23；全场 signal 过的 id 只有 2,3,4,5,11,13,14,15,16 |
+| cellAudio | 端口 8ch/8blk/0x58000000 READY，block tag 轮询 187 次/秒，心跳正常 |
+| SPU | 运行时健康（img3/img4 视频 DMA 正常）；img1(CriSr) 开局 101 次 DMA 后零 DMA |
+| 手柄 | `CellPadData` 与 RPCS3 完全一致；用户 `pad_user.log` 证明真实摇杆值进得来 |
+| 游戏侧调用 | cue 名区(0x706600)、SE 表(0x887468)、声音模块 OPD(0x855460) **读断点全 0 命中** |
+
+### 40.3 已排除的 20+ 项
+
+钟/时钟、cellAudio block tag/timestamp、空间化、电平、`cellFsStat`、SPU 浮点舍入、
+SPU 死锁、SPURS、资源损坏、其它归档、存档/新规、菜单/attract 流程、
+`write_snr`/`write_spu_mb`/`write_ls`/SPU MMIO（全 0）、普通邮箱事件（已补投递，无效）、
+stop 语义（halt/continue A/B 无效）、强踢 delegate（唤醒后仍无工作）。
+
+### 40.4 继续需要的三个条件（任一即可）
+
+1. **CRI ADX2 PS3 的 cue 启动时序**（`criAtomExPlayer_Start` 前后应写哪些全局/调哪些 API）——
+   有了它就能在移植版里对照“第一步没做”；
+2. **能在 SPU 侧观测的 RPCS3**（例如带 SPU 调试/跟踪的构建），确认 RPCS3 里 CriSr 是否收到命令；
+3. **对该游戏的进一步逆向**：从 `sub_3535A8`（声音模块 init，312 字节服务器对象）
+   往上追它的**运行时调用者**（该模块 API 全部走 `0x7D28E0` 起的运行期导出表，
+   静态 xref 拿不到），并把 `sub_3538C0` 返回的服务器对象指针在内存里定位出来，
+   再对那个指针做读写断点，看它是 0 还是被写坏。
+
+### 40.5 已交付的可复用工具
+
+`SPU_IOSTAT`、`SPU_PUTHIST/GETHIST`、`PPU_PC_DUMP`（含 guest 栈回链 + SPU 上下文）、
+`SYSCALL_HIST` / `SYSCALL_TID`、`SYNC_STAT(_IN)`、`COND_CREATE_LOG`、
+`SPU_STOP_DUMP` / `SPU_STOP_EVENT` / `SPU_STOP_CONTINUE`、`SPU_MMIO_STAT`、`AUDIO_TAGDBG`、
+`FORCE_DELEGATE_SIGNAL`、`PS3_ICALL_GATE`（间接调用直方图，已把 dump 上限提到 8000）、
+`PPU_RWATCH`（guest 读断点）、`ID_TRACE_EA`、`ID_VM_DUMP_GATE`（整份内存快照）。
+
+以及一份 IDA 无头查询方法（第 30 节）与 9 份内存快照分析脚本留下的经验。
