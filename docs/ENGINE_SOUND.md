@@ -900,3 +900,38 @@ RPCS3 对照需要"整份内存快照"而该标题不支持存档；用 GDB 逐�
 2. 在 RPCS3 侧用断点定位 CRI 的 voice 结构（需要先知道它的 heap 基址，可用 `cellPadGetData`
    的缓冲 EA 反推，或对 `0x00ED5C08` 附近做小范围扫）；
 3. 放弃 RPCS3 对照，改为静态逆向（IDA 在 0x887468 / 0x8634A0 上做 xref）。
+
+---
+
+## 30. IDA 无头查询跑通了（关键工具链）
+
+这台机器上 `E:\IDA\ida-pro_94_x64win.exe` 的 CLI 是 9.4 的新式 `--` 语法，
+旧的 `-A -S` 直接被拒（弹窗：`Options start with a leading "--" prefix`）。
+**不要用 GUI exe 做批处理**，改用仓库里已有、基于 **idalib** 的工具：
+
+```bash
+cd /d/GitHub/InitialD
+export PYTHONPATH='C:\Program Files\IDA Professional 9.4\idalib\python'
+.venv/Scripts/python.exe tools/ida_query.py work/eboot_jp/EBOOT.elf     'xref 0x887468' 'dec 0x38FA98 60' 'dis 0x21490 20' 'callers 0x2AD80C'
+```
+
+- 已存在的数据库：`work/eboot_jp/EBOOT.elf.i64`（打开很快）；
+- 支持的查询：`str/xref/dec/dis/func/callers/name/mem/vt/vtbl`；
+- **坑 1**：`--no-analyze` 放在位置参数前会让 argparse 报 unrecognized arguments，别加；
+- **坑 2**：`str` 命令在这版 IDA 里崩（`ida_search.find_binary` 不存在），要查字符串改用
+  "先在内存 dump 里找 EA，再 `xref <EA>`"；
+- **坑 3**：这版 IDB 的数据段没有类型/offset，`xref` 对"仅被数据表指向的字符串"返回空
+  （例：`CUE:AE86` 在 0x706678，无 xref —— 引用它的是 0x887468 那张数据表，而那张表本身也没有 xref）。
+
+### 30.1 本轮 IDA 查证结果
+
+| 查询 | 结果 |
+|---|---|
+| `xref 0x887468`（SE 定义表） | no xrefs |
+| `xref 0x8634A0`（表之表） | no xrefs |
+| `xref 0x706678` / `0x706738` / `0x706838`（CUE: 名） | no xrefs |
+| 符号扫描（atom/cri/adx/sound/voice/synth） | **0 个符号**（ELF 被 strip）|
+
+⇒ 静态 xref 这条路在"数据表驱动"的代码上失效：表本身没人直接引用（可能由运行时构造或索引），
+字符串也只被表引用，而表没被 typed。要继续得换个入口（例如从 CRI 的线程体 0x395E18 往下
+`dec`，或从 `cellPadGetData` 那条已验证的调用链反推游戏主循环的模块结构）。
