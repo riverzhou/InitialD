@@ -4302,3 +4302,32 @@ Error(criAudio) = E08080900:Address of sound data from SPU is 0.       <-- 紧�
 
 ⇒ 剩下的唯一差异是：**CRI 期望某个字段在它检查时非 0，而那个字段既不是我们修过的参数，
 也不是任务写回的那块内存**。它具体是哪个字段，我在剩余轮数内没能定位。
+
+### 55.21 报错前后调用链的最后一段（给下一轮直接接手）
+
+IDA 给出的调用关系：
+
+```
+sub_3FCB68 (0x3FCB68..0x3FD004, 0x49C 字节)
+   ├─ 0x3FCC3C  memset 掉 0x00F60F00 那一块（我们观察到的那次 memset）
+   └─ 0x3FCD64  call sub_43D7F8   ← 这个函数创建两个 SE 解码任务
+         sub_43D7F8 (0x43D7F8..0x43DB68, 880 字节)
+            ├─ 0x43D50C  _cellSpursTaskAttributeInitialize
+            ├─ 0x43D70C  cellSpursCreateTaskWithAttribute  (任务 1)
+            └─ ...       (任务 2)
+```
+
+`sub_43D7F8` 返回后的 lift 代码（`0x3FCD68` 起）依次检查宿主对象 `r31` 的字段：
+
+```c
+ctx->gpr[0] = vm_read32(ctx->gpr[31] + 0x1C);   if (cr0) goto loc_003FCFE0;
+vm_write32(ctx->gpr[1] + 0x70, ctx->gpr[0]);
+ctx->gpr[0] = vm_read32(ctx->gpr[31] + 0x0C);   ...
+ctx->gpr[0] = vm_read32(ctx->gpr[31] + 0x30);   ...
+```
+
+⇒ **`E08080900` 的判据就在 `sub_43D7F8` 返回后的这一小段里**，
+它读 `r31+0x1C` / `r31+0x0C` / `r31+0x30`，而 `r31` 是 CRI 的那个任务宿主对象。
+
+下一轮/下一个人只需：在这三个偏移上各下一次**读监听**（或直接在 dump 里看它们的值），
+就能知道是哪一个为 0 —— 这是整条链上最后一个未测的点，而且地址已经确定。
