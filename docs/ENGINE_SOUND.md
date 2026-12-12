@@ -3568,3 +3568,34 @@ flag 0xF61200: events=0x0000 pending=0x0000 used=0x8000 waitmode=0x0000 dir=2 ad
 静态反汇编 **image 4 的任务主循环**（入口 `0x3050` 附近 —— 53.44 的注释提到 cri 任务的 bootstrap 在
 `func_00003040`，真正入口在 `0x3050`），看它在 WAIT_SIGNAL 醒来后读什么地址判断"有活干"，
 再回到 PPU 侧确认那个地址有没有被写。
+
+### 53.52 现在可以直接反汇编 **image 4**（CRI 的解码任务）了
+
+SPU 的 ELF 是 **ELF32**（`e_ident[4]=1`），之前按 ELF64 解析导致一个段都读不出来。
+按 ELF32 的头（`e_phoff@0x1C`、`e_phentsize@0x2A`、`e_phnum@0x2C`）重新解析
+`work/spu/images/spu_0004_at_0089A880.elf`：
+
+```
+seg type=1 off=0x100  vaddr=0x00080 filesz=0x36D0
+seg type=1 off=0x3800 vaddr=0x03780 filesz=0x50
+seg type=4 (note)     vaddr=0x00000
+```
+
+拼成 LS 镜像 `work/ls_img4.bin` 后即可用现成的 `work/spu_xref.py` 反汇编：
+
+```
+00003050:  080CE8C1  sf      $r65, $r81, $r51
+00003054:  3EC0053E  cwd     $r62, $r10, 0
+00003058:  B9B3A34F  shufb   $r77, $r70, $r78, $r79
+0000305C:  240004CD  stqd    $r77, 0x0($r9)
+```
+
+⇒ **`0x3050` 处是一段用 `lqx/stqx/shufb` 搬数据的初始化代码**，与 53.44 注释里
+"bootstrap 在 `func_00003040`、真正入口在 `0x3050`"对得上。
+
+### 53.53 下一轮
+
+沿着 `0x3050` 往下读，找到**任务判断"有没有活"**的那几行
+（典型的 SPU 任务库循环：读一个计数器/标志 → 没活就 `wrch $ch23` 之类进 WAIT_SIGNAL）。
+拿到它读的**确切 LS 地址**之后，回 PPU 侧确认：CRI 有没有往那个地址写过东西。
+这一步不需要任何运行时探针，纯静态 + 一次 dump 对照。
