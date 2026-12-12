@@ -935,3 +935,82 @@ export PYTHONPATH='C:\Program Files\IDA Professional 9.4\idalib\python'
 ⇒ 静态 xref 这条路在"数据表驱动"的代码上失效：表本身没人直接引用（可能由运行时构造或索引），
 字符串也只被表引用，而表没被 typed。要继续得换个入口（例如从 CRI 的线程体 0x395E18 往下
 `dec`，或从 `cellPadGetData` 那条已验证的调用链反推游戏主循环的模块结构）。
+
+---
+
+## 31. 第 57 轮：IDA 反编译 CRI 线程体（结构已清楚，卡点未破）
+
+工具：`tools/ida_query.py`（idalib 无头）+ 已存在的 `work/eboot_jp/EBOOT.elf.i64`。
+
+### 31.1 `cri_adxm_*` 线程体 = `sub_395E18(ctx)`
+
+```c
+*(ctx+0x20) = 1;                       // 状态
+while (*(ctx+0x30) != 0) {             // worker 回调
+    (*(ctx+0x30))(ctx, *(ctx+0x34));   // 干活
+    sub_395870(ctx);                   // 取锁
+    flags = *(ctx+0x24);
+    if (flags & 4) goto exit;
+    if (flags & 1) *(ctx+0x20) = 2;
+    if (flags & 2) *(ctx+0x20) = 1;
+    *(ctx+0x24) = 0;
+    sub_395898(ctx);                   // 放锁
+    if (*(ctx+0x20) != 2) continue;
+    if (*(ctx+0x28))                   // tick 回调
+        alive = ((*(ctx+0x28))(ctx, *(ctx+0x2C)) == 0);
+    ...
+}
+exit: *(...) = 3; return sub_6CF5A0(0);   // sub_6CF5A0 是 CRI 的 syscall 包装
+```
+
+实测各线程上下文（420 轮从内存 dump 里读到的）：
+
+| tid | 名称 | +0x28 (tick) | +0x30 (worker) |
+|---|---|---|---|
+| 13 | cri_adxm_vv_proc | OPD 0x858B58 → 0x38FA98 | **NULL** |
+| 14 | cri_adxm_vsync_proc | OPD 0x858BC0 → 0x390728 | OPD 0x858B40 → 0x38F9C0 |
+| 15 | cri_adxm_fs_proc | OPD 0x858BB8 → 0x390700 | 同上 |
+| 16 | cri_adxm_idle_proc | OPD 0x858BA8 → 0x390560 | 同上 |
+
+### 31.2 tick 回调 `sub_38FA98` 只是"定时器 + 信号"
+
+```c
+v0 = sub_38F5A8();        // 等到 deadline（内部 usleep 141）
+sub_38F3C8();             // sys_timer_usleep
+v2 = *(r2 - 13628);       // 全局对象
+++*(v2+0x14);
+sub_38FA58(v2+376);       // syscall 109 = cond_signal_all
+sub_38FA58(v2+396);
+sub_38FA58(v2+416);
+```
+
+⇒ `cri_adxm_vv_proc`（tid 13）**没有 worker**，它只是个定时器，靠三个条件变量去叫醒别人。
+真正干活的线程是 **`CriDelegatePs3ppu`（tid 19–22，入口 OPD 0x85FD70 → `sub_4376D0` → `sub_437530`）**。
+
+### 31.3 `sub_437530`：CRI 自己的"delegate"循环
+
+反编译可见它是基于 **CRI 自己的 syscall 包装 `linux_syscall(...)`** 的等待-分发循环：
+
+```c
+a1[15] = 1;
+while (1) {
+  linux_syscall(a1[7], ...);        // 等
+  if (ret == 0) break;              // 成功
+  ... sub_436B50 / sub_34F1B8 ...   // 超时/错误处理
+}
+linux_syscall(a1[9], 0, ...);
+...
+sub_436C80(a1, -1);                 // 处理
+```
+
+`a1[7]`/`a1[9]` 是 CRI 线程对象的字段，里面存的是 syscall 号与句柄；
+**这条链完全在 guest 代码里，我们只能看到它调了哪些 syscall**。
+
+### 31.4 结论 / 下一步
+
+CRI 的音频"谁干活"已经清楚了：**定时器(vv) → cond_signal_all → delegate 线程 → 通过
+CRI 自己的 syscall 包装去取数据**。要判断它为什么不出活，需要看 delegate 线程实际调的
+syscall 号与返回值 —— 这可以在移植版里对 `linux_syscall`（即 `sc` 指令分发）加一个
+"按 CRI 线程 tid 统计 syscall 号 + 返回值"的探针，比现在的全局直方图更精确。
+
+这是下一轮要做的：给 `lv2_try_syscall` 增加 `SYSCALL_BY_TID=1`，只统计 tid 19–22 的调用。
