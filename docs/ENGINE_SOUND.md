@@ -3049,3 +3049,38 @@ commit 时把 PAGE_GUARD 覆盖掉，而重新 arm 又发生在 commit 之前）
 `0x11000000` 块里的字段。下一轮把它整段反编译（764 字节），
 对照 `PS3_SCTRACE` 里它前后的 syscall，找出写 `0x2000` 的那条 store。
 这一次不再靠监听，而是**静态读代码 + 已知调用时刻**。
+
+### 53.16 两个"监听盲区"的机制终于查清了（这是本轮最大的收获）
+
+**盲区 A：guest store 默认是"内联"的，不经过 `vm_write*`**
+
+`ppu_recomp.h` 里有一套内存模型 `ppu_mm`（`ld_span`/`st_span`），lift 产物对一定范围内的
+访问**直接写 `vm_base`**，只在这些诊断被 arm 时才退回 out-of-line：
+
+```c
+extern "C" int vm_inline_st_ok = 0;   // 由 PPU_WVAL / PPU_WWATCH / PT 决定
+static const char* const svars[] = { "PPU_WVAL", "PPU_WWATCH", "PT", 0 };
+```
+
+也就是说：**只有在 arm 了 store 诊断时，guest store 才会走 `vm_write*`**；
+平时它们是内联的。这解释了为什么"什么都没看到"在很多轮里出现——
+但也意味着"arm 了就应该能看到"，所以 0x58000080 的空白仍然反常。
+
+**盲区 B：SPU 的 PUT 有**第二条**路径，完全不在 `spu_dma.h` 的监听里**
+
+```
+ps3recomp/runtime/spu/spu_raw.c:576:  else if (cmd & 0x20u) memcpy(vm_base + ea, ls, size);   /* PUT: LS -> EA */
+```
+
+`PS3RECOMP_SPU_PUT_WATCH` 只挂在 `spu_dma.h` 的 `mfc_do_transfer()` 上，
+**raw SPU 的 PUT（`spu_raw.c`）根本不经过它**。
+
+⇒ 音频端口缓冲（`0x58000000`，内容确实在变、且 `vm_write*` 侧看不到）最可能就是
+**由 raw SPU 的 PUT 写进去的**。这和 `CriSr`（我们一直以为是托管线程）可能实际以 raw 方式运行是一致的。
+
+### 53.17 下一轮（一步）
+
+把 `spu_raw.c:576` 那条 PUT 也接上同一个 watch（`PS3RECOMP_SPU_PUT_WATCH`），
+再测 `0x58000080` 和 `0x110000A8`。
+如果命中，就能同时拿到"谁在写音频端口"和"谁写那个 0x2000"的 **SPU 现场（spu_id / image / pc / lr）**。
+这也是第一次有可能把"音频数据到底谁产生"这件事钉死。
