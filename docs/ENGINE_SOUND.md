@@ -3853,3 +3853,44 @@ task 1 @0x11400130: args=00400001 00F61180 00F611FC 00F69080 elf=007A8100 ctx=0F
 
 把 `0xFEFD92C..0xFEFD950` 当作候选描述符，按 `{ctx EA, size, lsPattern}` 的形状逐一验证，
 找出真正的 `eaContext` / `sizeContext`。判据明确：**正确的 ctx 必须落在 CRI 堆（`0x10xxxxxx`/`0x11xxxxxx`），不是栈。**
+
+### 53.66 用 `SPURS_ATTR_REGS` 打出全部参数寄存器，**参数顺序确认错位**
+
+```
+attr regs r4=0x00000001 r5=0x00210001 r6=0x007A8100(eaElf)
+          r7=0x0FEFD940 r8=0x0FEFD950 r9=0x0003D400 r10=0x0000002E
+```
+
+`r9 = 0x3D400` **就是上下文大小**，而我们的 8 参数原型把 r8 当 sizeContext（得到栈地址
+`0x0FEFD950`）、把 r9 当 lsPattern（得到 `0x3D400`）。
+
+已按"值的形状"做判别并纠正（EA 不可能是 0x400..0x3D400 的尺寸）：
+
+```c
+if ((sizeContext < 0x400 || sizeContext > 0x100000) &&
+    lsp_v >= 0x400 && lsp_v <= 0x3D400) { sizeContext = lsp_v; lsPattern = 0; }
+```
+
+实测：
+
+```
+[cellSpurs] attr order fix: sizeContext 267376976 -> 250880 (was r8, now r9)
+[cellSpurs] attr regs … r8=0x0003D400 r9=0x00000000 …
+```
+
+**尺寸对了（250880 = 0x3D400），但行为仍然不变**：`ran非零=0 / ran零=5 / CRI错误=3`。
+
+### 53.67 两个真实差异已修，但都不是卡点 —— 到这里的确定结论
+
+| 改动 | 与参考实现的关系 | 实测影响 |
+|---|---|---|
+| `TI_CONTEXT |= alloc_ls_blocks`（按 RPCS3 公式）| 与 RPCS3 完全一致 | 无 |
+| `sizeContext` 取自 r9（0x3D400）| 修掉了参数错位 | 无 |
+
+⇒ 这两处**都应该保留**（它们确实是错的），但**SPURS 任务 0 ms 工作的问题另有原因**。
+
+结合 53.59（工作区 `0x11401980` 全 0、CRI 报错 425 次），现在的结论是：
+
+> **任务、参数、上下文、等待槽、LS 分配全部正确，但它读的那块工作区是空的。
+> 也就是说，"有没有活"取决于 PPU 侧 CRI 有没有把工作写进 `0x11401980`，
+> 而它没有写。**
