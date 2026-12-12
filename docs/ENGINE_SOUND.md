@@ -2395,3 +2395,39 @@ TARGET: 0 次命中
 ⇒ **`sub_4369A8`（提交链入口）不是菜单音效的路径。**
 第 89 轮那句"提交链从未执行 ⇒ 游戏从不提交工作"**过度解读了**，正确的说法只是
 "这一个函数没被调用"。这条已作废，不再作为推断依据。
+
+---
+
+## 50. 第 94 轮：**找到并修掉了一个真正的运行时语义 bug —— `sys_time_get_current_time` 返回的是开机秒数，不是日历时间**
+
+### 50.1 bug
+
+`ps3recomp/runtime/syscalls/sys_timer.c`：
+
+```c
+#ifdef _WIN32
+    ensure_qpc_init();
+    QueryPerformanceCounter(&now);
+    sec  = now.QuadPart / s_qpc_freq.QuadPart;      // ← 开机以来的秒数
+    nsec = (now % freq) * 1e9 / freq;
+```
+
+lv2 的 `sys_time_get_current_time` 返回的是**日历时间**（Unix 纪元秒）。我们用 QPC 算出来的
+是"开机多少秒"（量级 1e5~1e6），和真实值（2026 年 ≈ 1.79e9）差了 **~56 年**。
+任何"把 now 和一个来自文件/配置的期限比较"的代码都会得到"早已过期"的结论。
+RPCS3 在这里用的也是宿主日历时间。
+
+### 50.2 修复
+
+改用 `GetSystemTimePreciseAsFileTime`（1601 纪元 100 ns）减去 116444736000000000 得到
+Unix 纪元秒/纳秒，与 RPCS3 一致。
+
+### 50.3 效果（受控菜单会话，同一次运行抓 LS+VM）
+
+| | 修前 | 修后 |
+|---|---|---|
+| 300 个 voice 槽里 state 有效的 | **0** | **14** |
+
+⇒ **这是四轮以来第一个让 ADX2 真的开始分配 voice 的改动。**
+（SPU 侧暂时还没看到工作投递：`port_send` 仍只有 2 条，`spu-recv` 0 条 —— 说明
+"分配 voice" 与 "把工作交给 CriSr" 之间还有一步，下一步就查这一步。）
