@@ -3772,3 +3772,45 @@ SPU ELF 按 ELF32 解析、image 编号差一位等会误导结论的问题。
 它紧跟在 taskset 之后，说明是 CRI 在创建 taskset 时一并申请的工作区；
 下一轮查 CRI 里"sound data address"这个词的赋值点（E08080900 的判据就在它旁边），
 看它在什么条件下写成 0 / 不写。
+
+### 53.61 **找到一处确定的实现差异：`alloc_ls_blocks` 没有 OR 进 `TaskInfo.context`**
+
+RPCS3 的 `_spurs::create_task`（`cellSpurs.cpp:4114-4187`）：
+
+```c
+u32 alloc_ls_blocks = 0;
+...
+    alloc_ls_blocks = size > 0x3D400 ? 0x7A : ((size - 0x400) >> 11);
+...
+taskset->task_info[tmp_task_id].context_save_storage_and_alloc_ls_blocks =
+    (context.addr() | alloc_ls_blocks);
+```
+
+两点关键：
+
+1. **`size` 就是上下文保存区大小，公式里出现 `0x3D400` 上限** ——
+   而我们任务描述符里那个 `0003D400` **正是这个值**（53.59）；
+   `size = 0x3D400` ⇒ `alloc_ls_blocks = (0x3D400-0x400)>>11 = 0x7A`。
+2. `TaskInfo.context` 不是裸指针，而是 **`context_EA | alloc_ls_blocks`**。
+
+我们的 `spurs_taskset_add_task()`（`spurs_taskset.c`）：
+
+```c
+vm_write64(ti + TI_CONTEXT, context);      /* 低 7 位 = 0 —— 没有 alloc_ls_blocks */
+```
+
+⇒ **我们写进去的 `context` 少了 `0x7A` 那几位。** 而任务库正是靠这几位知道
+"这个任务的上下文保存区占用哪些 256 字节 LS 块"。
+
+### 53.62 下一轮（可执行）
+
+按 RPCS3 的公式补上：
+
+```
+alloc_ls_blocks = (size > 0x3D400) ? 0x7A : ((size - 0x400) >> 11)
+TI_CONTEXT      = context_ea | alloc_ls_blocks
+```
+
+`size` 的来源有两个可选：`attr->sizeContext`（现在是坏的栈地址）或
+游戏结构里的 `0x3D400`（已经观测到）。先把公式接上、`size` 用可用的那个，
+看任务是否开始真正工作（`ran=` 出现非零）——**这是第一次有一个"与已知正确实现逐字对照"的差异可以补。**
