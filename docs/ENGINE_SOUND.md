@@ -6177,3 +6177,40 @@ RPCS3 里菜单按键**有**音效（用户确认），说明零售版游戏在�
 在**游戏调用 CRI 的那一刻**抓现场：这需要知道游戏调的是哪个函数。
 可行的办法是从 CRI 的 SE 入口函数反查调用者（静态 xref），
 或者给 CRI 的 player 对象加写监听（现在页保护已修好）看有没有任何写入尝试。
+
+### 62.18 **重大更正：SE 请求确实在发生**（前面 62.12–62.15 的结论有误）
+
+`cellSpursEventFlagSet` 在 25 秒里被调 **114 次**（≈4.5 次/秒，与"连续按键时的音效频率"吻合）：
+
+```
+[cellSpurs] EventFlagSet 0x00F60F80 satisfies SPU task slot 0 (taskset=0x11400080 task=0)
+[cellSpurs] EventFlagSet 0x00F61200 satisfies SPU task slot 0 (taskset=0x11400080 task=1)
+```
+
+而 `cellSpurs.c:331-338` 在打印这句之后**紧接着就调用**
+`spu_taskset_signal_task(taskset_ea, taskId)` —— 所以 **114 次信号确实发出去了**。
+
+⇒ **CRI 的 SE 系统是活的**：它收到请求、更新状态、并通知 SPU。
+我之前因为"q=5 只轮询 1 次"而推断"SE 从未被请求"，**这个推断是错的**——
+`sub_374140` 只是 CRI 的一个分支，真正的请求走的是 EventFlag 路径。
+
+### 62.19 那么现在的链路是
+
+```
+游戏按键 → CRI 处理 SE 请求 → cellSpursEventFlagSet（114 次 / 25 s ≈ 4.5/s）
+   → spu_taskset_signal_task（同样 114 次）
+     → SPU 任务被唤醒（WAIT_SIGNAL 217 次 / 30 s ≈ 7/s）
+       → 任务渲染一个 16 ms 的块
+         → ??? 产出全是零（8 KB PUT srcNonZero=0，0x11401980 全零）
+```
+
+**断点就在"任务渲染"这一步**：它被唤醒了，也跑了 16 ms，但**写出去的数据是零**。
+
+### 62.20 下一步（最有价值）
+
+查 **SPU 任务在渲染时读到的输入**：SE 的音频数据从哪来？
+如果任务读到的源数据是零，那问题在 CRI 填数据的环节；
+如果源数据非零而输出是零，那问题在 SPU 的渲染代码/参数。
+
+做法：在任务被唤醒后，用 `SPU_TASK_LS_DUMP` 或对任务的输入缓冲区（`0x00F60F00` 一带）加写监听，
+确认 CRI 有没有把真实的音频数据放进去。
