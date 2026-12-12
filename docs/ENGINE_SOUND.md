@@ -1368,3 +1368,39 @@ stop 语义（halt/continue A/B 无效）、强踢 delegate（唤醒后仍无工
 `PPU_RWATCH`（guest 读断点）、`ID_TRACE_EA`、`ID_VM_DUMP_GATE`（整份内存快照）。
 
 以及一份 IDA 无头查询方法（第 30 节）与 9 份内存快照分析脚本留下的经验。
+
+---
+
+## 41. 第 66 轮：追"RPCS3 有两个 SPU 线程组"这条线索的结果
+
+对比 RPCS3 日志末尾的 guest 调用计数（同一会话）：
+
+| 调用 | RPCS3 | 移植版 |
+|---|---|---|
+| `sys_spu_thread_group_create` | 2 | 1 |
+| `sys_spu_thread_initialize` | 4 | 1 |
+| `sys_spu_thread_group_start` | 145 | 1 |
+| `sys_spu_thread_group_join` | 144 | 0 |
+
+于是给 `sys_spu_thread_group_create` 的 HLE 加了 `lr` 打印，确认我们的那一组来自 **lr=0x373154**
+（即 `sub_3722E8` 这条创建路径，创建的是 CriSr）。
+
+guest 里调用 syscall 170 的只有两个函数：`0x2C95B8` 和 `0x3722E8`。
+反编译 `0x2C95B8` 及其调用者后发现：
+
+- `sub_2C95B8` 由 `sub_2C3D00` 在 **`if (a4 != 0)`** 条件下调用；
+- `sub_2C3D00` 的调用者是 `sub_2C4104`，而它的调用点 **0x46EC9C 落在 0x46xxxx（Sofdec/视频）段**；
+- `sub_2C95B8` 内部还调用 `sub_4722E8`（同样在 0x47xxxx 段）。
+
+⇒ **缺掉的那个 SPU 线程组属于"视频解码"一侧，不是音频**，而且我们的移植版走的是另一条视频路径
+（画面/片头都正常），所以这条差异解释得通，**不是音效的根因**。
+
+### 41.1 更新后的判断
+
+音效缺口的证据链不变（cue 名/SE 表/声音 API OPD 全零读、delegate 永不唤醒、SPU 渲染器零 DMA），
+而"缺第二个 SPU 组"这条新线索已经排除。剩下的可行路径只有：
+
+1. CRI ADX2 的 cue 启动时序资料；
+2. 能在 SPU 侧观测的 RPCS3（看 CriSr 是否真的收到命令）；
+3. 继续深挖游戏侧"为什么声音模块 init 没被调用"——它的 API 走 0x7D28E0 起的运行期导出表，
+   静态 xref 拿不到，需要在运行时定位 `sub_3538C0` 返回的服务器对象指针后再下断点。
