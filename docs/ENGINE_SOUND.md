@@ -1984,3 +1984,17 @@ CRI-range indirect calls: 400000 (上限)   distinct targets: 24
 2. **换 HLE 语义对照**：BGM 能出声说明 cellAudio 的环形/心跳都对，那么 ADX2 SE 需要而 BGM 不需要的
    东西只有一类——**第二个输出端口或 ASR 的 bus 注册**。可以先把 `cellAudioPortOpen` 被调用几次、
    每次参数打出来（现在只有 port 0 一次），确认 ADX2 有没有试过开第二个端口。
+
+### 46.6 A/B 实测：`AUDIOOUT_CH=8` 无效（这条假设可以划掉）
+
+`cellAvconfExt.c` 里那句注释写着"游戏自带环绕混音器，可能在输出报立体声时拒绝启动 ADX2，
+AUDIOOUT_CH=6|8 让这个假设变成一次运行"——**之前没人真跑过**。本轮用受控实验跑了：
+
+| 配置 | 300 个 voice 槽里 state 有效的 | 含 44100.0f 的 |
+|---|---|---|
+| `AUDIOOUT_CH` 默认(2，立体声) | 0 | 0 |
+| `AUDIOOUT_CH=8`（7.1） | **0** | **0** |
+
+⇒ "ADX2 因为输出报立体声而拒绝启动"**不成立**，划掉。
+（顺带确认：`cellAudio` 的 port 是游戏自己用 `nChannel=8, nBlock=8` 开的，只开了一个，
+`PortOpen` 全日志仅一次 ⇒ "ADX2 想开第二个端口被拒"也不成立。）
