@@ -2057,3 +2057,21 @@ PS3_WRAP_RET=0x41DC0,0x442528
 
 ⇒ 现状合起来：delegate 线程在跑、停在 cond_wait；混音线程在跑；ADX2 的调用都返回成功；
 **但没有任何 cue 被真正 start 成 voice**。
+
+### 46.10 `SYNC_STAT=1`：cond_wait 信号机制本身是通的（但统计没打到 delegate）
+
+```
+[sync] cond_wait tid1=ok19/busy0/eperm0/other0 tid11=ok116/... tid14=ok275/...
+       tid15=ok274/... tid16=ok275/...
+[sync] cond_wait tid1=ok2/... tid11=ok2/... tid14=ok300/... tid15=ok303/... tid16=ok301/...
+```
+
+被 `cond_signal` 唤醒（ok）的线程每 5 s 约 300 次（≈60/s，像是帧同步）。**eperm/busy 全 0**
+⇒ `sys_cond_wait`/`signal` 这条实现本身没有问题。
+
+但统计只打前 5 个线程，delegate（创建日志里是 tid 19/20/21）**没被打印出来**，
+所以"delegate 到底有没有被 signal"仍然没有直接读数。下一轮把它改成"全部线程 / 或按 tid 过滤"
+就能一次问清（这是目标里那条老假设唯一还没被实测掉的部分）。
+
+顺带记下线程编号（本轮实测）：
+`tid17=_sys_mixerSurBusReq`、`tid18=_cellsurMixerMain`、`tid19/20/21(+1)=CriDelegatePs3ppu`（prio 800）。
