@@ -5348,3 +5348,47 @@ RPCS3 的 `sys_event_queue_create` 也是写 `idm::last_id<>()`（小整数）�
 找出"谁把 event queue/port 的 id 字段覆盖成 DMA 地址"：
 优先看 CRI 在拿到 id 之后是否把队列对象映射到某个 EA，再写回这两个槽位。
 现在工具已经可靠（页保护 + guard 栈 + `PS3_SCTRACE` + `PS3_WRAP_RET_LR`），这一步应当能做。
+
+### 59.5 **"看不见的写入"之谜解开：全部来自 HLE 的裸写**
+
+`sys_event.c:144`：
+
+```c
+static void write_be32(uint32_t addr, uint32_t val)
+{
+    uint32_t* p = (uint32_t*)vm_to_host(addr);   /* 裸主机指针 */
+    ...
+    *p = val;                                    /* 直接写，绕过 vm_write32 */
+}
+```
+
+**HLE 的系统调用层（以及 `vm_to_host` 的所有使用者）一直用裸主机写**，
+所以 `PPU_WWATCH`/`PPU_WVAL` 从来就看不见它们。这就是为什么：
+
+- `outer+0x60 = 0x2000` "没有写者"；
+- `p+0x3C = 3` "没有写者"；
+
+——它们都是 **HLE 写进去的**（`p+0x3C` 更是直接来自
+`sys_event_queue_create` 的 `write_be32(id_out_addr=0x1111B99C, queue_id=3)`）。
+
+**这是本次会话最重要的一条仪器学结论**：凡是要监听 guest 内存，必须同时覆盖
+`vm_write*`（lifted 代码）**和** `vm_to_host` 裸写（HLE）。之前的六类"排除"里，
+至少有两类是基于这个盲区得出的，应当作废。
+
+### 59.6 页保护的分辨率限制（也要记住）
+
+`ppu_guard_veh` 记录一次后会把页恢复可写让指令继续执行，下一次重 arm 在 ~50 ms 之后。
+⇒ **每个 arm 周期只抓得到第一笔写**。所以"页保护没抓到第三次写"不能作为"没写过"的证据。
+
+### 59.7 那么 descriptor 的差异到底是什么
+
+```
+p+0x3C  ours = 3 (queue_id，来自 sys_event_queue_create)
+        hw   = 0x8D00F100
+p+0x40  ours = 2 (port_id，来自 sys_event_port_create)
+        hw   = 0x0E00F000
+```
+
+两边都是"系统调用的输出槽"，但硬件里存的是 **EA 形态的值**。
+⇒ 下一步要查：RPCS3 里这两个槽位的值是谁写的（它的 `sys_event_queue_create` 用
+`idm::last_id<>()` 写小整数，所以**一定还有别的东西覆盖了它们**）。
