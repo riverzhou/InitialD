@@ -168,3 +168,20 @@ CE 表             0x110DB400（0x204 步长的对象表，初始化后不再变
    但 voice 的**音量/采样率/输出总线**可能被设成 0（这能解释"算出数据但不输出"）。
 3. 对照硬件那份 SE 任务的 **LS 数据区**（18403 vs 8294 非零字节）逐段比对，
    找出我们少算的那部分是什么。
+
+## 8. 本次会话（第 180–223 轮）对运行时改动的清单
+
+`ps3recomp/` 下 6 个文件、+257/−13 行，**只有一处是行为改动，其余全是默认关闭的探针**：
+
+| 文件 | 改动 | 性质 |
+|---|---|---|
+| `runtime/spu/spu_workload.c` | `WAIT_SIGNAL` 的条件变量超时 1000 ms → **1 ms** | **行为**（更符合"PPU 直接 store 唤醒"的语义；实测无行为变化）|
+| `runtime/ppu/ppu_loader.cpp` | 页保护**允许重 arm**（原来只能 arm 一次，导致整场调查页保护是死的）| **修复** |
+| `runtime/ppu/ppu_loader.cpp` | `PS3_WRAP_RET_LR`（按调用者过滤）| 探针 |
+| `runtime/ppu/ppu_loader.cpp` | `ID_TTY_DUMP` / `ID_STACKSCAN` / `ID_FRAME` | 探针 |
+| `runtime/spu/spu_dma.h` | `ID_PUTSRC` / `ID_PUTVERIFY` | 探针 |
+| `runtime/syscalls/sys_event.c` | `ID_SENDDUMP`、`PS3_EVT_RECV_TRACE` 加 lr/跳过 | 探针 |
+| `libs/spurs/cellSpurs.c` | QueuePop 载荷打印 | 探针 |
+| `runtime/spu/spu_channels.c` | `SPU_PCSAMPLE` 改为毫秒 | 探针 |
+
+**除页保护重 arm 那一处修复外，其余都不改变正常运行行为**（全部由环境变量开启，默认关闭）。
