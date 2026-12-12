@@ -1494,3 +1494,47 @@ CriSr 从"第一个 stop 就停死"变成"持续接收工作描述符并渲染"�
 `spu-recv` 在 30 秒里 0 次也说明：声音走的是"CriSr 收到事件 → 渲染 → stop-and-signal →
 PPU 事件 → 混音"，而四个 `CriDelegatePs3ppu` 的 cond(20–23) 至今没有 signal——
 它们不是音效的必要路径。
+
+### 42.6 第 73 轮：SPU 输入侧对照（最后的定位边界）
+
+用 `SPU_GETHIST` 看渲染器到底从哪些 guest 缓冲取数：
+
+```
+[getea] spu=0x2000 0x110D7E00 size=1200 srcNonZero=147   ← 配置块（非零，正常）
+[getea] spu=0x2000 0x11000480 size=96 srcNonZero=0       ← 15 个 voice 参数块
+[getea] spu=0x2000 0x11011880 size=96 srcNonZero=0
+[getea] spu=0x2000 0x11020A00 size=96 srcNonZero=0   ... 全部为 0
+```
+
+对照 RPCS3 两份转储：**"引擎在响"那份里，对应 voice 块（0x30C1B600 一族）同样是 nz=2≈全零**
+⇒ **voice 参数块全零是正常状态，不是缺数据的证据**。
+
+SPU 收到的事件内容（我们的 `spu-recv`）：
+
+```
+d = 0x1111BB00(全零) / 0x1111FC00(有内容: 指针 0x1111FBA8、0x1111FC90、len 0x0A2A) / 0x1111FD00(全零)
+```
+
+### 42.7 当前状态（可交付）
+
+| 项 | 状态 |
+|---|---|
+| 音乐（ADXT/BGM） | ✅ 正常（用户确认）|
+| CriSr SPU 渲染器 | ✅ 已修好：`spu-recv` 收到工作描述符、DMA 101 → 302/75 KB |
+| stop-and-signal → PPU 事件投递 | ✅ 默认开启，混音 RMS 0.0001 → 0.03–0.10 |
+| SE（含引擎、菜单音效） | ❌ 仍未进混音 |
+
+### 42.8 剩余断点（下一段工作的起点）
+
+SurMixer(`_cellsurMixerMain`, tid 18) 每块的间接调用目标里**没有任何 CRI 音频函数**
+（只有 CRI 的加解锁包装 `0x4365C0`/`0x436628`），说明 **SE 那一路 bus 在混音时贡献为 0**。
+
+`_cellsurMixerMain` 用的是 `*(toc-4884)` 指向的上下文；该地址在两份 RPCS3 转储与我们的
+内存里内容完全一致（说明那是个静态表，不是活的混音上下文），所以下一步应该从
+**混音循环里读 bus 数据源的那个字段**入手，而不是从这个全局。
+
+需要继续时，从这三条里挑一条：
+1. 反编译 `0x41EE9C` 里"遍历 bus 求和"的那段，找出 bus 数据源字段；
+2. 在 guest 里找 SurMixer 的 bus 注册函数（`_cellsurMixer*` 一族里设置回调的那个），
+   看 SE bus 的回调指针是不是空；
+3. 用 RPCS3 "引擎在响"那份转储的 `0x30C85000` 一带（RMS 0.08–0.33 的音频页）反查它的生产者。
