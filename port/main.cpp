@@ -1493,6 +1493,19 @@ int main(int argc, char** argv)
           fflush(stderr);
       } }
 
+    /* Is the lifted code's INLINE memory model still armed at this point?
+     * Every lifted function takes a snapshot of vm_inline_* at entry; an inline
+     * store never reaches the vm_write* helpers, so a watch armed afterwards is
+     * blind to it. Three values in the CRI descriptor (0x2000 / 3 / 2) appear
+     * with no observable writer -- if these are still 1 while PPU_WWATCH is
+     * set, every store in the call chain bypasses the watch and that explains
+     * all of them. */
+    { extern int vm_inline_ok, vm_inline_st_ok;
+      fprintf(stderr, "[inline] before entry: vm_inline_ok=%d vm_inline_st_ok=%d"
+              " (PPU_WWATCH=%s)%c",
+              vm_inline_ok, vm_inline_st_ok, getenv("PPU_WWATCH") ? "set" : "unset", 10);
+      fflush(stderr); }
+
     boot_mark("guest entry about to run");
     int rc = run_guest(entry, STACK_TOP);
     printf("\n[boot] ppu_run returned %d (entry function unwound)\n", rc);
