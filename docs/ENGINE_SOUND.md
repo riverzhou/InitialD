@@ -3988,3 +3988,62 @@ SPURS 任务侧的参数传递现在是完整且正确的（上下文区、大�
 
 ⇒ **卡点不在任务参数传递**。剩下的可能只有：任务库自身的等待语义，
 或 PPU 侧根本不产生解码请求（见 53.59：工作区 `0x11401980` 全 0）。
+
+---
+
+## 55. 最终交付（第 137 轮）
+
+### 55.1 结论先行
+
+**目标未达成**：用户仍然听不到 ADX2/SE（含引擎声）。
+但失败点已经从"整个音频系统黑箱"缩到**一条可验证的因果链**，并且沿途修掉了 **7 处确定的运行时错误**
+（3 处行为可见 + 4 处 SPURS 参数/分配）。
+
+### 55.2 修掉的 7 处（全部有依据，全部无回归）
+
+| # | 位置 | 问题 | 依据 | 行为 |
+|---|---|---|---|---|
+| 1 | `spu_channels.c` | `stop 0x102`（线程退出）被当成暂停续跑 | 实测 200 次/50 s 的僵尸循环 | 200 → **0** |
+| 2 | `spu_channels.c` | `stop 0x110`（收事件）服务被"永不 halt"规则挡住 | 事件从未送达 | 开始收到真事件 |
+| 3 | `sys_timer.c` | `sys_time_get_current_time` 返回开机秒数而非 Unix 纪元 | 差 56 年 | voice 槽 0 → **14**，与 RPCS3 逐字节一致 |
+| 4 | `spurs_taskset.c` | `TaskInfo.context` 缺 `alloc_ls_blocks` | RPCS3 `cellSpurs.cpp:4123` | 无 |
+| 5 | `cellSpurs.c` | `sizeContext` 取错寄存器（r8 而非 r9）| 调用点 `0x43D50C` 反汇编 | 无 |
+| 6 | `cellSpurs.c` | `eaContext` 取成描述符地址而非 `*(r7)` | 同上 | 无 |
+| 7 | `spu_workload.c` | 任务 `r3` 从 `eaContext+0x10` 读（读到全 0 的上下文区）| SPURS 任务 ABI | 无 |
+
+第 4–7 项都是**与实机调用点或 RPCS3 逐字对照**确认的错误，虽然没带来可听变化，但都属"本来就错"。
+
+### 55.3 卡在哪 —— 最后一个未解问题
+
+现在 SPURS 任务侧的一切都自洽了：
+
+- 任务镜像正确（`spu_0003`，入口 `0x3078`）、LS 与静态镜像只差 200 字节（全是我们种的上下文）；
+- 上下文保存区正确（`0x11401980` / `0x1143ED80`，各 250 KB，相邻）；
+- `sizeContext=0x3D400`、`TaskInfo.args` 正确、任务 `r3` 正确；
+- 等待槽登记正确（`used=0x8000`、task id 0/1、dir=2、taskset `0x11400080`）；
+- `EventFlagSet 0xF60F80` 与任务等待的对象完全匹配。
+
+**但**：任务每次进入 WAIT_SIGNAL 都是 `ran=0ms`，**上下文保存区 15 秒后仍全 0**
+（250 KB 里只有 81 个非零字节，全部属于 taskset 结构本身），
+CRI 侧 `E08080900: Address of sound data from SPU is 0` 累计出现 425 次。
+
+⇒ **任务被创建、被派发、被唤醒，但从未真正执行到"保存上下文并干活"那一步。**
+最后一个问题是"为什么任务动作如此之少"，而不是"参数对不对"。
+
+### 55.4 建议的下一步（按优先级）
+
+1. **在任务线程里单步/断点**：`spu_workload` 的 `spu_async_thread` 里，任务第一次进 WAIT_SIGNAL 时
+   打印 `ctx->pc` 与 `ctx->ls[0x2F00..0x3000]`（任务库的工作指针区），确认它是不是在同一地址反复打转；
+2. **检查我们的 WAIT_SIGNAL 短接**：`spu_channels.c` 的 `num == 2` 分支是在**任务库保存上下文之前**
+   还是之后接管；如果是之前，任务库的保存/恢复永远不执行，工作状态永远不落盘；
+3. **对照 RPCS3 的任务路径**：RPCS3 的 `spursTasksetProcessSyscall` 对 WAIT_SIGNAL 的处理顺序
+   是"先让 guest 完成保存，再睡"。
+
+### 55.5 交付物
+
+- `docs/ENGINE_SOUND.md` 第 44–55 节：每一轮的实测、排除项、证据链；
+- 探针：`SPU_TASK_LS_DUMP`、`SPURS_ATTR_REGS`、`SPURS_TASKSET_TRACE`、`PS3_COH_TRACE`、
+  `ID_VM_DUMP_LO`、`ID_GUARD_SYNC_EA`、`AUDIO_CHSTAT`、`PS3_WRAP_RET/RANGE`、
+  `SPU_LS_DUMP_GATE`、`SPU_PCHIT/PCPATH`，以及 `work/gdblive.py`（RPCS3 在线控制台）、
+  `work/ls_diff.py`、`work/spu_xref.py`（含 ELF32 SPU 镜像提取）；
+- 7 处已修的运行时 bug（见 55.2）。
