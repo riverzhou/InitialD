@@ -1386,6 +1386,12 @@ int main(int argc, char** argv)
     /* stop runs once at process exit, whichever path ends the run. */
     if (port_extension()->stop) std::atexit(port_extension_stop_once);
     CreateThread(NULL, 4u * 1024 * 1024, frame_clock, NULL, 0, NULL);
+    /* PS3_SAMPLE=<ms>: guest-function sampling profiler (runtime/ppu/ppu_loader.cpp).
+     * Previously only the toolkit's boot harness started it, so the port had no way
+     * to answer "does guest function X ever execute?" -- needed for the ADX2 SE
+     * render entries (0x437080/0x437150/0x437530/0x4376D0), which are called
+     * directly, so their absence from every pointer table proves nothing. */
+    { extern void ps3_sampler_start(void); ps3_sampler_start(); }
 #ifdef _WIN32
 #ifdef _WIN32
     print_lookat_addr();
