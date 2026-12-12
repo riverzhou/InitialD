@@ -1066,3 +1066,47 @@ if (m->owner_tid != ctx->thread_id || m->lock_count <= 0) { cond_unlock(c); retu
 下一轮：在 `sys_cond_wait` / `sys_mutex_trylock` 加**按 tid 的结果统计**
 （EPERM/EBUSY/OK 各多少），跑 30 秒；
 若 tid 19–22 的 cond_wait 全是 EPERM，就说明这里就是音频链断掉的地方。
+
+---
+
+## 33. 第 59 轮：**音频 delegate 在等 cond 20–23，而全游戏从不 signal 它们**
+
+新增探针（`SYNC_STAT=1` / `SYNC_STAT_IN=1`）打印 cond_wait / cond_signal 的 tid 与 id。
+
+### 33.1 delegate 四个线程各等一个专属 cond
+
+```
+[cond-in] tid=20 cond=21      [cond-in] tid=21 cond=22
+[cond-in] tid=22 cond=23      （tid=19 → cond=20，同一批）
+```
+
+而定时器线程 tid 13 每 5 秒 `cond_signal_all` 三次，叫醒的是 **13/14/15** 号 cond
+（对应 tid 14/15/16，60 次/秒）。
+
+### 33.2 全场 signal 过的 cond id 清单
+
+```
+id=2,3,4,5,11,13,14,15,16
+```
+
+**20 / 21 / 22 / 23 一次都没有。**
+
+⇒ 音频 delegate（`CriDelegatePs3ppu` ×4）从开机起就各自阻塞在自己的 cond 上，
+**从来没有任何人给它们派活**。它们不是坏了、不是死锁，是"没有工作可做"。
+
+### 33.3 所以整条链是
+
+> 定时器/同步/线程全部正常 → delegate 在等"有音频要处理"的信号 →
+> **游戏从来没有启动过任何 ADX2 cue** → 没有任何 voice → SPU 渲染器无事可做（stop 等待循环）→
+> 全部 SE（含引擎 ICS 合成）静音；音乐走 ADXT（PPU）所以正常。
+
+### 33.4 结论
+
+问题最终收敛成一句话：**"为什么游戏从不启动 cue"**。
+这已经不在 CRI 的音频线程/同步层，而在游戏自己的"播放音效"调用点。
+
+我们尝试过的进入方式（都没成功）：
+- 静态 xref（`xref 0x887468`/`0x8634A0`/`CUE:` 字符串）→ 全空（数据表未被 typed / 表本身没人引用）；
+- RPCS3 对照 → 该标题不能存档，GDB 逐块扫描 100 s/9 MB 且扫不到 ACB 副本；
+- 目前可用的下一步：在 IDA 里从**菜单输入处理**（已确认的 `sub_2AD80C` 读 pad 调用链）往下
+  反编译到"按键 → 播放音效"的分支——这是唯一还没试过的入口。
