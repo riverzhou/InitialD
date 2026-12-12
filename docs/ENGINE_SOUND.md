@@ -3116,3 +3116,39 @@ ps3recomp/runtime/spu/spu_raw.c:576:  else if (cmd & 0x20u) memcpy(vm_base + ea,
 
 下一轮先用 `PS3_SAMPLE` 拿一次菜单态的 guest 函数分布，重点看 tid=18（混音线程）那一栏
 在哪些函数上花时间 —— 这能指出"谁在产生 PCM"而不干扰它。
+
+### 53.20 SPU 线程启动参数拿到了（被动，从日志）
+
+```
+[SPU] thread_init group=0x1000 index=0 img=0x11000098 args=0x0FEFDEE0 -> tid=0x2000 entry=0x00000100
+[SPU] group_start id=0x1000 tid=0x2000 entry=0x00000100 args=0x0FEFDEE0
+      -> LIFTED SPU execution (image 1, r3=0x110D7E0000000000 r4=0x0000006400000000
+                                r5=0x0000000200000000 r6=0x1100008C00000000)
+```
+
+按 SPU 的 GPR 布局（word0 在最高 32 位），四个参数是：
+
+| 寄存器 | word0 | 含义（待确认）|
+|---|---|---|
+| r3 | `0x110D7E00` | CRI 堆里的 EA（参数/缓冲）|
+| r4 | `0x64` = 100 | 数量/容量？|
+| r5 | `2` | 通道数？|
+| r6 | `0x1100008C` | 另一个 EA |
+
+而 CriSr 的入口（`0x100`）第一件事就是把它们存起来：
+
+```
+0x114  shlqbyi r84, r3, 0
+0x120  ori     r81, r4, 0
+0x130  ori     r82, r5, 0
+0x138  ori     r83, r6, 0
+```
+
+然后从 LS `0x23CB4` 读一个 word 与 `-1` 比较（`lqd r7, 0x23CB4(r80)` → `ceqi r2, r9, -1`）。
+
+### 53.21 下一轮
+
+把 `0x23CB4` 这个字在**我们**和 **RPCS3** 的 CriSr dump 里对比（两边 LS 都有），
+再顺着 `r81/r82/r83` 在入口函数里的使用位置反推它们的语义。
+如果 r4=100 / r5=2 在 RPCS3 侧是别的值，那"初始化参数不对"这条就第一次有了**直接证据**，
+而不是靠间接的 `+0x60` 推测。
