@@ -3599,3 +3599,41 @@ seg type=4 (note)     vaddr=0x00000
 （典型的 SPU 任务库循环：读一个计数器/标志 → 没活就 `wrch $ch23` 之类进 WAIT_SIGNAL）。
 拿到它读的**确切 LS 地址**之后，回 PPU 侧确认：CRI 有没有往那个地址写过东西。
 这一步不需要任何运行时探针，纯静态 + 一次 dump 对照。
+
+### 53.54 三处修正 + 一个新探针（本轮净收益）
+
+**① image 编号差一位**：日志里的 `image=4` 对应 **`spu_0003_at_00798100.elf`**（第 4 个文件），
+不是我先前用的 `spu_0004_at_0089A880.elf`（第 5 个）。用任务 LS 与该镜像比对得 **99.9%** 一致，确认。
+之前 53.52 拿错了 ELF，已重建 `work/ls_img4.bin`：
+
+```
+spu_0003 的段: vaddr=0x03000 filesz=0x26A90  (代码全在 0x3000 以上)
+              vaddr=0x29B00 filesz=0x310
+              e_entry = 0x03078
+```
+
+**② 新探针 `SPU_TASK_LS_DUMP=<dir>`**：SPURS 任务跑在宿主线程上，
+原来的 `SPU_LS_DUMP` 只遍历真实 SPU 线程，**看不到它们**；RPCS3 那边却每个 SPU 线程都有一份 LS。
+现在任务第一次进 WAIT_SIGNAL 时会把整个 256 KB LS 写出来：
+
+```
+[taskls] wrote …\task_img3_0.bin (pc=0x00A70)
+[taskls] wrote …\task_img4_0.bin (pc=0x00A70)
+```
+
+**③ 任务 PC=0xA70 不是 bug**：`spurs_pm.c` 里写着
+
+```
+LS_BE32(STC_SYSCALL_ADDR, CELL_SPURS_TASKSET_PM_SYSCALL_ADDR);   // = 0xA70
+```
+
+—— 那是**任务库约定的 syscall 跳板地址**，我们的运行时在那里拦截并 HLE。
+所以"PC 落在全零区所以执行 0"这个猜测**不成立**，在花一轮去查之前先否掉了。
+
+同时确认一个**好消息**：任务 LS 与镜像 99.9% 相同 ⇒ **镜像加载是对的**，不是加载错文件。
+
+### 53.55 下一轮
+
+任务确实在跑自己的代码、也确实到了 syscall 跳板。剩下的问题是
+"它检查了什么、为什么认为没活"。现在手上有 `task_img4_0.bin`（任务停下时的完整 LS），
+可以**静态对着它**读任务库的判据字段，而不是靠猜。
