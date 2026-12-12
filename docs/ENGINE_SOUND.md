@@ -4405,3 +4405,34 @@ ctx->gpr[0] = vm_read32(ctx->gpr[31] + 0x30);   ...
 
 **未完成的一件事**：定位 CRI 在 `sub_43D7F8` 返回后到底读哪个字段发现"声音数据地址 = 0"。
 三个候选地址的读监听全 0 命中，`r31` 线索已被否证。
+
+### 57.1 借 RPCS3 的新一轮开始（用户配合）
+
+用户愿意配合 RPCS3 试验。第一轮尝试（Interpreter + GDB 在 `0x3FCD68` 下断点）**失败且把 RPCS3 弄卡死**：
+我们的 `dump` 命令用 `0x03` 中断虚拟机，读取失败后没能恢复，RPCS3 停在暂停态。
+已清理进程、把 PPU 解码器切回 LLVM、改用 RPCS3 自带的
+**Tools → Dump Guest Memory**（不经过 GDB）来取数据。
+
+**同时有一个立刻可用的发现**：RPCS3 那份**比赛态** dump（`060654`）的 manifest 里
+四颗 SPU 的 pc 是：
+
+```
+0x12958   ← CriSr（在跑！不是待命）
+0x00CC4   ×2   （SPURS kernel 空闲循环）
+0x029F0
+```
+
+对比我们已知的：**菜单态**两边 CriSr 都停在 `0x21494`（`stop 0x110`）。
+**比赛态 RPCS3 的 CriSr 在 `0x12958` 执行** —— 如果我们比赛态也是 0x21494，
+那就是一个非常具体的差异（渲染器该跑的时候没跑）。这条下一轮可立即验证。
+
+### 57.2 工具：`work/diff_race.py`
+
+把一份 RPCS3 dump 和我们的 dump 自动对齐并列出最大差异段（含"我们全 0 / 对方非 0"标记），
+对齐用堆首 16 KB 一致率扫 delta（实测比赛 dump 的 delta = `0x1FC1B1E0`，窗口内 94.7% 一致）。
+
+用法：
+
+```
+python work/diff_race.py <RPCS3_dump_dir> work/vmrace2/vm_00.bin
+```
