@@ -2178,3 +2178,43 @@ sub_436318  <- 8 个调用点，全部在 0x35xxxx
    （帧率级 = 60/s 量级；音效请求 = 事件级，与光标移动次数同步）；
 3. 建议做法：在受控会话里**只动 6 次光标**，把 0x29Bxxx–0x2A1xxx 的函数按"被调用次数"排序，
    找**恰好 6 次（或 6 的倍数）**的那些 —— 那就是"光标音效请求"的入口，然后反编译它看它被什么条件挡住。
+
+### 47.5 实测表格：游戏声音管理器（0x29B000–0x2A2000）的间接调用计数
+
+受控会话（进菜单 + 10 次光标下移，约 15 s）下 `PS3_ICALL_GATE` 的结果，按次数升序：
+
+```
+0029B0DC  calls=1      ret0=0    tid=1     0029B9F4  calls=1    ret0=0   tid=1
+0029D854  calls=1      ret0=1    tid=1     0029C64C  calls=1    ret0=0   tid=1
+0029C218  calls=1      ret0=0    tid=1     002A0CC8  calls=1    ret0=1   tid=1
+0029B270  calls=1      ret0=0    tid=1
+0029B938  calls=3      ret0=3    tid=24   ← 唯一在 tid=24 上出现的
+0029B140  calls=17     ret0=0    tid=1
+0029B42C  calls=17     ret0=0    tid=1
+002A0D50  calls=19     ret0=19   tid=1    ← 19 次全部返回 0
+002A0E08  calls=19     ret0=19   tid=1
+0029BE34  calls=22     ret0=0    tid=1
+0029D628  calls=245    ret0=0    tid=1
+002A1854  calls=248    ret0=0    tid=1
+002A0EC4  calls=249    ret0=0    tid=1
+0029E158  calls=364    ret0=0    tid=1
+0029D630  calls=3635   ret0=0    tid=1
+002A0500  calls=5917   ret0=2663 tid=1
+002A05A8  calls=11313  ret0=683  tid=1
+0029D63C  calls=15514  ret0=0    tid=1
+0029DC74  calls=16769  ret0=0    tid=1
+0029D634  calls=17625  ret0=0    tid=1
+0029DC04  calls=32160  ret0=4413 tid=1
+0029EA70  calls=37239  ret0=0    tid=1
+0029CEAC  calls=37424  ret0=0    tid=1
+0029D19C  calls=37424  ret0=1    tid=1
+0029C6B8  calls=153578 ret0=0    tid=1
+0029C81C  calls=156218 ret0=156218 tid=1  ← 恒返 0
+002A1FE0  calls=182368 ret0=0    tid=1
+```
+
+**下一轮就从这张表里挑目标**：
+- 次数在 **10–25** 区间的最可疑（10 次光标移动 = 10 次"光标音效请求"，加上少量帧级调用）：
+  `0x29B140`/`0x29B42C`(17)、`0x2A0D50`/`0x2A0E08`(19)、`0x29BE34`(22)；
+- 用 `PS3_WRAP_RET` 包这五个，看它们的**参数（cue id）和返回值**，
+  再反编译其中一个，找"为什么它没走到 `sub_4369A8` 的提交链"。
