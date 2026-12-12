@@ -2309,3 +2309,72 @@ fn=0029B42C arg=100D5830/0FEFE200/100D5850 ret=00000001   ← 返回 1（成功�
 它不会出现在这张表里。要封死这个口子，下一步得用 `PS3_WRAP_RET` 直接包"按下 DOWN 那一帧
 唯一产生的那些 `bl` 目标"——但 16 个槽位不够，需要把 wrapper 扩到可配置数量，
 或者用 `PS3_CALLTRACE_LR` 以调用点为中心采集。
+
+---
+
+## 49. 第 93 轮：RPCS3 断点的真实门槛 + 我们这边"CRI worker 层 94 个函数从未执行"
+
+### 49.1 RPCS3 的软件断点只在解释器下存在（重要坑）
+
+`rpcs3/Emu/Cell/PPUThread.cpp:1251`：
+
+```cpp
+extern bool ppu_breakpoint(u32 addr, bool is_adding)
+{
+    if (addr % 4 || !vm::check_addr(addr, vm::page_executable) ||
+        g_cfg.core.ppu_decoder == ppu_decoder_type::llvm)
+    {
+        return false;          // LLVM 重编译下直接返回 false
+    }
+```
+
+而 `gdb_thread::cmd_set_breakpoint()` 无论 `ppu_breakpoint` 成功与否**都回 `OK`** ——
+所以 `Z0` 得到 `OK` 完全不代表断点装上了。必须先��� `PPU Decoder: Interpreter (static)`。
+
+### 49.2 换成解释器后：还是不能轻信"S05"
+
+换解释器后 `Z0 control 0x4365C0 -> OK`，接着收到 `S05`，但读到的 `pc=0x0067C278`
+**不是 0x4365C0**。`cmd_vcont` 的结构是"continue → `wait_with_interrupts()` → 停下 → 回 S05"，
+而 `wait_with_interrupts()` 也会被我们之前发的 `0x03`（中断）唤醒 —— 所以那个 S05 很可能是
+**中断的迟到回包**，而不是断点命中。
+
+⇒ 因此"在菜单里按方向键、`0x4369A8` 没有命中"这条**不能作为证据**（用户确实在菜单里按了），
+下一轮必须先用一个"每秒执行数百次"的地址（如 `0x4365C0`）验证 `pc` 与断点地址一致，再谈别的。
+
+另外：**RPCS3 在弹出系统对话框时会暂停模拟**，片头那个"请按 START 继续"就是
+`cellMsgDialogOpen2`（`本ゲームはオートセーブ…`），不是游戏卡住。
+
+### 49.3 顺带发现的一处真实差异（先记录，未必与音频相关）
+
+同一时刻抓 `0xB2D000+0x8000`（游戏堆）对比：
+
+```
+0x00B2D3A0  ours 全 0                       rpcs3 49434F4E 302E504E 47 = "ICON0.PNG"
+0x00B2D3D0  ours 全 0                       rpcs3 "PIC1.PNG"
+0x00B2D410  ours 全 0                       rpcs3 "SYS-DATA"
+0x00B2D440  ours 100CB6D0 ...               rpcs3 300CB6D0 ...
+```
+
+RPCS3 的存档文件清单（`cellSaveData` 枚举结果）是填好的，我们这边这块是 0；
+指针差在最高位（`0x1xxxxxxx` vs `0x3xxxxxxx`）是两边分配器不同的正常现象。
+**存档枚举差异本身和音频没有明显关系**，但它是"同一地址区间内容不同"的第一个实例，
+说明这类逐地址对照是可行的（下一步可以照这个办法对照音频相关的对象）。
+
+### 49.4 我们这边的硬读数：CRI worker 层（0x436000–0x438000）96 个函数只有 2 个执行过
+
+新探针 `PS3_WRAP_RANGE=lo:hi`（入口计数，永不返回的函数也算）跑受控菜单会话 + 6 次光标：
+
+```
+[ppu] PS3_WRAP_RANGE: counting 96 functions in 0x00436000-0x00438000
+[wrap-range] 004365C0=31144     ← 加锁包装
+[wrap-range] 00436628=31144     ← 解锁包装
+（其余 94 个函数一条记录都没有）
+```
+
+**94 个函数里包括 `0x4369A8`（提交链入口）和整个 `0x437xxx`（delegate 那一层）。**
+这是我们自己端口内的逐函数读数，不依赖 RPCS3 —— 也就是说：
+
+> 我们的端口里，CRI 的 worker/delegate 层从未被进入，只有它的加解锁包装在跑。
+
+下一轮要做的是把 RPCS3 侧用**可信的断点**（先验证 pc）测同一批地址，才能判定
+"是游戏不叫它"还是"我们让它叫不动"。
