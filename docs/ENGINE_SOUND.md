@@ -5938,3 +5938,36 @@ SE 从未被请求  →  CRI 没有 voice  →  CriSr 常驻空闲（pc 0x21490�
 
 从**游戏侧**找线索：搜索 EBOOT 里与 SE 相关的字符串（cue 名、"se_" 之类），
 反查引用它们的代码，找到"按键 → 播放 SE"的调用点，再确认那条路径为什么没走。
+
+### 61.23 **新的定量异常：CriSr 每秒只被派发 8 次**（渲染需要每块一次）
+
+30 秒运行里 image 4 的派发次数：
+
+```
+[spu_workload] dispatch HIT (async) … image=4 -> spawning thread   共 249 次 / 30 s ≈ 8.3 次/秒
+```
+
+而音频块是 60 Hz（甚至 187 Hz）——**渲染器每秒应当被唤醒 60~187 次**。
+8 次/秒说明 **CriSr 大部分时间在睡，没人按块唤醒它**。
+
+这直接解释了：
+- 没有 PCM（61.22 的 `0x11401980` 全零 vs 硬件的波形数据）；
+- 没有大块 PUT；
+- 邮箱里只有 0 和偶然的地址。
+
+### 61.24 相关线索：SE 的 taskset **没有 LF 队列**
+
+```
+[cellSpurs] _LFQueueInitialize(owner=0x1147C380 q=0x100D4D00 …)   ← 只有 image 3 的 taskset
+[cellSpurs] LFQueueAttachLv2EventQueue(q=0x100D4D00)
+```
+
+SE 的 taskset 是 `0x11400080`，**日志里没有任何为它初始化 LF 队列的记录**。
+如果 CRI 靠 LF 队列按块唤醒 CriSr，那这条通道就是缺的。
+
+### 61.25 下一轮（明确）
+
+1. 先确认 **CRI 的按块唤醒机制**是什么：是 LF 队列推送、事件端口 send、还是直接写 SPU 的等待对象；
+2. 用页保护/写监听盯住 **CriSr 的等待对象地址**（taskset 的 signalled/waiting 位，`0x11400080+0x40/0x50`），
+   看每块有没有被写；
+3. 若确实没人写 → 定位 CRI 里本该写它的那句（大概率在 `sub_374140` 的某个分支里）。
