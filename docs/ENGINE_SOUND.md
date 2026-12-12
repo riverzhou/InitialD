@@ -1998,3 +1998,24 @@ AUDIOOUT_CH=6|8 让这个假设变成一次运行"——**之前没人真跑过*
 ⇒ "ADX2 因为输出报立体声而拒绝启动"**不成立**，划掉。
 （顺带确认：`cellAudio` 的 port 是游戏自己用 `nChannel=8, nBlock=8` 开的，只开了一个，
 `PortOpen` 全日志仅一次 ⇒ "ADX2 想开第二个端口被拒"也不成立。）
+
+### 46.7 新工具 `PS3_WRAP_RET`：终于能看**直接调用**的返回值了
+
+这是本轮真正的产出，解决 46.3 那个死胡同。
+
+`ppu_recomp_register()` 建的是**运行时**的 guest 地址 → 宿主函数映射表；在它后面把某个地址
+重新注册成一层 wrapper，就能在调用返回后读到 `ctx->gpr[3]`。**不需要改 `work/recompiled/**`**
+（那条红线没碰），只改运行时的表。
+
+```
+PS3_WRAP_RET=0x41DC0,0x442528
+[ppu] PS3_WRAP_RET: wrapping func_00041DC0 (ret logged)
+[ppu] PS3_WRAP_RET: wrapping func_00442528 (ret logged)
+[wrap-ret] fn=00442528 ret=00000001 tid=1     ← 能读到返回值了
+```
+
+最多 16 个地址（模板生成 16 个不同 wrapper，绕开"一个 wrapper 不知道该代理谁"的问题），
+每个函数最多打 200 行。冒烟测试通过（上面 0x442528 的 1/6/0xF 就是它的返回掩码）。
+
+**用法**：把 ADX2 那几个"start/attach/create"的地址填进去，跑一次菜单会话，
+直接看哪一个返回了 `0x80xxxxxx` 或 `-1`。这就是 45.4/46.5 缺的那只眼睛。
