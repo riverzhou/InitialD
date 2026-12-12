@@ -1569,3 +1569,70 @@ RPCS3 现场，纯静态推理已经走到尽头。
 
 `SPU_INTERP_IMAGE=<n>`：让指定 image 走解释器而非 lifted 代码（默认关）。用于 A/B 验证
 "lifted 的 stop 返回语义 vs 解释器的 PC+4 续跑语义"，本轮实测解释器并不会更好（img1 DMA 101 vs 301）。
+
+---
+
+## 43. 第 83–85 轮：用 RPCS3 的 GDB Server 拿到 PPU 现场，SPU 侧对比到"路径分岔"
+
+### 43.1 方法（不需要 debug 版 RPCS3）
+
+RPCS3 的 `Miscellaneous → GDB Server`（默认 `127.0.0.1:2345`）支持：
+`qfThreadInfo` 列 PPU 线程、`Hg<id>` 选线程、`p<reg>` / `g` 读寄存器。
+寄存器映射见 `rpcs3/Emu/GDB.cpp get_reg`：**reg 64 = CIA(PC)、reg 67 = LR、reg 1 = R1**。
+
+工具：`work/rspd.py`（常驻桥接，必须保持连接——RPCS3 把客户端断连当作致命错误）+ 新增的
+`q <payload>` 原样转发命令（**必须先 stop 再发**，否则服务器不答，且会卡死桥接）。
+
+**踩过的坑**：一次 `q qfThreadInfo` 在 running 状态下发出，桥接阻塞；随后强杀客户端导致 RPCS3 崩溃。
+正确姿势：`q` 命令内部先 `r.stop()`，读完自动 `cont`。
+
+### 43.2 RPCS3 现场（比赛进行中，28 个 PPU 线程）
+
+```
+tid 0x1000016-19  pc=0x4375E4   ← CriDelegatePs3ppu ×4，停在 sys_cond_wait 的 sc 上
+tid 0x1000015     pc=0x41F23C   ← _cellsurMixerMain
+tid 0x1000014     pc=0x41BEA4   ← _sys_mixerSurBusReq
+tid 0x1000003-07  pc=0x425F38   ← SurMixer 总线线程
+tid 0x1000010     pc=0x38F3D4   ← CRI 定时器
+tid 0x1000011-13  pc=0x38F960   ← CRI 工作线程
+```
+
+与我们端口同刻的 `[pc]` 快照对比：**线程分布几乎一一对应，四个 delegate 也都在 cond_wait**。
+⇒ "RPCS3 的 delegate 在干活、我们的在等" 这个假设**排除**。
+
+### 43.3 真正分岔在 SPU 渲染器
+
+| | RPCS3（引擎在响） | 我们 |
+|---|---|---|
+| CriSr PC | **0x12958** —— `shufb` 字节交换 + 写回的**拷贝循环** | **0x213AC**，status=2 |
+
+我们那条链：
+
+```
+… → 0x21390 → call 0x22120 → (间接调 LS[0x23E10]=0x22140) → 0x22138
+     → 0x213A0 → 0x213AC → stop_code=0x102(SYS_SPU_THREAD_STOP_THREAD_EXIT) → 线程退出
+```
+
+即：**我们的渲染器认为任务完成、自我退出**；RPCS3 的一直在 0x12958 里搬运数据。
+
+`LS[0x23E58]`（回调返回地址槽）三方对比：
+
+```
+ours=0x11960    RPCS3(静音)=0x124E8    RPCS3(引擎响)=0x125C0
+```
+
+⇒ 我们的 SPU 停在 SPU 程序里一个**完全不同的位置**（0x11960 那一片），而不是 0x124E8/0x125C0
+（它们紧挨着 RPCS3 正在跑的 0x12958 拷贝循环）。
+
+另外：回调 `0x22140` 在 lifted 代码里**没有对应函数**，走的是解释器路径。
+
+### 43.4 本轮唯一的代码修复
+
+`spu_stop` 的 stop-event 投递原先要求 `status == RUNNING`，但 **lifted 调用点先把 status 写成
+STOPPED 再调 spu_stop**，所以 stop 事件从来没投递过。已改为按 `stop_code` 每 SPU 边沿触发。
+
+### 43.5 下一步（新任务起点）
+
+逐指令对比 SPU 侧 0x21390 分支前的判定（MFC tag status / LS 状态），目标是把我们这条
+"→ 0x22140 → 退出" 的路径换成 RPCS3 的 "→ 0x124E8 → 0x12958 拷贝"。
+这需要 SPU 级的单步/状态对比，建议作为独立任务做，别和本长会话混在一起。
