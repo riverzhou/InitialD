@@ -1404,3 +1404,75 @@ guest 里调用 syscall 170 的只有两个函数：`0x2C95B8` 和 `0x3722E8`。
 2. 能在 SPU 侧观测的 RPCS3（看 CriSr 是否真的收到命令）；
 3. 继续深挖游戏侧"为什么声音模块 init 没被调用"——它的 API 走 0x7D28E0 起的运行期导出表，
    静态 xref 拿不到，需要在运行时定位 `sub_3538C0` 返回的服务器对象指针后再下断点。
+
+---
+
+## 42. 第 66 轮：**根因找到并修复** —— `stop 0x110`(receive_event) 服务缺失
+
+### 42.1 定位过程（用 RPCS3 的两份 guest 内存转储 + RPCS3 源码）
+
+用户用 RPCS3 的 `Utilities -> Dump Guest Memory` 导出了两份完整 guest 内存（4 GB 稀疏镜像 +
+每个 SPU 的 256 KB 本地存储 + manifest 里带**每个 SPU 线程的 PC**）：
+
+| 转储 | 场景 | CriSr 线程 PC |
+|---|---|---|
+| 05:50 | 静音（菜单） | **0x21494** |
+| 06:06 | 比赛中、引擎在响 | **0x12958** |
+
+两份转储之间**只有 CriSr 的本地存储变了**（4110 个 word），三个 CellSpursKernel 一字未变
+⇒ 音效确实由 CriSr 这一个 SPU 线程渲染。
+
+RPCS3 源码给出 stop 的语义（`SPUThread.cpp stop_and_signal`）：
+
+```c
+if (get_type() >= spu_type::raw) { ...halt... }      // 裸 SPU 才真停
+// 托管线程继续，按 code 做"服务调用"：
+case SYS_SPU_THREAD_STOP_RECEIVE_EVENT:              // = 0x0110
+    ch_out_mbox.try_read(spuq);                      // 从出站邮箱取 SPU 队列号
+    ...等该队列的事件...
+    把 {CELL_OK, d1, d2, d3} 塞进入站邮箱
+```
+
+即 CRI 渲染器的循环是：
+
+```
+写 SPUQ 到 outbox → stop 0x110(=receive_event) → lv2 阻塞等事件
+   → 事件到达 → 4 个值进 inbox → SPU 从 0x21494 继续 → 渲染
+```
+
+**我们移植版这两处都是空的**：
+
+- `lv2_register.c`: `SYS_SPU_THREAD_BIND_QUEUE(193)` / `UNBIND(194)` 注册到
+  `sys_spu_thread_stub`——只 `return 0`，绑定关系直接丢掉；
+- `spu_interp.c` 里的 `stop 0x110` 服务只存在于**解释器路径**，而 CriSr 跑的是 **lifted** 代码。
+
+### 42.2 修复
+
+1. `sys_event.c`：新增 SPU 队列绑定表（`spuq -> lv2 event queue`）与非阻塞取事件
+   `spu_qbind_add/del/lookup/try_pop`；
+2. `lv2_register.c`：193/194 换成真实现。**注意 ABI 顺序**：RPCS3 是
+   `(id, spuq /*queue id*/, spuq_num /*SPU 队列号*/)`，最初按 (id, spuq, queue) 解会得到
+   "queue=0"；
+3. `spu_channels.c` `spu_stop()`：实现 `0x110`/`0x111` 服务——从 outbox 取 SPUQ、查绑定、
+   等事件（无事件则阻塞，最多 20 s 兜底）、把 `{CELL_OK,d1,d2,d3}` 写进 `ctx->rcv_evt`
+   供 `spu_rdch(RdInMbox)` 读取，并保持 RUNNING 让 lifted 代码继续；
+4. 同处修正 outbound mailbox 的停顿条件（`ls == ls_store` 才是托管线程，之前判反了）。
+
+### 42.3 效果（实测）
+
+```
+[spu-qbind] bind spu=0x2000 spuq=0x0 -> queue=3
+[spu-qbind] bind spu=0x2000 spuq=0x1 -> queue=4
+[spu-recv]  img=1 spu=2000 spuq=0x0 q=3 got=1 d=0x1111BB00/0x1111FC00/0x1111FD00
+[iostat]   img1 get=101 -> 302, put=307, bytes=20404 -> 75308
+[trace-ea] 0x58000000: 3DA25001 BCE9FFFD BC378000 ...   ← cellAudio 环里出现 PCM 浮点样本
+```
+
+CriSr 从"第一个 stop 就停死"变成"持续接收工作描述符并渲染"，音频环从全零变成有声数据。
+
+### 42.4 备注
+
+- 改动在 `ps3recomp/`（上游独立仓库，被 `.gitignore` 忽略），未提交到本仓库；
+  本文件即为改动记录。文件清单：`runtime/syscalls/sys_event.c`、
+  `runtime/syscalls/lv2_register.c`、`runtime/spu/spu_channels.c`。
+- RPCS3 的 `config.yml` 里开了 `Log: sys_spu: Trace`（备份 `config.yml.bak2`）。
