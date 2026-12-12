@@ -1060,11 +1060,13 @@ static DWORD WINAPI cam_scan_thread(LPVOID)
     const char* gate = getenv("ID_CAM_SCAN_GATE");
     if (!gate) return 0;
     for (;;) {
-        Sleep(200);
+        /* Check FIRST, sleep after: the field this probe was written for is set
+         * within the first ~400 ms of the process, and a 200 ms initial sleep
+         * armed the guard after the write had already landed. */
         FILE* f = fopen(gate, "rb");
         const int on = f != NULL;
         if (f) fclose(f);
-        if (!on) continue;
+        if (!on) { Sleep(200); continue; }
         extern uint8_t* vm_base;
         if (!vm_base) { continue; }
         const uint32_t obj = 0x100D2640u;
@@ -1259,7 +1261,15 @@ static DWORD WINAPI guard_gate_thread(LPVOID)
               }
           } }
         fprintf(stderr, "[guard] arming page for guest 0x%08X\n", target);
-        ppu_guard_page(target);
+        /* Re-arm instead of returning: the page is often still uncommitted when
+         * this thread first runs, and the runtime's demand-commit VirtualAlloc
+         * for that range REPLACES the protection, silently dropping the guard.
+         * That is why a watch armed at boot reported nothing for a field that is
+         * demonstrably written 150-400 ms in. */
+        for (int rep = 0; rep < 400; rep++) {
+            ppu_guard_page(target);
+            Sleep(50);
+        }
         return 0;
     }
 }
@@ -1304,6 +1314,25 @@ static DWORD WINAPI vm_dump_thread(LPVOID)
             unsigned hi = dump_hi > 0x1000000u ? dump_hi : 0x1000000u;
             if (!VirtualAlloc(vm_base, hi, MEM_COMMIT, PAGE_READWRITE))
                 fprintf(stderr, "[vmdump] commit failed (%lu)\n", GetLastError());
+            /* ID_VM_DUMP_LO=<hex>: dump only [LO, HI). The CRI heap is 2 MB,
+             * so a bounded window turns a 1.4 GB one-shot dump into 2 MB that
+             * can be taken several times a second -- which is what catching a
+             * one-second sound effect needs. */
+            static unsigned dump_lo = 0;
+            if (!dump_lo) { const char* e = getenv("ID_VM_DUMP_LO");
+                            dump_lo = (e && *e) ? (unsigned)strtoul(e, NULL, 16) : 0u; }
+            if (dump_lo && dump_lo < hi) {
+                if (!VirtualAlloc(vm_base + dump_lo, hi - dump_lo, MEM_COMMIT, PAGE_READWRITE))
+                    fprintf(stderr, "[vmdump] commit failed (%lu)\n", GetLastError());
+                fseek(w, (long)dump_lo, SEEK_SET);
+                const size_t got = fwrite(vm_base + dump_lo, 1, hi - dump_lo, w);
+                fprintf(stderr, "[vmdump] %s -> %u bytes [0x%08X..0x%08X]\n",
+                        path, (unsigned)got, dump_lo, hi);
+                fflush(w);
+                if (got != (size_t)(hi - dump_lo)) fprintf(stderr, "[vmdump] SHORT write\n");
+                fclose(w);
+                continue;
+            }
             const size_t got = fwrite(vm_base, 1, hi, w);   /* 256MB main + 64MB heap */
             fclose(w);
             fprintf(stderr, "[vmdump] %s -> %zu bytes\n", path, got);
@@ -1438,6 +1467,31 @@ int main(int argc, char** argv)
      * below the top, say) gets the stack it really runs on. */
     g_ppu_main_stack_addr = STACK_TOP - STACK_SIZE;
     g_ppu_main_stack_size = STACK_SIZE;
+
+    /* ID_GUARD_SYNC_EA=<hex>: arm the page guard HERE, in the main thread,
+     * before a single guest instruction runs.
+     *
+     * The polling thread version armed ~200 ms in, and the field it was aimed at
+     * (ADX2 root config +0x60) is written between 150 and 400 ms; worse, the
+     * runtime's demand-commit VirtualAlloc replaces a page's protection, so a
+     * guard installed early can be silently dropped. Arming here removes both
+     * races: the page cannot be committed-and-protected later than this. */
+    { const char* g = getenv("ID_GUARD_SYNC_EA");
+      if (g && *g) {
+          extern void ppu_guard_page(uint32_t);
+          const uint32_t gea = (uint32_t)strtoul(g, NULL, 0);
+          extern uint8_t* vm_base;
+          /* Commit the page FIRST. A PAGE_GUARD on a reserved page is destroyed
+           * by the demand-commit VirtualAlloc that runs when the guest first
+           * touches it -- which is exactly the write we are hunting, so the
+           * guard reported nothing for a field that is provably written. */
+          /* Touch the page so the runtime's fault handler commits it. Committing
+           * after arming would replace the protection and drop PAGE_GUARD. */
+          if (vm_base) { volatile uint8_t t = vm_base[gea & ~0xFFFu]; (void)t; }
+          ppu_guard_page(gea);
+          fprintf(stderr, "[guard-sync] armed before entry dispatch on 0x%s\n", g);
+          fflush(stderr);
+      } }
 
     boot_mark("guest entry about to run");
     int rc = run_guest(entry, STACK_TOP);
