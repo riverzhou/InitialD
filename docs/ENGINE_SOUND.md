@@ -5826,3 +5826,52 @@ if (ret != 0 || flag == 0) return 0;
 
 - 如果那次投递来自**我们自己的 HLE**（例如 cellAudio 的周期事件），那就是我们投错了；
 - 如果来自 **SPU 的 PUT**，那就是 SPU 侧回传的地址是 0（与 60.12 一致）。
+
+### 61.14 **报错的直接来源锁定：CriSr 空闲循环发出的 0 号邮箱消息**
+
+给邮箱投递加上 SPU 的 pc 之后：
+
+```
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000000 -> q=5 pc=0x21490   ← 空闲循环
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000110 -> q=5 pc=0x21490
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x1111BB00 -> q=5 pc=0x051A0   ← 有工作时
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x1111DB80 -> q=5 pc=0x051A0
+```
+
+而 CRI 的接收点正是：
+
+```
+[WAIT] event_queue_receive(q=5 timeout=16666) tid=1 lr=0x0037408C
+[RECV] q=5 lr=0x0037408C source=0x200000000001 data1=0x0 data2=0x0
+```
+
+⇒ **CRI（`sub_374140`，`lr=0x37408C`）以 16.666 ms 超时轮询 5 号队列，
+拿到的第一条 SPU 邮箱消息值是 0，于是 `r24`（声音数据地址）=0 → 报 E08080900。**
+
+### 61.15 试过"抑制 0 值投递"——**反而更糟**，假设不成立
+
+`SPU_MBOX_SKIP_ZERO=1`（我加的诊断开关，默认关）：
+
+```
+CRI 错误: 8 次（对照 3 次）
+QueuePushBody: 0
+音乐峰值: ch0=3321（异常，明显失真/爆音）
+```
+
+⇒ **把 0 值丢掉不是正解**（CRI 显然依赖这些消息的时序/数量）。
+这条诊断保留为开关，默认关闭。
+
+### 61.16 当前最完整的因果理解（第 193 轮）
+
+```
+SE 从未被请求  →  CRI 没有 voice  →  CriSr 常驻空闲（pc 0x21490）
+   →  它按轮询节奏往邮箱写 0
+     →  CRI 每块从 q=5 收到 data1=0
+       →  判"声音数据地址是 0"（E08080900）
+```
+
+**而"SE 从未被请求"这一环仍未解释**：`cellSpursQueuePushBody` 全程 0 次调用，
+说明 CRI 根本没有把任何解码任务提交给 SPU。
+
+下一步应当查 **游戏侧是否调用过 CRI 的 SE 播放 API**——
+如果没有，问题在游戏/移植环境；如果有，问题在 CRI 内部丢弃。
