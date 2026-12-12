@@ -5209,3 +5209,25 @@ memset → 0
 或者 lift 产物里某个 store 走了我们没钩住的宏。
 
 **这不是"没找到原因"，而是"原因在观测盲区里"**——这本身就是可以交给下一个人的确定结论。
+
+### 58.5 交付前核对：所有修复仍在代码里（第 177 轮）
+
+```
+spurs_taskset.c   alloc_ls_blocks            3 处
+cellSpurs.c       r8_orig（参数修正）        2 处
+cellSpurs.c       ctx-from-descriptor        1 处
+spu_workload.c    spu_ts_bit（状态机）       8 处
+spu_workload.c    task r3 from TaskInfo      1 处
+ppu_loader.cpp    PS3_WRAP_RET_LR            2 处
+spu_channels.c    SPU_TASK_LS_DUMP           3 处
+```
+
+构建可用、运行无崩溃、音乐正常、CRI 错误 3 次/会话（SE 仍无声）。
+
+### 58.6 一句话交接（最终）
+
+> SE 解码任务（SPURS / spu_0003）的**创建、参数、上下文、r3、等待槽、事件标志、SPU↔guest 读写**
+> 全部实测与硬件一致；`CellSpursTaskset` 头与 `CellSpurs` 实例的 workload 状态也已对齐到**逐字节相同**。
+> 剩下的差异只有一类：**描述符里的"索引 vs DMA 地址"**（`0x2000/3/2` 对 `0x100/0x8D00F100/0x0E00F000`），
+> 而这三个值**都观测不到写者**——它们落在我方观测工具的盲区里（`ps3_indirect_call` 的 trampoline 路径
+> 或某种未钩住的 store 形式）。**先补观测，再谈修复。**
