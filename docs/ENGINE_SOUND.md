@@ -2097,3 +2097,26 @@ PS3_WRAP_RET=0x41DC0,0x442528
 ⇒ 断点精确定位为：**"cue → voice" 这一步没有发生，而且 ADX2 自己认为它成功了**。
 下一轮应从"谁负责把 cue 请求变成 voice（谁该 signal delegate）"入手，
 而不是继续在 SPU 侧或 delegate 唤醒上找。
+
+### 46.12 下一轮第一个动作（具体到地址）
+
+`sys_ppu_thread_create` 日志里四个 delegate 的 `arg` 就是它们各自的工作上下文：
+
+```
+tid=19 CriDelegatePs3ppu arg=0x00ED7D00
+tid=20 CriDelegatePs3ppu arg=0x00ED7ED0
+tid=21 CriDelegatePs3ppu arg=0x00ED80A0
+（第四个同形, 间隔 0x1D0）
+```
+
+所以下一轮开局就做这一步，不需要再找地址：
+
+```
+PPU_WWATCH=0x00ED7D00            # 谁写工作槽（写则打印写入者调用栈）
+ID_TRACE_EA=0x00ED7D00           # 或者 20 ms 采样、变化才打印
+```
+
+- **有人写** ⇒ 工作确实被投递，断点在 delegate 内部消费；
+- **没人写** ⇒ 断点在"谁该调用播放并投递"，再去 wrap 候选函数（`PS3_WRAP_RET`）找那个调用者。
+
+这是把"cue → voice 没发生"再切一刀的最省事办法。
