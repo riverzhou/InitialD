@@ -4478,3 +4478,43 @@ taskset 头差异（除实例指针）: 0
 ```
 
 下一轮就按这个表逐项查"我们为什么没写"，与 taskset 一样一项一项对齐。
+
+### 57.5 继续对齐：`CellSpurs` 实例的 workload 状态位
+
+对照硬件比赛态 dump，实例里这两处我们原本是 0：
+
+```
++0x80 wklState1  ours=0            rpcs=0x02020000   (wid 0/1 = 2 表示 runnable)
++0xA0 wklEvent1  ours=0            rpcs=0x02020000
+```
+
+原因：CRI 从不调用 `cellSpursAddWorkload`，它指望 **taskset 创建时顺带注册 workload**
+（RPCS3 的 `_spurs::create_taskset` 正是这么做的：构造 `CellSpursWorkloadAttribute`，
+PM=LS `0x200`、size `0x1E40`，然后 `cellSpursAddWorkloadWithAttribute`）。
+
+我们只补了"状态是可运行的"这两个字节（**没有**注册宿主侧的 `s_workloads` 条目，
+因为那会让我们的虚拟调度器去加载 LS `0x200` 当 guest EA，风险太大）。
+
+修完：
+
+```
+wklState1: ours=0x02020000  rpcs=0x02020000   ✅
+wklEvent1: ours=0x02020000  rpcs=0x02020000   ✅
+wklEnabled: ours=0xC0000000 rpcs=0xC000FFFF   （低 16 位是 SPURS2 第二组，暂不动）
+```
+
+**但 CRI 的 `E08080900` 依然 3 次** ⇒ 实例状态位也不是卡点。
+
+### 57.6 已对齐与未对齐（截至第 154 轮）
+
+| 结构 | 状态 |
+|---|---|
+| CriSr 的 LS 代码段 | ✅ 逐字节相同 |
+| `CellSpursTaskset` 头 0x80 字节 | ✅ 除实例指针外 0 差异 |
+| 实例的 wklState1 / wklEvent1 | ✅ 相同 |
+| 实例的 wklEnabled 低 16 位、+0x40/+0x50/+0x60/+0x70/+0x104/+0x10C/+0x124 | ❌ 仍不同 |
+| **CRI 报错** | ❌ 依旧 3–4 次/会话 |
+
+⇒ 结构对齐没有换来行为变化。下一个更可能有效的方向是**换验证对象**：
+不再逐字段对齐 SPURS 结构，而是**确认 CRI 到底读哪个地址**——
+这需要一个能真命中的断点手段（RPCS3 的 GDB 断点在我们的客户端上只产生误报，已验证 299 次全不匹配）。
