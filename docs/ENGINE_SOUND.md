@@ -3814,3 +3814,42 @@ TI_CONTEXT      = context_ea | alloc_ls_blocks
 `size` 的来源有两个可选：`attr->sizeContext`（现在是坏的栈地址）或
 游戏结构里的 `0x3D400`（已经观测到）。先把公式接上、`size` 用可用的那个，
 看任务是否开始真正工作（`ran=` 出现非零）——**这是第一次有一个"与已知正确实现逐字对照"的差异可以补。**
+
+### 53.63 已按 RPCS3 公式补上 `alloc_ls_blocks` —— **生效了，但行为没变**
+
+改动（`spurs_taskset.c` / `cellSpurs.c`，ps3recomp 内）：
+
+```c
+uint32_t alloc_ls_blocks = (size_context > 0x3D400u) ? 0x7Au
+                         : (size_context > 0x400u) ? ((size_context - 0x400u) >> 11) : 0u;
+vm_write64(ti + TI_CONTEXT, context | alloc_ls_blocks);
+```
+
+同时去掉 `cellSpursCreateTask` 里那句 `(void)sizeContext;`、把 `sizeContext` 透传进来。
+
+实测（读 guest 内存里的 TaskInfo）：
+
+```
+task 0 @0x11400100: args=00400000 00F60F00 00F60F7C 00F69080 elf=007A8100 ctx=0FEFD97A
+task 1 @0x11400130: args=00400001 00F61180 00F611FC 00F69080 elf=007A8100 ctx=0FEFD97A
+                                                                       ↑ 0x7A 已带上
+```
+
+但跑起来后：`ran非零=0  ran零=5  CRI错误 E08080900=3` —— **没有变化**。
+
+⇒ `alloc_ls_blocks` 这一步是对的（也确实应该修），但**它不是卡点**。
+
+### 53.64 顺带暴露第二个问题：context 保存区 EA 是**栈地址**
+
+同一个 TaskInfo 里 `ctx=0x0FEFD97A`：低 7 位对了，但高位 `0x0FEFD940` 是**主线程栈上的地址**，
+不是 CRI 申请的 250 KB 上下文区（`0x11401980` 那种堆地址）。
+
+栈上邻近的候选值（CRI 堆 EA）：`0xFEFD92C` 处 `0x1037E23C`、`0xFEFD93C` 处 `0x1037E4C0`。
+
+⇒ `_cellSpursTaskAttributeInitialize` 的**参数错位**可能还没解决：
+我们把 `r7`（`0xFEFD940`）当 `eaContext`，而真正的上下文描述符看起来在更前面的位置。
+
+### 53.65 下一轮
+
+把 `0xFEFD92C..0xFEFD950` 当作候选描述符，按 `{ctx EA, size, lsPattern}` 的形状逐一验证，
+找出真正的 `eaContext` / `sizeContext`。判据明确：**正确的 ctx 必须落在 CRI 堆（`0x10xxxxxx`/`0x11xxxxxx`），不是栈。**
