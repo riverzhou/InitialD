@@ -4047,3 +4047,36 @@ CRI 侧 `E08080900: Address of sound data from SPU is 0` 累计出现 425 次。
   `SPU_LS_DUMP_GATE`、`SPU_PCHIT/PCPATH`，以及 `work/gdblive.py`（RPCS3 在线控制台）、
   `work/ls_diff.py`、`work/spu_xref.py`（含 ELF32 SPU 镜像提取）；
 - 7 处已修的运行时 bug（见 55.2）。
+
+### 55.6 直接原因点名：**我们把 SPURS 内核的 syscall 跳板 HLE 掉了，内核的上下文保存/恢复从未执行**
+
+两条对照：
+
+| | 我们 | RPCS3 |
+|---|---|---|
+| 任务库的 syscall 跳板（LS `0xA70`）| **不是代码**：`spurs_pm.c` 把它设成约定地址，在 `spu_indirect_branch` 里拦截并 HLE | **是真实 SPU 代码**：SPURS 内核（policy manager）作为 SPU 程序常驻运行，跳板里就是内核的 save/restore |
+| 上下文保存区（`0x11401980`，250 KB）| **15 秒后仍然全 0**（250 KB 里只有 81 个非零字节，全属于 taskset 结构）| 每次任务进出内核都会读写它 |
+
+RPCS3 在自己的 HLE 里只改 taskset 的四个 bitset（`running/waiting/signalled/ready`，
+见 `cellSpursSpu.cpp:1476` 的 `SPURS_TASKSET_REQUEST_WAIT_SIGNAL`），
+**上下文保存/恢复是交给常驻的 SPU 内核代码完成的**。
+
+我们既没有常驻内核，又在跳板处直接把 syscall 接走 ⇒ **保存/恢复永远不发生**。
+CRI 的任务库因此每次醒来都读不到有效的工作/上下文状态 → 判"没活" → 立刻再等；
+CRI 拿不到解码结果 → `E08080900: Address of sound data from SPU is 0`（425 次）。
+
+**这就是"具体的运行时语义差异"**：
+
+> ps3recomp 用 HLE 顶替了 SPURS 内核的 syscall 入口，
+> 却没有实现内核在那个入口里做的**任务上下文保存/恢复与状态机迁移**；
+> 依赖这套语义的作品（本作的 CRI/ADX2 解码任务）因此永远拿不到工作状态。
+
+### 55.7 修复方向（明确，但不是小改）
+
+要么：
+1. **把 SPURS 内核当真正的 SPU 代码运行**（像 RPCS3 那样常驻 policy manager），让跳板自然生效；
+2. 要么在 HLE 里补齐内核在 `WAIT_SIGNAL`/`EXIT`/`SIGNAL` 各入口做的
+   **上下文拍快照 → DMA 到 `context_save_storage` → 返回时恢复**，
+   并按 `ls_pattern` 管理 LS 块（这部分 `spurs_pm.c` 已有框架，缺的是"每次进出都真正搬运"）。
+
+任一条都是**功能级实现**，不是一行补丁——这也是为什么 7 处参数/分配修正都不能让它出声。
