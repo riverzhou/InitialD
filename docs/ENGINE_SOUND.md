@@ -2075,3 +2075,25 @@ PS3_WRAP_RET=0x41DC0,0x442528
 
 顺带记下线程编号（本轮实测）：
 `tid17=_sys_mixerSurBusReq`、`tid18=_cellsurMixerMain`、`tid19/20/21(+1)=CriDelegatePs3ppu`（prio 800）。
+
+### 46.11 决定性 A/B：`FORCE_DELEGATE_SIGNAL=1` 也生不出 voice —— 目标里那条老假设划掉
+
+目标（本 goal）写的断点是"CriDelegatePs3ppu 四个线程阻塞在 cond 20–23、全游戏从不 signal"。
+本轮直接做 A/B（同一个受控菜单会话 + 同一次运行抓 LS 与 VM）：
+
+| 配置 | 300 槽里 state 有效的 voice | 含 44100.0f |
+|---|---|---|
+| 默认 | 0 | 0 |
+| `FORCE_DELEGATE_SIGNAL=1`（让音频块循环去 kick 那四个 cond）| **0** | **0** |
+
+⇒ **"把 delegate 叫醒就能出声"不成立**。delegate 需要的是**真的有工作提交上来**，
+而不是被空 kick；而工作提交那一步（谁该 signal / 谁该把 cue 变成 voice）才是断点。
+
+配合 46.8/46.9 的三条事实：
+1. delegate 线程入口 `0x4376D0` 被执行 4 次（四个线程都起来了），循环 `0x437530` 永不返回（停在 cond_wait）；
+2. ADX2 那 14 个候选 API 全部返回 0 / 正指针，没有任何错误码；
+3. 同一次运行里 300 个 voice 槽一个都没被占用。
+
+⇒ 断点精确定位为：**"cue → voice" 这一步没有发生，而且 ADX2 自己认为它成功了**。
+下一轮应从"谁负责把 cue 请求变成 voice（谁该 signal delegate）"入手，
+而不是继续在 SPU 侧或 delegate 唤醒上找。
