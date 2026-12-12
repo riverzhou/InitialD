@@ -4661,3 +4661,38 @@ if (*dst != 1) { *dst = 1; sc(...); ... 成功则 dst[3]=a3; dst[4]=a2; return 1
 两个方向，都便宜：
 1. 找出 `0x373DC4` 那个 `bctrl` 的目标函数（它决定"要不要 attach"）——它的返回值两边不同；
 2. 直接在 dump 里读 `p+0x48`（我们 vs 硬件），确认尺寸差是否真的落到了那里。
+
+### 57.15 排除：端口配置两边**完全一致**，不是 `0x2000` 的来源
+
+RPCS3 日志给出了结构地址（`cellAudioGetPortConfig(portNum=0, portConfig=*0xf65c08)`），
+两边同一地址读出：
+
+```
+rpcs3: readIdx=0x20010010 status=1 nch=8 nblk=8 portSize=0x10000 portAddr=0x20020000
+ours : readIdx=0x58100000 status=1 nch=8 nblk=8 portSize=0x10000 portAddr=0x58000000
+```
+
+⇒ `portSize / nChannel / nBlock` 全部相同，**"游戏按端口配置算出 0x2000"这条彻底排除**。
+
+### 57.16 也排除 SPU DMA 写回
+
+用修好的 `PS3RECOMP_SPU_PUT_WATCH=0x110000A8` 重测：**0 次命中**。
+配合之前的 PPU 写监听（只看到 memset 和 `+0x58/+0x5C`），
+`outer+0x60 = 0x2000` 这个写入**至今没有观测到任何写者**，但 dump 里它确实是 0x2000。
+
+### 57.17 整条差异链收敛成一句话
+
+```
+outer+0x60 (0x2000 vs 0x100)
+   → sub_3752E0(r5) → sub_3750E0 → 描述符 +0x34
+      → attach(sub_37D328) 把 +0x34 抄进 +0x48
+         → 每块判据 sub_373AA8(p) 读 p+0x38（我们被 attach 置成 1，硬件是 0）
+            → 报 "Address of sound data from SPU is 0"
+```
+
+**我们比硬件多走了一步 attach**（`p+0x38=1` 是 attach 写的，硬件那份是 0），
+而 attach 的入参尺寸正是那条 `0x2000 vs 0x100`。
+
+⇒ 现在只剩两个问题，且都需要"能真命中的断点"或"能看见那次神秘写入"的手段：
+1. `outer+0x60` 到底谁写的（现有一切监听都看不到）；
+2. attach 为什么在硬件上没发生（`0x373DC4` 那个 bctrl 的返回值两边不同）。
