@@ -3491,3 +3491,37 @@ arg[3]=0x00F69080 -> 00000000 100D3A80 11400080 0007C280 11400080 00000002 01010
 它有可能是任务从自己的上下文（`SpursTasksetContext`，我们种在 LS 0x2700）里取出来的；
 如果那个上下文里对应的字段是 0，或者任务库从 `CellSpursTaskArgument` 里取到了 0，
 就会出现这个现象。**这是整条链上第一次出现"SPU 任务 0 ms 工作"的明确数字证据。**
+
+### 53.47 修正 53.45：wobj=0 的是 **image 3**（SPURS kernel），不是 image 4
+
+用 `YDKJ_SYSCALL_ARG=1` 把任务 API 的 16 字节参数原样打出来：
+
+```
+[spu] syscall num=2 LS[0x2FD0]=00000000 00000000 00000000 00000000 img=3
+[spu] syscall num=2 LS[0x2FD0]=00000000 00000000 00000000 00F60F83 img=4
+[spu] syscall num=2 LS[0x2FD0]=00000000 00000000 00000000 00F61203 img=4
+```
+
+- **img=3**（SPURS kernel）的等待对象确实是 0 —— 那是它的空闲循环，**正常**；
+- **img=4**（CRI 的 SE 解码任务）的对象是 **`0x00F60F83` / `0x00F61203`**，
+  掩掉低 4 位后是 `0x00F60F80` / `0x00F61200` —— **非零、完全合法**。
+
+⇒ 53.45 的"等待对象是 0 所以叫不醒"**只对 image 3 成立**，对 CRI 的解码任务不成立。修正。
+
+### 53.48 真正的问题：对象有效，但置位之后任务**仍然没醒**
+
+日志里明确有：
+
+```
+[cellSpurs] EventFlagSet#1 flagEA=0x00F60F80 bits=0x0001 …
+[cellSpurs] EventFlagSet 0x00F60F80 satisfies SPU task slot 0 (taskset=0x11400080 task=0)
+```
+
+置的标志地址 `0x00F60F80` 与 img=4 任务等待的 `0x00F60F83 & ~0xF = 0x00F60F80` **完全一致**。
+
+但任务仍然停在 WAIT_SIGNAL、`ran=0ms`。
+
+⇒ **断点精确到"置位 → 唤醒"这一步**：我们的 `cellSpursEventFlagSet`
+认为它"满足了 task slot 0"，可是那个停下等待的 SPU 任务并没有被真正唤醒并继续执行。
+下一轮看 `spu_workload` 的唤醒路径与 `cellSpursEventFlagSet` 的记录是否对得上
+（例如等待登记发生在置位之后、或唤醒时匹配的不是同一个对象/任务号）。
