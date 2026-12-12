@@ -3152,3 +3152,52 @@ ps3recomp/runtime/spu/spu_raw.c:576:  else if (cmd & 0x20u) memcpy(vm_base + ea,
 再顺着 `r81/r82/r83` 在入口函数里的使用位置反推它们的语义。
 如果 r4=100 / r5=2 在 RPCS3 侧是别的值，那"初始化参数不对"这条就第一次有了**直接证据**，
 而不是靠间接的 `+0x60` 推测。
+
+### 53.22 入口第一道检查的数据**两边完全相同**
+
+CriSr 入口 `0x100` 先读 `LS[0x23CB4]` 与 `-1` 比较。两边 dump：
+
+```
+LS[0x23CB0..0x23CC0]
+  ours : 000133C8 000153D0 00000000 FFFFFFFF  00000000 ...
+  rpcs3: 000133C8 000153D0 00000000 FFFFFFFF  00000000 ...
+LS 0x3FFC0 / 0x3FFD0 / 0x3FFF0 也完全相同
+```
+
+⇒ SPU 侧**静态数据一致**，"入口判定走岔"这条排除。
+
+### 53.23 SPU 参数投递方式已核对，实现是对的
+
+`spu_lifted_thread.c` 里：
+
+```c
+/* sys_spu_thread_argument is four u64s and lv2 puts each in the preferred
+ * doubleword of r3..r6 (RPCS3 sys_spu.cpp: gpr[3+i] = from64(0, arg[i])). */
+ctx->gpr[3 + a]._u32[0] = (uint32_t)(d->args[a] >> 32);
+ctx->gpr[3 + a]._u32[1] = (uint32_t)d->args[a];
+```
+
+与 RPCS3 的 `gpr[3+i] = from64(0, arg[i])` 一致 ⇒ 那四个 64 位参数（`0x110D7E0000000000` 等）
+是**游戏自己**放进 `sys_spu_thread_argument` 的，不是我们编的。
+
+### 53.24 `AUDIOOUT_CH=8` 会让游戏改行为，但没改描述符
+
+报 8 声道后：
+
+```
+[audio-ch] ch0=0.0016 ch1=0.0017 ...        （默认 2 声道时是 0.12 / 0.09）
+```
+
+**音量降了约 100 倍** ⇒ 游戏确实读了 `cellAudioOutGetState` 并据此调整了混音；
+但同一份 dump 里 `config +0x60` 仍是 `0x2000`、`+0x34` 未变
+⇒ **声道数不是那个 32 倍差的来源**，也不是 SE 无声的原因（两种配置下都没有 SE）。
+
+### 53.25 小结与下一轮
+
+到此为止，能对比的东西**几乎全部相同**：CriSr 代码、LS 数据、voice 对象、端口参数、
+SPU 参数投递方式；不同的只有几处**由游戏自己算出**的值（描述符 `+0x34`、配置 `+0x60`）。
+
+⇒ 剩下的可能性只有一类：**时序/顺序**（我们在某个时刻让游戏读到了"还没准备好"或
+"已经过期"的状态），而不是静态值。
+下一轮换这个方向：用 `PS3_HLE_TOP=<秒>` 和 `[fs] read` 的时间线，检查
+**ADX2 初始化 vs 音频端口启动 vs 第一批 voice** 三者的先后顺序是否与 RPCS3 一致。
