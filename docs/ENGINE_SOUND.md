@@ -1014,3 +1014,55 @@ syscall 号与返回值 —— 这可以在移植版里对 `linux_syscall`（即
 "按 CRI 线程 tid 统计 syscall 号 + 返回值"的探针，比现在的全局直方图更精确。
 
 这是下一轮要做的：给 `lv2_try_syscall` 增加 `SYSCALL_BY_TID=1`，只统计 tid 19–22 的调用。
+
+---
+
+## 32. 第 58 轮：delegate 线程卡在 **sys_mutex_trylock / sys_cond_wait** 上
+
+### 32.1 证据：`prof_pc` 指向 0x437530，且零 syscall 计数
+
+`PPU_PC_DUMP` 输出：
+
+```
+[pc] tid=19  CriDelegatePs3ppu  state=1 blocked=1 cia=0x0085FD70 prof=0x00437530
+[pc] tid=20  CriDelegatePs3ppu  ...                    prof=0x00437530
+[pc] tid=22  CriDelegatePs3ppu  ...                    prof=0x00437530
+```
+
+`prof_pc` = 最后一次 HLE/syscall 的调用点 → 它们确实进了 `sub_437530`。
+但 `SYSCALL_TID=19` 的直方图**一行都没打出来**（tid 13 有：109=4563、141=1522）。
+
+### 32.2 反编译 `func_00437530`（lifted C 同款）
+
+```c
+loc_00437560:
+  r3  = *(r30 + 0x1C);          // mutex handle/id
+  r11 = 0x67;                   // 103 = SYS_MUTEX_TRYLOCK
+  lv2_syscall(ctx);
+  r29 = 0x8001000A;             // CELL_EBUSY
+  if (r3 < 0x8001000A) goto loc_004375E0;   // 拿到锁 → 干活
+loc_0043758C:
+  func_00436B50(...); func_0034F1B8(...);
+  r11 = 0x6B;                   // 107 = SYS_COND_WAIT
+  lv2_syscall(ctx);
+```
+
+⇒ delegate 循环是 **trylock 失败（EBUSY）→ cond_wait** 的经典写者/读者结构。
+
+**为什么 SYSCALL_TID 没数到**：`sys_cond_wait` 一旦阻塞就不返回，
+我的计数在 `h(ctx)` 之后 → 永远不执行；这也正是"卡在 HLE 里"的表现。
+
+### 32.3 一个可疑点（下一轮要验的）
+
+`sys_cond_wait` 实现里要求调用者**持有该 cond 绑定的 mutex**：
+
+```c
+if (m->owner_tid != ctx->thread_id || m->lock_count <= 0) { cond_unlock(c); return CELL_EPERM; }
+```
+
+而 delegate 明明是 `trylock` **失败**之后才去 cond_wait 的。如果它在中途没有成功加锁，
+我们的实现会返回 `EPERM`，guest 侧就会无限重试 —— 表现就是"delegate 永不干活、零 syscall 计数、零 CPU"。
+
+下一轮：在 `sys_cond_wait` / `sys_mutex_trylock` 加**按 tid 的结果统计**
+（EPERM/EBUSY/OK 各多少），跑 30 秒；
+若 tid 19–22 的 cond_wait 全是 EPERM，就说明这里就是音频链断掉的地方。
