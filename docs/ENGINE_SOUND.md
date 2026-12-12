@@ -3017,3 +3017,35 @@ commit 时把 PAGE_GUARD 覆盖掉，而重新 arm 又发生在 commit 之前）
 如果 150–400 ms 之间出现 `cellFsRead`/`sys_fs_read`（把某个文件读进 guest 内存），
 那 `0x2000` 很可能是**文件内容**而不是算出来的值 —— 这会直接改变对整条链的理解
 （也解释了为什么所有写监听都看不到：文件读入走的是 `vm_write` 之外的路径）。
+
+### 53.13 syscall 时间轴：`0x11000000` 是 `sys_memory_allocate(0x500000)` 的块，紧接着 delegate/混音线程起来
+
+用 `PS3_SCTRACE=1` 抓前 3 秒（带调用链），关键序列：
+
+```
+[sys_memory] allocate(size=0x500000, flags=0x400, cid=0) -> 0x11000000
+[sc] 348(0x500000, 0x400, ...)            <- sys_memory_allocate 本身, tid=1
+[sc] 100(0xED7D1C, ...) from func_00437820+0x123D   <- sub_437820 在这里被调用（直接 bl，所以 wrap 拦不到）
+[sc] 105(0xED7D24, 0x20, ...) from func_00437820+0x145F
+[SYS] sys_ppu_thread_create tid=19 name="CriDelegatePs3ppu" entry=0x0085FD70 arg=0xED7D00
+[SYS] audio thread "CriDelegatePs3ppu" -> host TIME_CRITICAL
+[sc] 130(0x2, 0x8000CAFE02460300, ...)    <- 混音线程在等音频心跳队列（key 就是那个 magic）
+```
+
+另外确认：`sys_memory_allocate` 内部是 `memset(vm_to_host(addr), 0, size)`（`sys_memory.c:129`），
+**确实清零**，所以块分配出来是干净的。
+
+⇒ `0x2000` 是分配**之后**由 guest 写进去的，而且写它的代码就在 `func_00437820`（`sub_437820`）
+那一段 init 里 —— 也就是我们最早怀疑、后来因为"wrap 拦不到"而搁置的那个函数。
+
+### 53.14 顺带确认：guest 自己的 `memcpy`（`0x4423E0`）**是可见的**
+
+查了 lift 产物：`func_004423E0` 里是 `vm_write64/32/8`，不是裸 `memcpy`
+⇒ guest 代码的内存拷贝会被 `PPU_WWATCH` 看到。所以"看不到写"不是它造成的。
+
+### 53.15 下一轮：直接读 `sub_437820` 里写这批字段的那几句
+
+`sub_437820` 在 init 时被调用（trace 已证实），它内部会写 `0xED7Dxx` 一带和
+`0x11000000` 块里的字段。下一轮把它整段反编译（764 字节），
+对照 `PS3_SCTRACE` 里它前后的 syscall，找出写 `0x2000` 的那条 store。
+这一次不再靠监听，而是**静态读代码 + 已知调用时刻**。
