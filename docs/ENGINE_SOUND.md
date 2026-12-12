@@ -3525,3 +3525,46 @@ arg[3]=0x00F69080 -> 00000000 100D3A80 11400080 0007C280 11400080 00000002 01010
 认为它"满足了 task slot 0"，可是那个停下等待的 SPU 任务并没有被真正唤醒并继续执行。
 下一轮看 `spu_workload` 的唤醒路径与 `cellSpursEventFlagSet` 的记录是否对得上
 （例如等待登记发生在置位之后、或唤醒时匹配的不是同一个对象/任务号）。
+
+### 53.49 唤醒其实是**成功的**，任务醒来后立刻又睡回去（`ran=0ms`）
+
+打开 `SPURS_EF_WAKE_PARKED=1` 跑一遍，日志顺序非常有信息量：
+
+```
+WAIT_SIGNAL#2 enter task=0 taskset=0x11400080 ran=0ms
+WAIT_SIGNAL#3 enter task=1 taskset=0x11400080 ran=0ms
+signal task 0 (taskset 0x11400080)        <- 唤醒确实发生了
+WAIT_SIGNAL#4 enter task=0 taskset=0x11400080 ran=0ms   <- 立刻又回去等
+signal task 1 (taskset 0x11400080)
+WAIT_SIGNAL#5 enter task=1 taskset=0x11400080 ran=0ms
+```
+
+再看事件标志的状态（`ID_VM_DUMP_LO=0xF60000`，读 `0xF60F80` / `0xF61200`）：
+
+```
+flag 0xF60F80: events=0x0000 pending=0x0000 used=0x8000 waitmode=0x0000 dir=2 addr=0x11400080
+   task ids: [0,…]  masks: [FFFF,…]
+flag 0xF61200: events=0x0000 pending=0x0000 used=0x8000 waitmode=0x0000 dir=2 addr=0x11400080
+   task ids: [1,…]
+```
+
+⇒ **等待槽登记正确（used=0x8000 / task id 0 与 1 / dir=2 / taskset 0x11400080），信号也确实送到了。**
+
+所以问题不是"叫不醒"，而是：**任务被叫醒后，检查自己的工作，发现没活，立刻又睡了。**
+
+### 53.50 断点再收窄：**任务看到的工作队列是空的**
+
+`ran=0ms` + 立刻重入 WAIT_SIGNAL，只有一种解释：任务在"醒来 → 查工作 → 没活 → 再等"这个循环里空转。
+
+而 PPU（CRI）这边确实 set 过标志（`EventFlagSet 0xF60F80 bits=0x0001`）。
+
+⇒ 两种可能，都很具体：
+
+1. **PPU 把工作写在了任务不会去看的位置**（例如写进它的 context save area，而我们的模拟没同步到任务可见的内存）；
+2. **任务的"工作"判据读的是另一个字段**，那个字段我们没维护。
+
+### 53.51 下一轮
+
+静态反汇编 **image 4 的任务主循环**（入口 `0x3050` 附近 —— 53.44 的注释提到 cri 任务的 bootstrap 在
+`func_00003040`，真正入口在 `0x3050`），看它在 WAIT_SIGNAL 醒来后读什么地址判断"有活干"，
+再回到 PPU 侧确认那个地址有没有被写。
