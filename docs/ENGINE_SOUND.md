@@ -1476,3 +1476,21 @@ CriSr 从"第一个 stop 就停死"变成"持续接收工作描述符并渲染"�
   本文件即为改动记录。文件清单：`runtime/syscalls/sys_event.c`、
   `runtime/syscalls/lv2_register.c`、`runtime/spu/spu_channels.c`。
 - RPCS3 的 `config.yml` 里开了 `Log: sys_spu: Trace`（备份 `config.yml.bak2`）。
+
+### 42.5 后半段：真正让声音出来的是 **SPU stop-event 投递**
+
+修完 `stop 0x110` 后 CriSr 已经在收事件、做 DMA（302 GET / 75 KB），
+但混音峰值仍只有 0.005、RMS 0.0001（等于静音）。把 `SPU_STOP_EVENT` 打开后：
+
+| 配置 | 混音峰值 | RMS |
+|---|---|---|
+| 只修 0x110 | 0.0048 | 0.00012 |
+| **+ `SPU_STOP_EVENT=1`** | **0.3077** | **0.03057** |
+
+⇒ SPU 每次 stop-and-signal 必须**向 PPU 投递事件**（`sys_spu_thread_connect_event`
+绑定的队列），CRI 的 PPU 侧正是靠这个事件把 SPU 渲染好的数据搬进 cellAudio 环。
+该开关原本是 opt-in，现改为**默认开启**（`spu_channels.c`，`SPU_STOP_EVENT=0` 可关）。
+
+`spu-recv` 在 30 秒里 0 次也说明：声音走的是"CriSr 收到事件 → 渲染 → stop-and-signal →
+PPU 事件 → 混音"，而四个 `CriDelegatePs3ppu` 的 cond(20–23) 至今没有 signal——
+它们不是音效的必要路径。
