@@ -3446,3 +3446,48 @@ arg[3]=0x00F69080 -> 00000000 100D3A80 11400080 0007C280 11400080 00000002 01010
 下一步：在 **EBOOT 里找谁写这个结构**（它的第一个字应该被填成一个数据 EA）。
 静态线索：字符串 `cri_mpvps3spu` 在 `0x750C70`，而 `0x8783F8` 处有一张表同时含该字符串与任务 ELF `0x7A8100`，
 —— 从那张表往上找初始化代码，就能找到"本该把这个地址填进去"的地方。
+
+### 53.44 **CRI 的 SE 解码任务一次都没真正运行过**（ran=0ms，全部停在 WAIT_SIGNAL）
+
+`SPU_WORKLOAD` 的统计把这件事说得很清楚：
+
+```
+[spu_workload] dispatch HIT (async) fp=0x875504AE704E387C args=0x0FEFD940 image=4 -> spawning thread
+[spu_workload] WAIT_SIGNAL#1 enter task=0 taskset=0x11400080 ran=0ms
+[spu_workload] task 0 (taskset 0x11400080) sleeping 1s in WAIT_SIGNAL
+[spu_workload] task 0 (taskset 0x11400080) sleeping 2s in WAIT_SIGNAL
+```
+
+整份日志里：
+
+- `ran=0ms` 出现 **5 次，非零一次都没有**；
+- 没有任何任务完成记录。
+
+⇒ **SE 解码任务被派发了，但进入后立刻停在 WAIT_SIGNAL，0 ms 工作都没做。**
+所以 CRI 拿不到解码结果，只能报 `E08080900: Address of sound data from SPU is 0`。
+
+### 53.45 为什么停住：**等待对象是 0**
+
+`spu_channels.c` 的 `WAIT_SIGNAL(2)` 处理会从 LS 读三样东西：
+
+| 位置 | 含义 | 我们日志里的值 |
+|---|---|---|
+| LS 0x27BC | taskset EA | 0x11400080 ✅ |
+| LS 0x27D4 | task id | 0 ✅ |
+| **LS 0x2FDC** | **等待对象 wobj** | **0x00000000** ❌ |
+
+日志原文：
+
+```
+[spu] SPURS taskset syscall num=2 (raw=0x2 args=0x00000A) image=3 link/r0=0x0BBC0 wobj@2FDC=0x00000000
+```
+
+等待对象是 0 ⇒ 我们的代码无从唤醒它（没有可置位的对象），任务永远 sleep。
+这就是"派发了但 0 ms 工作"的直接原因。
+
+### 53.46 下一轮（唯一目标）
+
+查 **LS 0x2FD0 那个等待对象是谁写的、为什么是 0**。
+它有可能是任务从自己的上下文（`SpursTasksetContext`，我们种在 LS 0x2700）里取出来的；
+如果那个上下文里对应的字段是 0，或者任务库从 `CellSpursTaskArgument` 里取到了 0，
+就会出现这个现象。**这是整条链上第一次出现"SPU 任务 0 ms 工作"的明确数字证据。**
