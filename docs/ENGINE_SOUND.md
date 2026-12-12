@@ -2691,3 +2691,48 @@ ADX2 分配了它，ASR 每块虽然被调用（`0x41E860`），但遍历不到�
    怀疑我们 `cellAudioPortOpen`/`GetPortConfig` 里 `nBlock` 或 `portSize` 报的值被 CRI 拿去算了。
 3. 顺手核对：游戏开端口用的是 `nChannel=8, nBlock=8`，而我们 `buf_size = nBlock*256*nChannel*4 = 65536`；
    如果 CRI 期望 `portSize` 是"每块字节数"而不是"整环字节数"，就会算出 32 倍差。
+
+### 50.20 排除：我们报的端口参数是**正确**的
+
+把 `cellAudioGetPortConfig` 的日志补全（`nch/nblk/portSize`）：
+
+```
+[cellAudio] PortOpen(nChannel=8, nBlock=8)
+[cellAudio] GetPortConfig(port=0) status=READY nch=8 nblk=8 portSize=65536 bufEA=0x58000000 ridxEA=0x58100000
+```
+
+RPCS3 的 `portConfig->portSize = port.size`（`cellAudio.cpp:1821`），也是整环字节数 —— 语义一致。
+所以"我们报了 2 声道/1 块"这条假设**不成立**（50.19 里的猜测作废）。
+
+⇒ 描述符里 `0x2000` vs `0x100` 的 32 倍差**不来自** `cellAudioGetPortConfig`，
+而来自 ADX2 自己的缓冲规划。这是目前唯一还没解释、且与"渲染器拿不到工作"直接相关的差异。
+
+---
+
+## 51. 阶段结论（第 105 轮）
+
+### 51.1 这 15 轮修掉的真 bug（都已提交、都带实测）
+
+| # | bug | 位置 | 实测效果 |
+|---|---|---|---|
+| 1 | `stop 0x102`（线程退出）被当作"暂停续跑" → 渲染线程僵尸自尽循环 | `spu_channels.c` | 50 s 内 200 次 → **0 次** |
+| 2 | `stop 0x110`（收事件）服务被"永不 halt"规则挡在前面 → 从未执行 | `spu_channels.c` | 开始收到真事件（`[spu-recv] got=1`）|
+| 3 | `sys_time_get_current_time` 返回"开机秒数"而非 Unix 纪元时间（差约 56 年）| `sys_timer.c` | ADX2 voice 槽 0 → **14**，且 voice 对象与 RPCS3 **逐字节一致** |
+
+外加一批探针：`SPU_LS_DUMP_GATE`、`SPU_STOP_CODE`、`SPU_PCHIT`/`SPU_PCPATH`、`PS3_WRAP_RET`、
+`PS3_WRAP_RANGE`、`AUDIO_CHSTAT`、`work/gdblive.py`（RPCS3 在线断点/内存控制台）、
+`work/ls_diff.py`、`work/spu_xref.py`。
+
+### 51.2 现在的断点（一句话）
+
+> voice 已经和硬件一致、总线渲染每块都在跑、端口参数也正确，
+> **但 ADX2 构造的那份音频缓冲描述符是错的**（尺寸 32 倍、字段是索引而不是地址），
+> 所以渲染器拿不到工作、端口里只有音乐。
+
+### 51.3 下一步（给后来者，按顺序）
+
+1. 反查谁填 `0x1111B960` 那张表（调用者 `0x378xxx`，`lr=0x37845C`），确认 `+0x34` 的尺寸来源；
+2. 重点看 `0x2000` 是不是 `portSize/nch`（65536/8 = 8192 = **正好 0x2000**！）——
+   如果 ADX2 是按"每声道字节数"算的，那么 RPCS3 的 `0x100` 就意味着它的 `portSize` 是 2048，
+   即 **RPCS3 那边端口实际是 2 声道/1 块**。这一条可以在 RPCS3 里用 `GetPortConfig` 的返回验证
+   （把 `cellAudio` 日志级别调到 trace 即可），是本轮发现的最具体、最容易证伪的假设。
