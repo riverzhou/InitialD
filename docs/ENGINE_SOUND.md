@@ -4436,3 +4436,45 @@ ctx->gpr[0] = vm_read32(ctx->gpr[31] + 0x30);   ...
 ```
 python work/diff_race.py <RPCS3_dump_dir> work/vmrace2/vm_00.bin
 ```
+
+### 57.3 借 RPCS3 的比赛态 dump，taskset 状态**逐字节对齐**了
+
+用户在 RPCS3 里跑到比赛（引擎声在响）并导出 dump
+（`BLJM60055_guest_memory_20261212_130738_395`）。用它对照，发现并修掉两处**确定的**差异：
+
+| 项 | 我们（修前）| RPCS3 | 修法 |
+|---|---|---|---|
+| `taskset->wid` (+0x74) | 0（**硬编码**）| 1 | 取实例 workload 掩码里第一个空位的 id（RPCS3 `cellSpurs.cpp:2353` 的 `countl_one`）|
+| `wkl_flag_wait_task` (+0x72) | 0 | 0x80 | 创建 taskset 后写 0x80（RPCS3 `cellSpurs.cpp:3979`）|
+| `ready` (+0x10) | 0xC0000000（**永不清**）| 0 | 任务开始运行时清 ready |
+| `waiting` (+0x50) | 0 | 0xC0000000 | 进 WAIT_SIGNAL 置 waiting、清 running/ready/signalled |
+| `last_scheduled_task` (+0x73) | 0 | 1 | 任务开始时打点 |
+
+依据：RPCS3 的 `SPURS_TASKSET_REQUEST_WAIT_SIGNAL`（`cellSpursSpu.cpp:1476`）明确写
+`running &= ~bit; waiting |= bit; signalled &= ~bit; ready &= ~bit`。
+
+修完实测（菜单态，与 RPCS3 菜单 dump 对照 0x80 字节头）：
+
+```
+taskset 头差异（除实例指针）: 0
+```
+
+⇒ **第一个完整结构与硬件 dump 逐字节一致**。附带效果：WAIT_SIGNAL 次数从 5 涨到 73
+（任务在正常循环而不是卡在"就绪"）。
+
+**但 CRI 的 `E08080900` 依旧每会话 3–4 次，SE 仍无声** ⇒ taskset 状态不是卡点。
+
+### 57.4 下一处待对齐：`CellSpurs` 实例
+
+同样方法对照 `CellSpurs` 实例（我们 `0x100D3A80` / RPCS3 `0x300D3A80`），前 0x200 字节里
+**24 个字段不同**，典型：
+
+```
++0x60/+0x64  ours=0xFFFFFFFF   rpcs=0x00000000
++0x70        ours=0          rpcs=0x0000F800
++0x74        ours=0x000003FF rpcs=0x800003FF
++0xB0        ours=0          rpcs=0xC000FFFF
++0xC0/+0xC4  ours=0          rpcs=0xFFFFFFFF
+```
+
+下一轮就按这个表逐项查"我们为什么没写"，与 taskset 一样一项一项对齐。
