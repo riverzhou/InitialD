@@ -3356,3 +3356,58 @@ from 0x0035029c in 0x350288..
 比赛态是更好的比较点（连续发声、状态稳定）。下一步对 `0x110F15C6` 这类"衰减缓冲"做归属识别：
 它前面 0x20 字节的结构头（`00024C80 00025300 …`）能反查出它是 CRI 的哪个对象
 （混响/延迟/ASR 的哪一路），从而确定"信号应该从哪进来"。
+
+### 53.38 **CRI 自己报错了**：`E08080900: Address of sound data from SPU is 0`
+
+这是整轮调查里第一次拿到**游戏方的明确错误**（不是我的推断）：
+
+```
+[cellSpurs] CreateTask(id=1, entry=0x7A8100, arg=00400000 00F60F00 00F60F7C 00F69080 ctx=0x0FEFD940)
+[cellSpurs] CreateTask(id=2, entry=0x7A8100, arg=00400001 00F61180 00F611FC 00F69080 ctx=0x0FEFD940)
+Error(criAudio) = E08080900:Address of sound data from SPU is 0.      (×3)
+[cellSpurs] EventFlagWait WAKE flagEA=0x00F61000 pattern=0xFFFF got=0x0002
+```
+
+⇒ **SE 解码走的是 SPURS 任务（entry `0x7A8100`），任务跑完后 CRI 从 SPU 拿到的"声音数据地址"是 0。**
+这正好对上我们早先的观测：voice 对象存在、但它的数据块是空的（50.7 / 53.36）。
+
+### 53.39 任务属性里的 `sizeContext` 是坏的（但不致命）
+
+`CreateTaskWithAttr` 打出的原始 256 字节开头：
+
+```
+[0] 01000000  revision=1
+[1] 50D9EF0F  sizeContext = 0x0FEFD950   <- 是个栈地址，不是大小
+[2] 40D9EF0F  eaContext   = 0x0FEFD940
+[4] 00817A00  eaElf       = 0x007A8100
+[7] 50D9EF0F  argument    = 0x0FEFD950
+```
+
+原因在 53.16 记过的"六参数形式"：CRI 只传 r3..r8，**r8 是参数指针**，
+而我们的 8 参数原型把它当成 `sizeContext` 收下。
+
+不过查了 `cellSpursCreateTask` 的实现——`(void)context; (void)sizeContext;` **两者都被忽略**，
+所以这个坏值目前不影响行为（虽然语义是错的，应当修）。
+
+### 53.40 关键差异：RPCS3 有 **4 个 SPU 线程**，我们只有 1 个
+
+RPCS3 的 dump 里 4 份 LS 与 manifest 的 pc：
+
+```
+spu_02000000   pc=0x21494   (CriSr, 停在 stop 0x110)
+spu_02000001   pc=0x00CC4   (SPURS kernel 空闲循环)
+spu_02000002   pc=0x00CC4
+spu_02000003   pc=0x029F0
+```
+
+我们只创建了 **1 个** SPU 线程（`0x2000` CriSr），SPURS 那边是用宿主线程模拟的（`[taskset] built SpursTasksetContext image=4`）。
+
+⇒ **CRI 的 SE 解码任务在我们这里跑的是"模拟的任务上下文"，SPU 任务库从上下文里读参数。
+如果那 16 字节的 `CellSpursTaskArgument`（`0x0FEFD950`）没有被正确装进任务上下文，
+任务读到的就是 0 —— 也就是 CRI 报的"sound data address is 0"。**
+
+### 53.41 下一轮（唯一目标）
+
+查我们的 SPURS 任务派发有没有把 `CellSpursTaskArgument`（16 字节，来自 `argument_ea`）
+真正写进任务上下文/LS：`spu_workload_dispatch` 收到的是 `args=0x0FEFD940`（属性 EA），
+需要确认它是否再去读 `argument_ea` 并把 16 字节放到 SPU 任务库期望的位置。
