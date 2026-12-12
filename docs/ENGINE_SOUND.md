@@ -3894,3 +3894,53 @@ if ((sizeContext < 0x400 || sizeContext > 0x100000) &&
 > **任务、参数、上下文、等待槽、LS 分配全部正确，但它读的那块工作区是空的。
 > 也就是说，"有没有活"取决于 PPU 侧 CRI 有没有把工作写进 `0x11401980`，
 > 而它没有写。**
+
+### 53.68 顺着调用点把三个参数全部纠正（都与实机调用点一致）
+
+反查 import 调用点（`0x43D50C`）在 lift 产物里的寄存器设置，得到真实调用形状：
+
+```
+r3 = sp+0x90   (attr)
+r4 = 1         (revision)
+r5 = r5|1      (sdkVersion)
+r6 = r26+?     (eaElf = 0x7A8100)
+r7 = sp+0x70   -> 描述符 { *(r26+0x0C), *(r26+0x1C), toc }
+r8 = sp+0x80   -> CellSpursTaskArgument 块
+r9 = *(r26+0x10)
+```
+
+而 `r26` 就是 CRI 的参数块，实测 `+0x0C = 0x11401980`、`+0x10 = 0x0003D400`、`+0x1C = 0x00F60F7C`。
+
+即：**eaContext = `*(r7)`（CRI 堆里的上下文区），sizeContext = r9（0x3D400），argument = r8 块。**
+
+三处都已按此改正：
+
+```
+[cellSpurs] attr ctx-from-descriptor: r7=0x0FEFD940 -> ctx=0x11401980
+[cellSpurs] attr ctx-from-descriptor: r7=0x0FEFD940 -> ctx=0x1143ED80   (0x11401980 + 0x3D400，正好相邻)
+[cellSpurs] attr order fix: sizeContext 267376976 -> 250880 (was r8, now r9)
+[cellSpurs] CreateTask(id=1, entry=0x7A8100, arg=00400000 00F60F00 00F60F7C 00F69080 ctx=0x11401980 …)
+```
+
+⇒ 现在任务的**上下文区（CRI 堆、250 KB、两个任务相邻）、大小、参数块**全部正确。
+（中途还修掉一个我自己引入的回归：`argument_ea` 一度被写成 `0x3D400`，
+已通过保存 `r8_orig` 修回。）
+
+### 53.69 仍然没出声，但这一轮修的三处都是真错
+
+`ran零=5 / CRI错误=3 / 音频端口仍只有音乐` —— 行为没变。
+
+不过这三处与**实机调用点逐字对应**（不是我猜的），都属于"应该修"的范畴：
+
+| 修复 | 依据 |
+|---|---|
+| `TI_CONTEXT |= alloc_ls_blocks` | RPCS3 `cellSpurs.cpp:4123` 的公式 |
+| `sizeContext` 取 r9 | 调用点 `r9 = *(r26+0x10) = 0x3D400` |
+| `eaContext` 取 `*(r7)` | 调用点 `r7 -> {ctx, obj, toc}` |
+
+### 53.70 下一轮
+
+任务现在拿到了正确的上下文区与参数块，但仍判"没活"。
+下一步：把 `0x11401980` 那块上下文区在任务停下时打出来（它现在是 250 KB 的独立区域，
+不再是栈），看任务库有没有往里写自己的状态（寄存器保存区、工作指针）。
+**如果那里也是全 0，就说明任务根本没开始执行就被判定无事可做。**
