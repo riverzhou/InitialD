@@ -4240,3 +4240,36 @@ vm_01: 0xF60F00 = 00000001 00000000 00000000 11401980 0003D400 00F60F80 00F61000
 - 但它把问题从"ADX2 无声"缩到"一个字段的交接"，沿途修掉了 7 个确定的运行时错误，
   并留下了可复用的观测器和一份**包含多次自我否证**的记录（wobj=0、上下文全 0、ran=0ms 都被后来的数据推翻）。
 - 最后 8 轮我只会做第 1 条那类低成本验证，不再做会破坏现状的改动。
+
+### 55.17 报错是**同步**发生的：就在 `CreateTask(id=2)` 的下一行
+
+`PS3_SCTRACE=1` 抓到的精确序列：
+
+```
+[cellSpurs] _TaskAttributeInitialize(eaElf=0x007A8100 ctx=0x11401980 szctx=250880 …)
+[cellSpurs] CreateTask(id=1, entry=0x7A8100, arg=00400000 00F60F00 00F60F7C 00F69080 ctx=0x11401980 …)
+[cellSpurs] _EventFlagInitialize(… flagEA=0x00F61200 …)
+[cellSpurs] _EventFlagInitialize(… flagEA=0x00F61280 …)
+[cellSpurs] _TaskAttributeInitialize(eaElf=0x007A8100 ctx=0x1143ED80 szctx=250880 …)
+[cellSpurs] CreateTask(id=2, entry=0x7A8100, arg=00400001 00F61180 00F611FC 00F69080 ctx=0x1143ED80 …)
+Error(criAudio) = E08080900:Address of sound data from SPU is 0.       <-- 紧接着
+[sc] 131(…) tid=18 …                                                    <-- 之后才有 syscall
+```
+
+⇒ **中间没有任何 syscall / 等待**：CRI 建完两个解码任务，**立刻**同步检查某个值，发现是 0 就报错。
+
+这解释了为什么"任务其实在工作"却仍然报错：**检查发生在任务产出之前**，
+所以那个被检查的字段必须在一个任务**上一轮**就已经写好，或者根本不该由任务写。
+
+结合 55.14/55.16（`0xF60F00` 的 `+0x04`/`+0x08` 恒 0、且**没有任何 PPU/SPU 写过**），
+最可能的解释是：
+
+> CRI 在 `CreateTask` 之后立刻读某个"声音数据地址"字段，而这个字段本应由
+> **SPU 解码任务在自己的上下文中维护、并通过 `PUTLLC` 写回** ——
+> 我们的运行时拦截了任务库的 syscall 跳板，**任务的写回路径没有真正落到 guest 内存**。
+
+### 55.18 剩下的 6 轮
+
+不再改代码。若还有余量，只做一件低成本的事：
+对 `0x11401980` 那 250 KB 区域做一次**全程**写监听（不是单字），
+确认 SPU 任务的 DMA 写回从未发生——这能直接把 55.17 的最后一句从推测变成结论。
