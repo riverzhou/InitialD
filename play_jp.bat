@@ -36,12 +36,11 @@ rem The runtime only fills the pressure words when PAD_PRESS_FILL is set, so
 rem without this the car never leaves the start line (measured: p19=0 while the
 rem digital R2 bit was held).  See docs/FINDINGS.md round 228.
 set "PAD_PRESS_FILL=1"
-rem SPU float mode: the PS3 SPU runs round-toward-zero with flush-to-zero.
-rem Our default is RN/no-FTZ.  Measured effect: the ADX2 decoder's output
-rem bytes change (a denormal value flushes to a clean 0x80 silence).  That is
-rem the correct hardware semantics, but it does NOT by itself produce SE --
-rem see ENGINE_SOUND.md 66.6/66.7.
-set "SPU_FLOAT_RZ=1"
+rem SPU float mode (SPU_FLOAT_RZ) is deliberately NOT enabled here.
+rem It is the correct hardware semantics (round-toward-zero + flush-to-zero)
+rem and it changes the ADX2 decoder's output bytes, but it does NOT produce
+rem SE, and it measured ~34 fps against ~43 fps without it -- a 20% loss for
+rem no audible gain.  Re-enable only while actively testing that hypothesis.
 
 rem --- audio diagnostics ------------------------------------------------------
 rem On by default so one run leaves evidence: work\audio_user.f32 is the final
