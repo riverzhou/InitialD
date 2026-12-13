@@ -437,3 +437,49 @@ Enter / Tab   → START / SELECT
 
 **本作的 `ENGINE_SOUND.md` 有 13000 行，其中 33 条是"我上次说错了"。
 这些"说错了"的记录，比"说对了"的更有价值——它们防止下一个人重走。**
+
+---
+
+## 9. 附录：本项目的发布配置（可复用）
+
+### 9.1 仓库结构（发布态）
+
+```
+docs/            文档（含本手册、PITFALLS、ENGINE_SOUND）
+port/            移植工程主体（main/stubs/port_extension）
+tools/           解包、IDA 辅助、上游 PR 补丁
+patches/         本项目对上游的历史补丁（编号）
+launcher/        recomplauncher 集成配置
+setup.bat        recomplauncher 的 prepare 入口
+play.bat         启动脚本
+LICENSE          GPLv3
+.gitignore       排除 work/、port/build*/、ps3recomp/、gamedata/、dist/
+```
+
+**`ps3recomp/` 是独立 git 仓库，主仓库忽略它** —— 用 `tools/upstream_prs/` 里的补丁应用。
+
+### 9.2 发布物（二进制）
+
+**`port/build_rel/InitialD.exe` 是**自包含**的：lift 产物已经编译进去（约 250 MB）。**
+
+**⇒ 发布包 = exe + `play.bat` + `README.txt` + `LICENSE`，压缩后约 100 MB。**
+
+**⇒ 用户不需要工具链，只需要自己的游戏数据。**
+
+### 9.3 分发时的法律边界
+
+- **仓库里不含任何游戏数据**（ISO/EBOOT/存档/模型/音频）
+- **用户必须自备光盘镜像**，自行解包 + 解密 EBOOT
+- **代码 GPLv3；游戏著作权归 SEGA / 講談社 / しげの秀一**
+
+**⇒ `.gitignore` 里要显式排除 `gamedata/`（存档属于用户数据 + 游戏内容）。**
+
+### 9.4 让项目被发现的几个动作
+
+| 动作 | 作用 |
+|---|---|
+| 仓库设 **topics**（`ps3`、`static-recompilation`、`ps3recomp`…）| GitHub 搜索 |
+| **`launcher/recomplauncher.json`** | recomplauncher 平台一键安装 |
+| **`setup.bat`** 遵循 recomplauncher 的 `progress <0-1> <text>` 协议 | 同上 |
+| 向上游提交 PR | 上游 README 的"游戏列表"里可能会收录 |
+| Release 附带**预编译二进制** | 大幅降低试用门槛 |
