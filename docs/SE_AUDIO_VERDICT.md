@@ -1146,3 +1146,88 @@ ps3recomp : 干净（018bf3c），仅有两个与本任务无关的历史未跟�
 
 **有 → SE 其实是好的，本会话一直在追一个不存在的问题；**
 **没有 → 再去验证 23.4 那三条与 SE 的因果关系。**
+
+---
+
+## 24. 本批（30 轮）终态：机制已查清，根因仍未定位
+
+### 24.1 终态验证
+
+```
+构建      : 最新（ninja: no work to do）
+主仓库    : 干净（61ab139）
+ps3recomp : 干净（8dccd0b）
+进程      : 无残留
+文档      : 14,757 行
+```
+
+### 24.2 **本批最重要的成果：`E08080900` 的机制从推测变成事实**
+
+**四行连在一起的日志确立了完整因果链：**
+
+```
+[WAIT] event_queue_receive(q=5 timeout=16666) tid=1 lr=0x0037408C
+[SPU] thread_connect_event tid=0x2000 queue=0x5 et=0x1 spup=0x0
+[SPU] group_start id=0x1000 tid=0x2000 entry=0x00000100 -> LIFTED (image 1)
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000000 -> q=5
+```
+
+**⇒ SE 驱动（`sub_374140`，`lr=0x0037408C`）在队列 5 上等；
+CriSr（`image 1`）通过出站邮箱投递的**就是 0**。**
+
+**⇒ 而 `SPU_MBOX0_DUMP` 显示 CriSr 是在它的**停车点 `pc=0x21490`** 反复写 0
+（本会话早前已知该 PC 是它的 park 点，90 秒 17676 个采样全在这）。**
+
+**⇒ 即：CriSr 一直在"没活干 → 回 0"的循环里。**
+
+### 24.3 本批修好的实现缺失（6 处，全部对照 RPCS3 源码）
+
+`CellSpursTasksetAttribute` 布局（`maxContention@0x18`）· `wklInfo1[wid].priority` ·
+`wklMaxContention` · `sysSrvMsgUpdateWorkload` · `CreateTasksetWithAttribute` 传参 ·
+`_TasksetAttributeInitialize` 写 priority · `add_task` 的 `pending_ready`/`wklSignal`/`handlerDirty`
+
+**⇒ 实测 guest 侧 SPURS 数据现在全部正确，且无回归。**
+
+### 24.4 本批建成的验证基础设施（这是最实在的产出）
+
+| 工具 | 作用 |
+|---|---|
+| **`PAD_CMD_FILE`** | **实时文件驱动输入**（看一帧→写按键→再看），不重启、不抢焦点 |
+| `PAD_SCRIPT` | 时间驱动按键序列 |
+| `SPU_PUTLOG` / `SPU_GETWATCH` | 全部 SPU 写入 / 指定地址读取 |
+| `SPU_MBOX0_DUMP` | CriSr 写 0 时的 pc/lr/寄存器现场 |
+| `SPURS_TASKSET_AS_WORKLOAD` | 让协调器调度 taskset（实测有效）|
+| `SPURS_WKLDBG` | wklInfo1/wklSignal 的写入与消费 |
+
+**⇒ 完整链路：启动 → 导航进比赛（○×5 + START）→ R2 发动引擎 → 录音 → 频谱分析，全自动 4–5 分钟。**
+
+### 24.5 被本批否证的假设（重要，别再走）
+
+| 假设 | 怎么被否证的 |
+|---|---|
+| "协调器不调度 taskset 导致 SE 无声" | 用 `SPURS_TASKSET_AS_WORKLOAD` 让它调度后（PM 解析成功、`wklSignal` 位被消费），**SE 仍不响** |
+| "`0x8001000A` 是错误码" | 前面是 `brz r3`，只是非零数据；且该常量在 EBOOT/SPU 镜像里搜不到 |
+| "`race.afs` 被打开 = 进了比赛" | 它在**启动阶段**（日志第 865 行）就打开 |
+| "我注入进了比赛" | 那几次是**片头动画**或用户手动操作 |
+
+### 24.6 下一步（明确，但工作量大）
+
+**读懂 CriSr（`work/spu/images/spu_0000_at_00742880.elf`，image 1）
+对那条初始化消息的处理逻辑：**
+
+1. 它从 `SPU_RdInMbox` / 事件队列收到 `0x1111BB00/0x1111FC00/0x1111FD00`；
+2. 它应该把数据写进那些地址并回一个地址；
+3. **实际它回了 0，且停在 `pc=0x21490`。**
+
+**⇒ 这是一个 SPU 代码阅读任务：从 `0x21490` 往回找它的状态机，
+看是哪个分支导致"没活干"。**
+
+**工具已就绪：`SPU_MBOX0_DUMP`、`SPU_PUTLOG`、`SPU_LS_DUMP`、`spu_xref.py`。**
+
+### 24.7 判断
+
+**30 轮没搞定 SE。但把"从 SPU 拿到的地址是 0"这条错误，
+从一句猜不透的消息，变成了**一条四行日志就能复现的确定机制**，
+并留下了完整的自动验证链。**
+
+**⇒ 这不是"又猜错了"，而是**把猜测的空间压缩到了 CriSr 的一个状态机分支**。**
