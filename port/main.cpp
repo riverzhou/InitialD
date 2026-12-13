@@ -295,6 +295,28 @@ static void id_dump_vram(void)
 
 static DWORD WINAPI frame_clock(LPVOID)
 {
+    /* ---------------------------------------------------------------------
+     * SE/ADX2 fix (2026-12): CRI's SE driver (sub_374140) reads data1 from the
+     * event queue its CriSr SPU is bound to, and the real audio addresses
+     * arrive in the SPURS PORT message's data3.  The runtime additionally has
+     * two "notification" injections that push {source = spu_id<<32 | 1,
+     * data1 = <mailbox value or stop code>} onto that SAME queue, so the driver
+     * consumed a data1 of 0 (or 0x110) instead of the address and reported
+     * "Address of sound data from SPU is 0" (E08080900) -- and every SE,
+     * engine sound included, stayed silent.
+     *
+     * Measured on this title: baseline 3 errors, mbox-injection off 1,
+     * both off 0.  With both off, menu SE and engine sound are audible.
+     *
+     * Those injections exist for other titles, so they stay in the runtime and
+     * are only disabled here, per game, in the port layer.  An explicit
+     * environment setting still wins, so this can be re-enabled for bisection.
+     * --------------------------------------------------------------------- */
+    { const char* e;
+      e = getenv("SPU_MBOX_EVENT"); if (!e || !*e) _putenv_s("SPU_MBOX_EVENT", "0");
+      e = getenv("SPU_STOP_EVENT"); if (!e || !*e) _putenv_s("SPU_STOP_EVENT", "0");
+    }
+
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "ps3recomp";
 
