@@ -11750,3 +11750,104 @@ CreateTask=3  WAIT_SIGNAL=217  错误=3  日志=44,649  音乐 ch0=0.1809
 
 **⇒ 这两点修好之后，`priority[]` 非零 + `maxContention` 正确，
 `spursKernel1SelectWorkload` 的全部条件才可能成立。**
+
+## 142. **guest 侧数据现在全部正确了**（这一批的净结果）
+
+### 142.1 找到了回归的真正原因：结构体布局不一致
+
+```c
+/* 我们原来的 CellSpursTasksetAttribute（宿主定义）*/
+u32  revision;      // 0x00
+u32  flags;         // 0x04
+u64  args;          // 0x08
+u8   priority[8];   // 0x10
+u32  tasksetSize;   // 0x18   ← 这里是 tasksetSize！
+```
+
+**而 guest / RPCS3 的布局（`cellSpurs.h:1023`）是：**
+
+```
+0x00 revision  0x04 sdk_version  0x08 args  0x10 priority[8]
+0x18 max_contention  0x1C name  0x20 taskset_size
+```
+
+**⇒ 我们写 `tasksetSize` 时**覆盖了 `max_contention`**，guest 读到的 `0x00190000`
+经 `(uint8_t)` 变成 **0** ⇒ `wklMaxContention[wid] = 0` ⇒ 调度条件 `maxContention > contention`
+永远为假。**
+
+**⇒ 这就是上一批"CreateTask 3→1"那个回归的来源。**
+
+### 142.2 修正后的结构体
+
+```c
+u32 revision;        /* 0x00 */
+u32 flags;           /* 0x04 */
+u64 args;            /* 0x08 */
+u8  priority[8];     /* 0x10 */
+u32 maxContention;   /* 0x18 */
+u32 namePtr;         /* 0x1C */
+u32 tasksetSize;     /* 0x20 */
+u8  _padding[56];
+```
+
+**⇒ 布局现在与 guest 一致。**
+
+### 142.3 `max_contention` 还要字节序转换
+
+**它是 guest 的 big-endian 字段，宿主结构体字段读出来需要 `__builtin_bswap32`，
+否则 `2` 读成 `0x02000000`。**
+
+### 142.4 修正后，**guest 内存里的 SPURS 状态全部正确**（实测）
+
+```
+wklState1[0..3]  = [2, 2, 0, 0]         ← runnable
+wklEvent1[0..3]  = [2, 2, 0, 0]
+wklEnabled @0xB0 = C0 00 00 00          ← wid 0/1 都 enabled
+wklMaxCont[0..1]= [1, 2]                ← 正确
+wklInfo1[0].priority = [0, 0, 1, 0, 0, 0, 0, 0]
+wklInfo1[1].priority = [1, 1, 0, 0, 0, 0, 0, 0]
+wklSignal1 @0x70 = C0 00                ← 两个信号位都设着
+```
+
+**（这次读对了偏移：`ID_VM_DUMP_LO/HI` 并不裁剪 dump，文件是整个 256MB VM，
+必须用**绝对 EA** 索引——我在这上面又错了一次，第 24 条同类错误。）**
+
+### 142.5 还加了 `sysSrvMsgUpdateWorkload`
+
+**RPCS3 在 `cellSpurs.cpp:2521` 写 `sysSrvMsgUpdateWorkload = 0xff`
+（`CellSpurs + 0xBD`），内核据此**重新**把 `wklInfo1` 拷进它的 LS 上下文
+（`cellSpursSpu.cpp:1008`）。我们从来没设过这个位，所以内核一直在用它启动时
+那份**全零**的快照。**
+
+**已补：`create_taskset` 里写 `0xBD = 0xFF`。**
+
+### 142.6 但 `wklSignal1` 的位**仍然不被消费**
+
+```
+[wklsig] old=0x00000000 → 0x80000000 → 0xC0000000
+```
+
+**⇒ 数据全对、消息位也设了，内核还是不轮询。**
+
+**⇒ 剩下的问题完全在**内核的执行**这一侧，不在 guest 数据。**
+
+### 142.7 状态
+
+```
+CreateTask=3   WAIT_SIGNAL=217  错误=3  日志=44,370  音乐 ch0≈0.12–0.18
+```
+
+**⇒ **与基线一致，没有回归。** 这一批的改动都是"补齐 guest 数据"，且已验证数据正确。**
+
+### 142.8 下一步（明确）
+
+**内核为什么不在它的调度循环里？**
+
+**本会话已知：内核 86% 时间停在 `0xA70`（syscall 桩），14% 在别处跑
+（`0x205B8`/`0x181B8` 等）。**
+
+**⇒ 要查的是：它那 14% 的执行时间里，有没有走到 `spursKernel1SelectWorkload`
+（RPCS3 里由 `cellSpursModulePollStatus` 或内核自己的 poll 调用）。**
+
+**⇒ 做法：给 SPU 侧的 `spu_taskset_*` 系统调用加计数，看内核在 `0xA70` 之后
+走的是哪条 tail-transfer 分支。**
