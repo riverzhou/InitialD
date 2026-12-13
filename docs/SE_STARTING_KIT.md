@@ -337,3 +337,51 @@ CRI 对象图（按指针走、内容逐字相同）· CRI 参数块（24/24）�
 - **7 个可用工具**（见本文件第 9 节）；
 - **`AUDIO_WAV` 录音 + `LD_FRAME_DUMP` 看画面**，两个都被验证有效；
 - **本文件开头的 14 条作废清单** —— 那是 327 轮换来的。
+
+
+---
+
+## 13. **最优先的排查方向：`task=2` 从不运行（第 346 轮确认）**
+
+### 13.1 事实
+
+统计全部 `[spu_workload] WAIT_SIGNAL#N enter task=…`：
+
+```
+task=0: 102 次
+task=1: 100 次
+task=2:   0 次
+```
+
+**两个 taskset 里，`0x1147C380` 也从未运行过任何任务（1331 处 vs 1 处）。**
+
+### 13.2 已经排除的解释
+
+| 解释 | 为什么不成立 |
+|---|---|
+| CreateTask 没派发 | `cellSpurs.c:1408` 末尾调用了 `spu_workload_dispatch_async(...)` |
+| 镜像加载失败 | 日志里没有 `async image=… ELF LOAD FAILED` |
+| CreateTask 被拒 | 没有 `REJECT` 行 |
+| 任务身份捕获竞态 | `cellSpurs.c:1330-1331` 在派发前设好了 `g_ydkj_real_taskid`；注释显示这个竞态早已修过 |
+| 派发只在 SPU 提交首行时触发 | 这条假设作废（CreateTask 自己就派发） |
+
+### 13.3 剩下要看的
+
+**`spu_workload.c` 里"派发之后 → `WAIT_SIGNAL` 之前"这一段。**
+
+具体是：`spu_workload_dispatch_async()` 建好 `j` 之后，
+到 `spu_run_lifted_job_abi()` 里打出 `WAIT_SIGNAL#N enter task=j->taskid` 之间。
+
+**可能的分叉点：**
+- `spu_async_run()` 里 `loaded` 为假但没有打日志的分支；
+- `ts_ls_get(taskset, taskid)` 的分槽；
+- `spu_taskset_mark()` 之后 taskid 被改写。
+
+### 13.4 为什么这条线索值得优先
+
+- **在我们自己的代码里**，不是游戏分支；
+- **可观测**（数 `enter task=` 就够）；
+- **与错误时序吻合**：`CreateTask(id=2)` 之后立刻 3 次 `E08080900`；
+- **不需要新的观测工具**。
+
+**⇒ 如果只能做一件事，从这里开始。**
