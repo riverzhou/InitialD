@@ -11644,3 +11644,109 @@ _cellSpursTasksetAttributeInitialize(attr, rev, sdk, args, priority, maxContenti
 
 **⇒ 但只要把 attribute 的 priority 填对，这条链就通了。
 这是本会话第一次有一条**完整可追、每一环都有 RPCS3 源码对照**的路径。**
+
+## 141. 用 RPCS3 源码深挖 `priority[]`：找到完整链条，但改动导致回归，已回滚
+
+### 141.1 根因链（每一环都有 RPCS3 源码对照）
+
+```
+kernelCtxt->priority[i]         LS 0x100 + 0x1EC? 实际 0x2A0
+   ↑ cellSpursSpu.cpp:1044
+wklInfo1[i].priority[spuNum]    CellSpurs + 0xB00 + i*0x20 + 0x18
+   ↑ spursSysServiceActivateWorkload
+cellSpursAddWorkloadWithAttribute   (由 create_taskset 内部调用)
+   ↑
+CellSpursTasksetAttribute.priority[8] @ +0x10, max_contention @ +0x18
+   ↑
+_cellSpursTasksetAttributeInitialize(attr, rev, sdk, args, priority, maxCont)
+```
+
+**工作判定（`cellSpursSpu.cpp:spursKernel1SelectWorkload`）：**
+
+```c
+if (runnable && ctxt->priority[i] != 0 && spurs->wklMaxContention[i] > contention[i])
+    if (wklFlag || wklSignal || (readyCount != 0 && requestCount > contention[i])) { 选中并清信号 }
+```
+
+**实测（`work/tls/task_img4_*.bin` 内核 LS 快照）：**
+- `wklRunnable1` (LS 0x2EC) = 0x0000
+- `priority[0]` (LS 0x2A0) = 0x0000
+
+**⇒ 第一道条件就挡住所有 workload。**
+
+### 141.2 我们这条链上的四个丢参点（全部是 `(void)x;` 或传 `NULL`）
+
+| 位置 | 原文 | 性质 |
+|---|---|---|
+| `spurs_create_taskset` | `(void)priority; (void)maxContention;` | **优先级被丢弃** |
+| `cellSpursCreateTasksetWithAttribute` | `spurs_create_taskset(..., NULL, 0, size)` | **传 NULL** |
+| `_cellSpursTasksetAttributeInitialize` | `(void)priority; (void)maxContention;` | **优先级被丢弃** |
+| `spurs_taskset_add_task` | 只设 `ENABLED`/`READY` | RPCS3 还设 `pending_ready` + SendWorkloadSignal + WakeUp |
+
+### 141.3 我四处的补丁，以及它们**造成的回归**
+
+补完之后实测：
+
+```
+[cellSpurs] TasksetAttr ea=0x0FEFD840 pri_ea=0x0FEFDB1C maxCont=2 pri=0101
+[wklsig] taskset=0x1147C380 spurs=0x100D3A80 wid=0 off=0x70 bit=0x8000 old=0x00000000
+```
+
+**⇒ 优先级确实写进去了（`pri=0101`），`wklSignal` 位也被消费了（`old=0x00000000`）。
+
+**但是：**
+
+| 指标 | 基线（回滚后）| 打完补丁 |
+|---|---|---|
+| `CreateTask(id=)` | **3** | **1** |
+| `WAIT_SIGNAL` | **217** | **11** |
+| `EventFlagSet` | 96 | **0** |
+| `E08080900` | 3 | 3 |
+| 日志行 | 44,649 | 49,041 |
+
+**⇒ 游戏的执行路径被**改变**了：只创建 1 个任务、没有 EventFlagSet。**
+
+**⇒ 这看起来像回归（少了 2/3 的 SPURS 活动），而不是修复。**
+
+### 141.4 我做了什么
+
+**已把 `ps3recomp/libs/spurs/cellSpurs.c` 回滚到 HEAD，补丁保存为
+`work/rpcs3_spurs_attempt.patch`（207 行），基线验证恢复：**
+
+```
+CreateTask=3  WAIT_SIGNAL=217  错误=3  日志=44,649  音乐 ch0=0.1809
+```
+
+### 141.5 为什么回归，最可能的原因
+
+**`maxCont=1638400` 这个观测值：**
+
+```
+[wklpri] wid=1 pri_ea=0x0FEFD850 maxCont=1638400
+```
+
+**`(uint8_t)1638400 = 0` ⇒ `wklMaxContention[1] = 0` ⇒ 条件
+`wklMaxContention[i] > contention[i]` 变成 `0 > 0`，**永远假**。**
+
+**⇒ 我把 `max_contention` 写成了错的值（读到的是 `0x00190000` 而不是 `2`），
+结果比不写还糟。**
+
+**⇒ 根因可能是我在 `CreateTasksetWithAttribute` 里用 `vm_base[ae+0x18..]` 手动拼 be u32，
+而那个地址上是别的东西（attribute 里 max_contention 的位置可能不是 0x18，
+或者 `attr` 与 `attr_h` 指向不同副本）。**
+
+### 141.6 给下一个人的明确下一步
+
+**补丁在 `work/rpcs3_spurs_attempt.patch`，可以直接 `git apply` 后继续。**
+
+**只需修正两点：**
+
+1. **`max_contention` 的来源**：不要手动拼字节，直接用 `attr_h->max_contention`
+   （host 侧已翻译的结构体字段）；确认 `CellSpursTasksetAttribute` 在我们这边的
+   C 结构体定义与 RPCS3 一致（`priority[8] @ 0x10`、`max_contention @ 0x18`）。
+2. **`wklInfo1[wid].uniqueId`**：我写成了 `wid`，RPCS3 用的是 workload 的 uniqueId
+   （同一 `addr` 的工作负载共享），可能影响 `weight` 计算里的
+   `ctxt->wklUniqueId[i] == ctxt->wklCurrentId`。
+
+**⇒ 这两点修好之后，`priority[]` 非零 + `maxContention` 正确，
+`spursKernel1SelectWorkload` 的全部条件才可能成立。**
