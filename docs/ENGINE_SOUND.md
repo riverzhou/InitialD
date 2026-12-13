@@ -10028,3 +10028,51 @@ return CELL_OK;
 或者 `taskid` 的推导把它和 task 1 合并了。**
 
 **这一段的代码都在 `spu_workload.c` 里，不需要执行轨迹工具就能读。**
+
+## 117. **重大更正：三个 SPURS 任务全都启动了（第 115 节的结论作废）**
+
+### 117.1 加了 `SPU_JOBLOG` 之后的真相
+
+在 `spu_async_thread()` 入口加一行日志（`SPU_JOBLOG=1`），看**每个 job 是否真的起了线程**：
+
+```
+[joblog] START image=3 task=0 taskset=0x1147C380 args=0x1147DC80
+[joblog] START image=4 task=0 taskset=0x11400080 args=0x11401980
+[joblog] START image=4 task=1 taskset=0x11400080 args=0x1143ED80
+```
+
+**三条 —— 正好对应三次 `CreateTask(id=0/1/2)`。**
+
+### 117.2 我错在哪里
+
+| `CreateTask` 的 `id` | 全局任务编号 0/1/2 |
+|---|---|
+| `WAIT_SIGNAL enter task=` 的 `task` | **每个 taskset 内部的索引** |
+
+**对应关系：**
+
+```
+CreateTask(id=0) → taskset 0x1147C380 的 task=0  （image 3）
+CreateTask(id=1) → taskset 0x11400080 的 task=0  （image 4）
+CreateTask(id=2) → taskset 0x11400080 的 task=1  （image 4）
+```
+
+**⇒ 我把"全局 id=2"当成了"taskset 内的 task=2"，于是得出
+"task=2 从不运行"——**这个结论完全错误**。**
+
+**同样，"taskset 0x1147C380 从不运行任何任务"也是错的**：
+它作为 `image=3 task=0` 启动了（那正是写音频缓冲的 SE 解码器）。
+
+### 117.3 因此
+
+**第 115、116 节（以及起点包第 13 节）的全部结论作废。**
+
+**⇒ SPURS 的三个任务都正常启动了。任务创建/派发**不是**问题所在。**
+
+### 117.4 这条更正的价值
+
+**它把一个"看起来最具体的线索"关掉了**，但同时**排除了整整一个方向**：
+SPURS 任务创建、派发、线程启动 —— **全部正常**。
+
+**⇒ 问题范围又缩小了一次：不是任务没起来，而是任务起来之后
+`E08080900` 那个错。**
