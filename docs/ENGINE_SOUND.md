@@ -11851,3 +11851,60 @@ CreateTask=3   WAIT_SIGNAL=217  错误=3  日志=44,370  音乐 ch0≈0.12–0.1
 
 **⇒ 做法：给 SPU 侧的 `spu_taskset_*` 系统调用加计数，看内核在 `0xA70` 之后
 走的是哪条 tail-transfer 分支。**
+
+## 143. **决定性发现：内核从不处理 sys-service 消息**
+
+### 143.1 数据
+
+修完 `wklInfo1`/`maxContention`/`sysSrvMsgUpdateWorkload` 之后，在 guest 内存里实测：
+
+```
+spurs=0x100D3A80
++0xBD sysSrvMsgUpdateWorkload = 0xFF   ← **我们设的 0xFF 原封不动**
++0x70 wklSignal1              = C0 00   ← 两个信号位也原封不动
++0x80 wklState1[0..3]         = [2, 2]
+```
+
+**⇒ `sysSrvMsgUpdateWorkload` 从头到尾没被清过。**
+
+**而 RPCS3 的内核在处理 sys-service 时会**清掉**这个位**
+（`cellSpursSpu.cpp:990`：`spurs->sysSrvMsgUpdateWorkload &= ~(1 << ctxt->spuNum);`）。
+
+**⇒ 内核从来没有执行到那段 sys-service 处理代码。**
+
+### 143.2 这一下把所有线索串起来了
+
+| 现象 | 解释 |
+|---|---|
+| `wklSignal1` 位累积不被消费 | 内核不处理 sys-service |
+| `wklRunnable1`/`priority[]` 在 LS 里是 0 | 同上（`spursSysServiceActivateWorkload` 没跑） |
+| 内核反复 park 在 `0xA70` | 它在等信号，但等不到"处理 sys-service"的时机 |
+| guest 数据全对却毫无效果 | **因为读它的那段代码没执行** |
+| `E08080900` 与任务派发无关 | 因为内核本来就没在做调度 |
+
+### 143.3 所以真正的题目是
+
+> **内核（image 4 = `spu_0003`，就是 `CreateTask` 用的那个 ELF）被
+> `spu_workload_dispatch_async` 当任务跑起来之后，
+> 为什么没有进入它的 sys-service 主循环？**
+
+**已知：**
+- 它确实在跑（86% 停在 syscall 桩 `0xA70`，14% 在 `0x205B8`/`0x181B8` 等处）；
+- 它停在 `0xA70` 时 `r3=2`、`r84=0xF61200`（事件标志）；
+- 它被 `EventFlagSet` 唤醒过（日志有 "satisfies SPU task slot"）。
+
+**⇒ 它像是被**当作一个普通任务**在用 `WAIT_SIGNAL` 阻塞，而不是像内核那样
+在 `spursSysServiceMain` 里轮询。**
+
+### 143.4 下一步（具体）
+
+**看 `spu_taskset_wait_signal` 在内核镜像上被调用时做了什么：**
+
+- 如果它把内核**真的 park 住**，那内核就永远不会回去轮询 `sysSrvMsgUpdateWorkload`；
+- 硬件上内核在等待时会**定期返回 sys-service 检查**，而不是无限阻塞。
+
+**⇒ 要查 `spu_channels.c` 里 `num==2` 那条路径，看它是"阻塞到有信号"还是
+"阻塞一小段时间后返回"（RPCS3 的内核是后者：`spursSysServiceMain` 里
+`spu.get_ch_value(SPU_RdEventStat)` + 超时）。**
+
+**这一条是纯 SPU 运行时的问题，不再涉及 guest 数据——而 guest 数据已经被证明是正确的。**
