@@ -13100,3 +13100,69 @@ mbox deliver         -> q=5 :    14 次   （其中 10 次 val=0x00000000）
 **`SPU_MBOX0_DUMP=<n>`（默认关闭）已加入 `spu_channels.c`：
 任何 `image 1` 往出站邮箱写 0 时，打印 pc/lr/r3-r7/r80/r81/r84。
 下一个接手的人可以用它看到 CriSr 的实时状态。**
+
+## 164. **反汇编更正：地址偏移 0x80，且那个 0 是握手不是错误**
+
+### 164.1 关键发现：ELF 段表有 0x80 的偏移
+
+```
+seg0: file_off=0x00100  vaddr=0x00080  filesz=0x23BB0
+seg1: file_off=0x23D00  vaddr=0x23C80  filesz=0x001A0  memsz=0x15DF0
+```
+
+**⇒ `file_off = vaddr + 0x80`。**
+
+**⇒ 我之前所有 `spu_xref.py dis <addr>` 都读成了 `vaddr - 0x80`，
+所以**第 140–163 节里所有基于反汇编的结论都偏移了一条到几百条指令**，不可信。**
+
+### 164.2 按正确偏移重看 `LS 0x21490`（我们抓到 pc 的地方）
+
+```
+LS 0x2148C:  ori   $r3, $r7, 0
+LS 0x21490:  wrch  SPU_WrOutMbox, $r3     ← 发 r3
+LS 0x21494:  stop  0x110                  ← 等待事件
+LS 0x21498:  rdch  $r3, SPU_RdInMbox      ← 从 PPU 收命令
+LS 0x2149C:  lnop
+LS 0x214A0:  ori   $r7, $r3, 0            ← r7 = 收到的命令
+```
+
+**⇒ 这是一个标准的 **SPU 请求/响应握手**：**
+
+1. 发一个值（我们的是 0）；
+2. `stop 0x110` 等事件；
+3. 从入站邮箱收命令；
+4. 存到 r7 继续处理。
+
+### 164.3 所以"0"很可能是**握手值**，不是错误码
+
+**⇒ 第 162/163 节把它当错误码/状态码讨论，方向错了（第 32 条自我更正）。**
+
+**⇒ `0x8001000A` 的确切含义**仍然未验证**——它在旧偏移下读到的是 `ilhu r9,0x8001; ori r3,r9,10`，
+但那个地址现在是 `wrch`，所以那个"构造"结论也作废。**
+
+### 164.4 真正该问的（不变，但更清楚）
+
+**CriSr 发完握手值后 `stop 0x110` 等事件，
+然后 `rdch InMbox` 收命令。**
+
+**⇒ PPU 侧有没有往它的**入站邮箱**发第一条命令？**
+
+**而我们运行时的入站邮箱写入点只有：**
+
+```
+spu_raw.c:514        spu_channel_write(&s->ctx->ch_in_mbox, val);   /* raw SPU */
+spu_lifted_job.h:49  if (inmbox_val) spu_channel_write(&ctx.ch_in_mbox, inmbox_val);
+spu_lifted_job.h:177 (同上，另一路径)
+```
+
+**⇒ 对 MANAGED SPU（CriSr 这种），PPU 要通过
+`sys_spu_thread_write_spu_mb` 之类的 API 写，而我们**没有找到对应实现**。**
+
+**⇒ 这可能是真正的缺口：PPU 从来没有往 CriSr 的入站邮箱写过任何东西。**
+
+### 164.5 下一步（具体）
+
+1. **确认游戏调用了哪个 API 来给 CriSr 发命令**（查 EBOOT 里对
+   `sys_spu_thread_write_spu_mb` / `connect_event` 的调用）；
+2. **如果那个 API 我们没实现或实现成空**，那就是根因；
+3. **验证：在入站邮箱写入点加日志，看有没有任何 PPU 侧调用。**
