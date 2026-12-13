@@ -11460,3 +11460,66 @@ guest's while(!predicate) loop re-checks; signalers stay no-ops).
 - **改框架设计和"再试一个假设"是两件事**，前者需要的不只是轮次，还需要你**明确授权改 ps3recomp 的核心模型**。
 
 **⇒ 建议：如果你愿意授权那个方向的改动，就继续；否则这个 checkpoint 就是终点。**
+
+## 139. 第二 checkpoint（用了 6 轮）：线索收敛，但都指向设计层面
+
+### 139.1 CRI 踢工作的方式查清了
+
+日志里 `cellSpurs` 的调用分布：
+
+```
+96  EventFlagSet          ← 唯一的工作踢发方式
+40  EventFlagWait
+ 4  EventFlagInitialize
+ 3  CreateTask
+ 2  CreateTaskset
+...
+ 0  ReadyCountStore        ← 完全没调用
+```
+
+**⇒ CRI 不用 `cellSpursReadyCountStore`，它用 `EventFlagSet`。**
+
+**⇒ 而 `EventFlagSet` 确实到达了内核（日志有
+`EventFlagSet 0x00F61200 satisfies SPU task slot 0 (taskset=0x11400080 task=1)`）。**
+
+**⇒ 唤醒链路是通的。**
+
+### 139.2 但内核仍然不消费 `wklSignal`
+
+**`[wklsig]` 的 `old` 值证明：`0x00000000 → 0x80000000 → 0xC0000000`，位一直累积。**
+
+**⇒ 内核被唤醒过（事件标志），但它醒来后没有去看 `wklSignal1`。**
+
+### 139.3 这个组合说明什么
+
+**在我们的模型里，"内核"是被 `spu_workload_dispatch_async` 当**任务**跑的；
+它进入 `WAIT_SIGNAL` 就 park（本会话实测 57 次），被事件标志唤醒后继续跑一小段，
+然后又 park 回 `0xA70`。**
+
+**⇒ 它从来没有走到"轮询 `wklSignal` → 执行对应工作负载"那个真正的调度循环。**
+
+**⇒ 不是某个字段没设，是**这个内核在我们的执行模型里不扮演调度器**。**
+
+### 139.4 6 轮下来的净结果
+
+**做成了（真实的、来自 RPCS3 源码对照）：**
+- 补 `pending_ready` 位
+- 补 `cellSpursSendWorkloadSignal`（`wklSignal1/2` 位）
+- 补 `cellSpursWakeUp` 的 `handlerDirty`
+
+**查明但补不了：**
+- `sys_lwcond_signal` 是空桩 → `ppu_sysprx.cpp` 注释说明这是**有意设计**（轮询式）
+- 任务派到宿主线程 → `ARCHITECTURE.md:108` 说明这是**框架设计意图**
+
+**症状：`E08080900` 仍是 3 次，`wklSignal` 位仍不被消费。**
+
+### 139.5 判断（第二 checkpoint）
+
+**继续需要回答的是："在这个框架里，SPURS 内核到底该不该扮演调度器？"**
+
+- **如果答案是"不该"**（框架就是 HLE 掉任务类型）→ **那 CRI 这条路永远走不通**，
+  SE 需要另一种实现方式（比如直接 HLE 掉 CRI 的 SE 播放），那是另一个项目；
+- **如果答案是"该"** → 需要改 `spu_workload` 让内核镜像常驻并轮询，
+  那是**框架核心改造**。
+
+**⇒ 两种答案都需要你先决定方向，而不是我再试一个假设。**
