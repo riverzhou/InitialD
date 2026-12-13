@@ -29,6 +29,7 @@ LABEL_RE = re.compile(r'^(loc_([0-9A-Fa-f]{8})):')
 
 def main():
     revert = '--revert' in sys.argv
+    func_only = '--func-only' in sys.argv
     files = sorted(glob.glob('work/recompiled/*.cpp'))
     touched = 0
     for path in files:
@@ -46,7 +47,7 @@ def main():
                     out_lines.append(MARK.format(int(fm.group(1)[5:], 16)))
                     n += 1
                     continue
-                lm = LABEL_RE.match(line)
+                lm = None if func_only else LABEL_RE.match(line)
                 if lm:
                     out_lines.append(line)
                     out_lines.append(MARK.format(int(lm.group(2), 16)))
