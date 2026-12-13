@@ -11296,3 +11296,52 @@ E08080900 仍然是 3 次
 **找到了三处结构差异（①②③），补了两处（①③），错误没变 ⇒ ② 是嫌疑最大的一处，而我剩余轮次不够实现它。**
 
 **⇒ 这是一个具体的、有 RPCS3 源码做依据的、可执行的下一步。**
+
+## 136. **精确诊断：`wklSignal1` 的位在累积、从没被内核消费**
+
+### 136.1 我按 RPCS3 补上了 `cellSpursSendWorkloadSignal` 的语义
+
+RPCS3（`cellSpurs.cpp:2783`）的实现是：给 `spurs->wklSignal1`（wid 0–15，`+0x70`）
+或 `wklSignal2`（wid 16–31，`+0x78`）的第 `0x8000 >> (wid % 16)` 位置 1。
+
+我在 `CreateTask` 里照做，并打印了写入前后的值：
+
+```
+[wklsig] taskset=0x1147C380 spurs=0x100D3A80 wid=0 off=0x70 bit=0x8000 old=0x00000000
+[wklsig] taskset=0x11400080 spurs=0x100D3A80 wid=1 off=0x70 bit=0x4000 old=0x80000000
+[wklsig] taskset=0x11400080 spurs=0x100D3A80 wid=1 off=0x70 bit=0x4000 old=0xC0000000
+```
+
+### 136.2 关键不是"设上了"，是"没人清"
+
+**第二次调用时 `old = 0x80000000`，第三次 `old = 0xC0000000`。**
+
+**`0x80000000` 就是第一次设的 `bit=0x8000`（在 be u32 的高半部）。**
+
+**⇒ 第一次设的信号位，到第二次、第三次仍然在 —— 它从来没有被消费过。**
+
+**在真实 SPURS 里，policy module 轮询到信号后会把该位清掉再执行工作负载。
+这里位一直累积 ⇒ **内核根本没在轮询这个字段**。**
+
+### 136.3 为什么内核不轮询
+
+**本会话已知：内核停在 `pc=0x00A70`（SPU 系统调用桩），`r3=0x2`，`r84=0xF61200`。**
+
+**⇒ 它阻塞在一个 taskset 系统调用里（等事件标志 `0xF61200`），
+而不是在"轮询 wklSignal"的循环里。**
+
+**⇒ 我们的 `cellSpursWakeUp` 只清了 `si->idle`（一个 HLE 内部标志），
+**并没有把那个停着的内核线程唤醒到轮询点**。**
+
+### 136.4 这就是可执行的下一步
+
+**让 `cellSpursWakeUp` 真正唤醒停在 `0xA70` 的内核线程。**
+
+**具体线索：**
+
+- 内核停的是 taskset 系统调用（`num=2`）；
+- 本会话里 `spu_taskset_signal_task(taskset_ea, taskId)` 和
+  `spu_taskset_signal_parked_obj(...)` 这两个函数**已经存在**（`cellSpurs.c` 里用过它们）；
+- **⇒ `cellSpursWakeUp` 应该走同样的唤醒路径，而不是只清 `si->idle`。**
+
+**而且这一次的诊断是**数据**给出的（`old` 值），不是推断的。**
