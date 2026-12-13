@@ -12793,3 +12793,101 @@ PAD_CMD_FILE=work/cmd.txt AUDIO_WAV=work/x.wav ./port/build_rel/InitialD.exe wor
 - 协调器第 ① 道门（`s_workloads[wid].in_use`）永不通过。
 
 **⇒ 这三条是同一个"SPURS 调度器没工作"的三个侧面。**
+
+## 158. **协调器终于开始调度了——但 SE 仍然不响（重要的否证）**
+
+### 158.1 我做了什么
+
+**在 `cellSpursCreateTask` 里加了一个实验开关 `SPURS_TASKSET_AS_WORKLOAD`：
+把 taskset 登记进协调器的 `s_workloads[]`，`pm` 指向任务 ELF（就是内核镜像），
+`sizePm` 用 `spu_elf_image_size` 量出来。**
+
+### 158.2 结果：**协调器真的开始工作了**
+
+```
+[cellSpurs] wid=0 PM resolved (fp=0x90637C3FDB807049 image=3)
+[cellSpurs] wid=1 PM resolved (fp=0x875504AE704E387C image=4)
+[wklsig] old=0x00000000 → 0x00000000 → 0x40000000
+```
+
+**⇒ `spurs_resolve_pm` 成功解析出 image 3 / image 4（两处 PM 都找到了）；**
+
+**⇒ `wklSignal` 的位**第一次被消费**（前两次 `old` 都是 0，说明位被清掉了）。**
+
+**⇒ 这是本会话 400 多轮以来，第一次让**协调器真的按 workload 语义工作**。**
+
+### 158.3 **但 SE 仍然完全不响**
+
+**用它跑完整比赛（136 km/h、5300 rpm），录 207.5 秒，频谱：**
+
+```
+167s 74Hz  169s 194Hz  171s 278Hz  173s 248Hz  177s 65Hz
+183s 299Hz 187s 218Hz 195s 245Hz  199s 65Hz   205s 68Hz
+```
+
+**⇒ 仍然是 `65–299 Hz` 随机跳变，**没有随转速跟踪的峰**。**
+
+**⇒ 引擎声**依然没有**。**
+
+**而且 `E08080900` 仍然是 4 次（初始化 3 次 + 比赛 1 次）。**
+
+### 158.4 这是一个**重要的否证**
+
+| 假设 | 结果 |
+|---|---|
+| "协调器不调度 taskset 导致 SE 无声" | ❌ **否证**：让协调器工作后，SE 仍然不响 |
+
+**⇒ 协调器调度是**必要但不充分**的。**
+
+**⇒ 之前那三条"同一件事的三个侧面"（没有 PUT 写地址、`wklSignal` 不消费、
+协调器第 ① 道门不过）——**现在第 ① 和第 ② 都解决了，SE 还是不响。**
+**⇒ 说明真正的阻塞点在**别处**，而且和 SPURS 调度无关。**
+
+### 158.5 下一步该往哪看
+
+**`E08080900` = "Address of sound data from SPU is 0"。
+既然调度器已经工作、guest 数据全对，那这个"地址"是 0 的原因只剩：**
+
+1. **CRI 期望的那个字段，由**另一个我们还没观察过的路径**写（不是 PUT，可能是
+   `cellSpursEventFlag` 的某个槽、或 `cellSync` 的 barrier、或 `cellSpurs` 的
+   task 返回值）；**
+2. **或者它由 SPU 的**out-mailbox**（`SPU_WrOutMbox`）传回，而我们的 PPU 侧没读。**
+
+**⇒ 第 2 条最值得查：本会话从来没看过 `cellSpurs` 的 mbox 路径。**
+
+## 159. **新线索：SPU 出站邮箱有 10/13 次携带 0**
+
+### 159.1 数据
+
+```
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000000 -> q=5    (×10)
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000110 -> q=5
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x1111BB00 -> q=5
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x1111DB80 -> q=5
+```
+
+**⇒ 13 次投递里 **10 次是 0**，只有 3 次非零（`0x110`、`0x1111BB00`、`0x1111DB80`）。**
+
+### 159.2 为什么这值得追
+
+**`E08080900` 的字面含义就是"从 SPU 拿到的音效数据地址是 0"。**
+
+**而这里**确实有 10 次从 SPU 传出 0**。**
+
+**⇒ 如果 CRI 是通过 `SPU_WrOutMbox`（而不是共享内存）获取这个地址的，
+那就是它读到了这些 0。**
+
+**⇒ 这是本会话**从未观察过的那条路径**——此前所有工作都集中在共享内存/PUT/事件标志上。**
+
+### 159.3 下一步（具体）
+
+1. **确认 PPU 侧有没有真的读这些 mbox**（有没有 `mbox receive` 之类的日志？）；
+2. **如果是"只投递不读取"，那就是 bug**：SPU 把值放进邮箱，PPU 侧没有消费者；
+3. **RPCS3 的 `cellSpursSpu.cpp` 里 `spu.set_ch_value(SPU_WrOutMbox, status)` 是内核传状态的方式
+   ——对照我们有没有对称的读侧。**
+
+### 159.4 本会话第 30 条自我更正
+
+**我一直假设"音效数据地址"走共享内存（所以查 `wklInfo1`、PUT、事件标志）。
+但 10/13 次邮箱值为 0 这个观测说明：**它可能走的是邮箱**，
+而那恰恰是我从没看过的地方。**
