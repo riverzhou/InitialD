@@ -11083,3 +11083,37 @@ CRI 检查的不是那个块，或者那个块填好了也不会让它通过。*
 
 **但第 132.5 节给下一个人留了一个**具体的、30 分钟量级**的检查点，
 而且它是本会话最后一条没有被任何实验否定过的方向。**
+
+### 132.7 最后一条候选也关掉了：`CreateTask` 写了该写的
+
+读 `cellSpursCreateTask` 的函数体（`cellSpurs.c:1316-1330`），它依次做：
+
+```c
+if (taskId) vm_write32((u32)taskId, i);                 /* 输出 slot 索引 */
+spu_taskset_mark_running(taskset_ea, i);                /* 标记运行中 */
+spu_taskset2_set_exit(taskset_ea, i, 0, 0);             /* 回收 id 时清条目 */
+spurs_taskset_add_task(taskset_ea, i, elf_ea, context_ea,
+                       task_arg, task_lsp, sizeContext); /* task_info[slot] + enabled/ready 位 */
+```
+
+**注释也写明："writes task_info[slot] (args/elf/context/ls_pattern) + sets enabled+ready bits"。**
+
+**⇒ 第 132.5 节"我们的 CreateTask 可能少写字段"这个候选**不成立**。**
+
+### 132.8 本会话所有方向都已查尽
+
+**至此，能想到的、能在本机验证的方向全部查完并关闭：**
+
+| 方向 | 关闭方式 |
+|---|---|
+| guest 内存差异 | 6 次全是 dump 范围错误，正确范围复查后全一致 |
+| SPURS 任务创建/派发 | 消融实验：跳过派发错误照旧 |
+| 消息投递 / CriSr 接收 | 正常，数据一致 |
+| 任务参数结构 | 都填充良好 |
+| 错误打印的调用链 | 整条是打印机制 |
+| 时序（Sleep/yield）| 三种位置都试过，无效 |
+| 字段 poke | 三次无效 |
+| SPU 写回的地址 | `SPU_PUTLOG` 显示没有写"音效数据地址"的 PUT |
+| `CreateTask` 的实现 | 写了该写的（本条） |
+
+**⇒ 判断不变：建议停止。这不是"我没想到"，是"本机能想到的都查完了"。**
