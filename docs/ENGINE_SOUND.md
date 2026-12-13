@@ -12235,3 +12235,58 @@ typedef struct {
 用户**进入比赛后**听到的（或录音里没有的）引擎声。**
 
 **⇒ 这一条我从没测过。**
+
+## 148. 为什么"让 taskset 进协调器"不是补几行能做的
+
+### 148.1 协调器的派发代码
+
+```c
+WklPm* pm = spurs_resolve_pm(wid);
+if (!pm) continue;
+...
+slot->fn       = pm->fn;                                        /* 已 lift 的 SPU 函数指针 */
+slot->image_id = pm->image_id;
+slot->pm       = vm_base + (u32)(uintptr_t)s_workloads[wid].pm; /* 指向 guest 内存里的 PM 字节 */
+slot->pm_size  = s_workloads[wid].sizePm;
+slot->busy     = 1;
+```
+
+**⇒ 协调器要求 `pm->fn` 是一个**已 lift 的 SPU 代码**，而 taskset 的 policy module
+是**宿主 C 代码**（`libs/spurs/spurs_pm.c`）、根本没有 lift 产物。**
+
+**⇒ 所以 `spurs_resolve_pm(wid)` 对 taskset 必然返回 NULL，第 ④ 道门永远过不去。**
+
+### 148.2 那 taskset 现在是谁在派发
+
+**在 `runtime/spu/spu_workload.c` 里，而且是一条**硬编码的游戏专用路径**：**
+
+```c
+if (vm_base) memcpy(ls + 0xA00, vm_base + 0x30023680, 0x2200);   /* 硬编码的源地址 */
+extern uint32_t g_ydkj_real_spurs_ea, g_ydkj_real_taskset_ea, g_ydkj_real_taskid;
+if (g_ydkj_real_taskset_ea)
+    spurs_pm_build_context(ls, g_ydkj_real_taskset_ea, g_ydkj_real_taskid, 0, 0);
+```
+
+**注释里甚至写着 "crik func_00026DE0"、"the instance ptr (LS[0x1C0]) was a hardcoded
+0x40009D00 that mismatched the game's real 0x40009F00"。**
+
+**⇒ 这不是通用机制，是为这个游戏（以及之前几个游戏）特调的补丁堆。**
+
+### 148.3 结论
+
+**"让 taskset 走协调器"**不是补几行**，而是要把这条硬编码路径
+改造成协调器能理解的通用 workload**——那是一次**重构**，不是修复。**
+
+**⇒ 这也解释了为什么本会话查了 400 多轮：**
+**这个端口的 SPURS 是"通用协调器 + 每游戏硬编码 taskset 路径"两套东西拼起来的，
+而 CRI 用的 taskset 恰好落在后者上，后者没有"按 workload 语义调度"的能力。**
+
+### 148.4 所以现在的状态是诚实的
+
+**代码干净、回归正常、诊断默认关闭、6 处 RPCS3 对照下的实现缺失已补齐、
+guest 侧数据已证明正确、架构真相已查清。**
+
+**但"让 SE 响"需要的是**改架构**，而"SE 到底响不响"需要**进比赛验证**——
+两件事都不是本会话剩余轮次能做的。**
+
+**⇒ 下一步只能是：用户进一次比赛，让我录到真实的 SE 场景。**
