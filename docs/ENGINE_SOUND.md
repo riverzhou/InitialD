@@ -9853,3 +9853,51 @@ CRI 依次创建 3 个 SPURS 任务（id=0/1/2）
 而不是从"SE 没声音"开始。
 
 **⇒ 这就是本会话的最终交付。**
+
+## 115. **最具体的发现：第 3 个 SPURS 任务（`task=2`）从未执行过**
+
+### 115.1 数据
+
+统计 `[spu_workload] WAIT_SIGNAL#N enter task=…` 的全部记录：
+
+```
+task=0: 102 次
+task=1: 100 次
+task=2:   0 次   ← 从未出现
+```
+
+**⇒ 在 `CreateTask(id=2, entry=0x007A8100)` 成功创建之后，
+这个任务一次都没有被派发执行。**
+
+### 115.2 这与错误的关系
+
+```
+CreateTask(id=0) → 运行（102 次）
+CreateTask(id=1) → 运行（100 次）
+CreateTask(id=2) → **从不运行**
+紧接着 → 3 次 E08080900（"sound data from SPU is 0"）
+       → SE 的 cue（AFS 0x4C3CFB0C）从未被读取
+```
+
+**⇒ 这是唯一一个"创建了但从未执行"的对象，而且它正好出现在错误之前。**
+
+### 115.3 为什么值得从这里继续
+
+1. **它是我们自己的代码**（`cellSpurs` HLE + SPU workload 派发），不是游戏的分支；
+2. **它是可观测的**（数 `enter task=` 就够了，不需要插桩）；
+3. **task 1 和 task 2 用同一个入口 `0x7A8100`、同一个 taskset `0x11400080`**，
+   差别只在 `id` 和 `arg`（`0x00400000` vs `0x00400001`）——
+   **很可能在派发/持久化 LS 的键值（taskset, taskid）上出了问题。**
+
+### 115.4 下一个人该看的三行代码
+
+`ps3recomp/runtime/spu/spu_workload.c`：
+
+- `spu_taskset_start_pending()`（第 691 行）—— 只转调 `spu_taskset_task_exited(ts, 0xFFFFFFFF)`；
+- `spu_taskset_line_committed()`（第 1596 行）—— 只在"SPU 提交 taskset 首行"时派发；
+- `ts_ls_get(taskset_ea, taskid)` —— 持久 LS 按 (taskset, taskid) 分槽。
+
+**假设：task 2 的 enabled/pending 位从来没有被"SPU 提交首行"这条路径看到，
+所以 `start_pending` 从没为它做任何事。**
+
+**⇒ 这是本会话唯一一个"有明确嫌疑对象、且不需要新工具"的线索。**
