@@ -1,52 +1,81 @@
 @echo off
-rem 文件是 GBK 编码：先切到 936，否则中文会乱码
-chcp 936 >nul
 rem ---------------------------------------------------------------------------
-rem Initial D EXTREME STAGE (BLAS50053) -- 双击即玩
+rem  Initial D EXTREME STAGE -- launcher
 rem
-rem 这是"今天就能用"的启动器。不依赖任何外部 launcher。
-rem 前提：work\game 已经解包好（tools\iso_extract.py），port\build_rel 已经编译过。
-rem 出了问题先看 work\last_run.log。
+rem  Picks the first game tree that exists, in this order:
+rem
+rem      %1                    explicit directory (if you pass one)
+rem      work\game_jp          Japanese release (BLJM60055)
+rem      work\game             Asian release    (BLAS50053)
+rem
+rem  Layout each tree must have:
+rem
+rem      <tree>\PS3_GAME\...            extracted ISO root
+rem      <tree>\..\eboot_jp\EBOOT.elf   decrypted EBOOT (see below)
+rem
+rem  Produce them with:
+rem
+rem      python tools\iso_extract.py "D:\path\to\your.iso" work\game_jp
+rem      rpcs3.exe --decrypt work\game_jp\PS3_GAME\USRDIR\EBOOT.BIN
+rem      (the decrypted file is an ELF -- move it to work\eboot_jp\EBOOT.elf)
+rem
+rem  Then run this script. Logs go to work\last_run.log.
 rem ---------------------------------------------------------------------------
 setlocal
 cd /d "%~dp0"
 
-set "GAME_DIR=%~dp0work\game"
 set "EXE=%~dp0port\build_rel\InitialD.exe"
-set "ELF=%~dp0work\eboot\EBOOT.elf"
 set "LOG=%~dp0work\last_run.log"
 
-if not exist "%GAME_DIR%\PS3_GAME" (
-    echo [play] 找不到解包后的游戏：%GAME_DIR%\PS3_GAME
-    echo [play] 先跑一次： python tools\iso_extract.py "E:\PS3\头文字D 极限舞台[日文].iso" work\game
-    pause & exit /b 2
-)
-if not exist "%ELF%" (
-    echo [play] 找不到 %ELF%  ^(rpcs3 --decrypt 产出^)
-    pause & exit /b 2
-)
 if not exist "%EXE%" (
-    echo [play] 还没编译。先跑： build.bat
+    echo [play] missing port\build_rel\InitialD.exe
+    echo        build it first: call env.cmd ^&^& build.bat
     pause & exit /b 2
 )
 
-rem --- 运行配置 ---------------------------------------------------------------
-rem GCM_CTX_PUTGET=1 : 从 title 自己的 CellGcmContextData 发布 put（ps3recomp 补丁 0006）
-rem ID_LIVE_DRAW=1   : 用 live draw 引擎渲染（G1 依赖它）
+rem --- choose the game tree ---------------------------------------------------
+set "GAME_DIR="
+set "ELF="
+
+if not "%~1"=="" (
+    if exist "%~1\PS3_GAME" set "GAME_DIR=%~1"
+)
+if not defined GAME_DIR if exist "%~dp0work\game_jp\PS3_GAME" set "GAME_DIR=%~dp0work\game_jp"
+if not defined GAME_DIR if exist "%~dp0work\game\PS3_GAME"    set "GAME_DIR=%~dp0work\game"
+
+if not defined GAME_DIR (
+    echo [play] no extracted disc found.
+    echo        expected work\game_jp\PS3_GAME  ^(JP^)  or  work\game\PS3_GAME  ^(Asian^)
+    echo        extract your own image first:
+    echo            python tools\iso_extract.py "D:\path\to\your.iso" work\game_jp
+    pause & exit /b 2
+)
+
+rem --- the decrypted EBOOT sits next to the tree that matched -----------------
+if exist "%~dp0work\eboot_jp\EBOOT.elf" set "ELF=%~dp0work\eboot_jp\EBOOT.elf"
+if not defined ELF if exist "%~dp0work\eboot\EBOOT.elf" set "ELF=%~dp0work\eboot\EBOOT.elf"
+
+if not defined ELF (
+    echo [play] no decrypted EBOOT found.
+    echo        expected work\eboot_jp\EBOOT.elf  or  work\eboot\EBOOT.elf
+    echo        decrypt your own copy:
+    echo            rpcs3.exe --decrypt "%GAME_DIR%\PS3_GAME\USRDIR\EBOOT.BIN"
+    pause & exit /b 2
+)
+
+rem --- run --------------------------------------------------------------------
+rem The game-specific HLE workarounds (SE mailbox/stop-event suppression,
+rem GCM_CTX_PUTGET) are defaults baked into InitialD.exe now, so nothing
+rem title-specific has to be set here. Only the VFS root and the live-draw
+rem switch remain, because they depend on where *your* data lives.
 set "PS3_VFS_ROOT=%GAME_DIR%"
-set "GCM_CTX_PUTGET=1"
 set "ID_LIVE_DRAW=1"
 
-rem 想试别的开关，取消注释：
-rem set "ID_WATCHDOG=15"        :: 每 15 秒 dump 所有 guest 线程
-rem set "PAD_DBG=1"             :: 打印 guest 实际收到的按键掩码
-rem set "LD_FRAME_DUMP=%~dp0work\outs\frames"   :: 把上屏面回读成 PPM
-rem set "D3D12_VSYNC=0"        :: 关垂直同步（默认是开）
-rem set "LD_PRESENT_SNAP=1"    :: 上屏延迟一帧（菜单白闪的候选修法，60fps 不损失）
+echo [play] game  = %GAME_DIR%
+echo [play] eboot = %ELF%
+echo [play] log   = %LOG%
+echo.
 
-echo [play] %EXE%
-echo [play] VFS=%PS3_VFS_ROOT%
 "%EXE%" "%ELF%" > "%LOG%" 2>&1
-echo [play] 退出码 %errorlevel%，日志：%LOG%
+echo [play] exited -- see %LOG%
 pause
-endlocal

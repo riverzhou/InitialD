@@ -315,6 +315,12 @@ static DWORD WINAPI frame_clock(LPVOID)
     { const char* e;
       e = getenv("SPU_MBOX_EVENT"); if (!e || !*e) _putenv_s("SPU_MBOX_EVENT", "0");
       e = getenv("SPU_STOP_EVENT"); if (!e || !*e) _putenv_s("SPU_STOP_EVENT", "0");
+      /* Depth/colour surfaces are sampled through a GET right after a PUT in this
+       * title's 2D blit path; without the context put/get sync the blit reads a
+       * stale snapshot (visible as flicker in menus). Same reason the launcher
+       * always set it -- moved here so it cannot be lost by how the game is
+       * started. */
+      e = getenv("GCM_CTX_PUTGET"); if (!e || !*e) _putenv_s("GCM_CTX_PUTGET", "1");
     }
 
     const char* title = getenv("PS3_TITLE");
