@@ -151,3 +151,35 @@ set TTY_BT=E08080900
 - **dump 范围外的地址**：`ID_VM_DUMP_LO/HI` 之外的地址读出来是零，**不是"内存里就是零"**。
 - **把快照/文件的字节当成另一件事的值**：EBOOT 是 ELF64（程序头 56 字节），
   按 ELF32 解析会得到完全错误的段布局。
+
+
+---
+
+## 9. 本会话新增的工具（都已实测可用）
+
+| 工具 | 命令 / 用法 | 解决什么问题 |
+|---|---|---|
+| **看画面** | `set LD_FRAME_DUMP=<dir>` + `LD_FRAME_DUMP_EVERY=<n>`，然后 `python work/screen_live.py <dir>` | PrintWindow 在 D3D12 窗口上只能拿到花屏；这是**唯一**能拿到真实画面的路 |
+| **渲染画面内容** | `python -c "import sys;sys.path.insert(0,'work');from screen_live import ascii_art;print('
+'.join(ascii_art('<frame>.ppm')))"` | 直接"看"画面里有什么（实测能分辨声明页 / 一行提示 / 影片 / 菜单）|
+| **画面分类** | `from screen_live import classify_ppm` | `g3_drive.classify()` 的判据移植到 PPM |
+| **写内存做因果实验** | `set ID_POKE32="0x87A400=0x190000,0x87A404=0"` | 启动前写 32 位字，验证"这个字段是不是原因" |
+| **全量函数集** | `set PS3_SAMPLE=2 PS3_SAMPLE_MAIN=1 PS3_SAMPLE_PCDUMP=<file>` | 主线程 guest 采样 100%，能回答"某操作让哪些函数跑了" |
+| **间接调用拦截** | `set PS3_WRAP_RET=<addr>` | 日志含 `arg=r3/r4/r5 r24/r28/r29 lr` |
+| **盯 SPU 的 LS** | `set SPU_LS_WATCH=0x0,0x20,0x30,0x60` | 某个 LS 地址是否被读/写 |
+
+### 9.1 本作导航到菜单的已知路径（`work/drive_race.py` 里记的）
+
+```
+title START → menu CIRCLE(LOAD) → load list CIRCLE → game mode CIRCLE → 四个 START
+```
+
+**自动导航不稳定**：`PAD_PRESS_FILL` 会把游戏推进影片；单次按键序列会经过
+白屏 → 声明 → 影片。**要验证菜单音效，最好由人停在菜单，再用帧探针复核。**
+
+### 9.2 菜单帧的识别特征（实测）
+
+- `nonblack ≈ 918208`（满屏画面是 921600，菜单有少量黑边）；
+- 亮度 `avg ≈ 85`（白屏约 250，黑屏 0）。
+
+**用 `nb ∈ [905000, 921000]` + `avg ∈ [50,140]` 筛，能找到带方块列表的菜单画面。**
