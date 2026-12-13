@@ -9936,3 +9936,52 @@ taskset=0x1147C380:    1 处（只有创建那一行）
 （第 1596 行附近：`if (s_tasksets[i] == line)`）。**
 
 **如果 `line` 传进来的值和注册时的 `ea` 不是同一个量，就永远匹配不上。**
+
+## 116. **代码级发现：派发只在"提交行地址 == taskset 基址"时触发**
+
+### 116.1 两处代码
+
+**注册**（`cellSpurs.c:1100`）：
+
+```c
+spu_taskset_register(taskset_ea);        /* 键 = taskset EA，例如 0x11400080 */
+```
+
+**派发**（`spu_channels.c:1145/1165` → `spu_workload.c:1597`）：
+
+```c
+spu_taskset_line_committed(ea & ~127u);  /* 传入的是"被提交的那一行"的地址 */
+
+void spu_taskset_line_committed(uint32_t line) {
+    for (i...) if (s_tasksets[i] == line) { spu_taskset_start_pending(line); break; }
+}
+```
+
+**⇒ 只有"被提交的行地址"**正好等于**"taskset 基址"时才会派发任务。**
+
+### 116.2 为什么这能解释两个现象
+
+| 现象 | 解释 |
+|---|---|
+| taskset `0x1147C380` 从不运行 | 它可能从没有过"首行"提交（任务的 enabled 位是 PPU 侧 `CreateTask` 设的，不走 SPU 提交流）|
+| 同 taskset 的 `task=2` 从不运行 | 同理，或者它的 enabled 位在另一个行里 |
+
+**⇒ 如果 `CreateTask` 是通过 HLE 直接写内存来标记任务就绪（而不是靠 SPU 提交首行），
+那么"只监听 SPU 提交"的派发逻辑就永远不会为它触发。**
+
+### 116.3 这是本会话唯一一条**指向我们自己代码某一行**的线索
+
+**而且验证它只需要一条日志**：在 `spu_taskset_line_committed` 里打印
+`line` 和每个已注册的 `s_tasksets[i]`，看有没有任何一次提交等于 `0x1147C380`。
+
+**如果一次都没有 → 假设成立 → 修复方向明确**：
+让 `CreateTask` 在设置 enabled 位之后**主动触发一次派发**
+（而不是等 SPU 提交）。
+
+### 116.4 剩余 5 轮做不到的
+
+**加这条日志需要改 `ps3recomp/`（上游仓库）并重新编译**，
+而 `ps3recomp/` 在本仓库里是**被忽略的独立仓库**（`.gitignore` 里有）。
+**改动可以本地做，但需要重新 lift/编译，5 轮不够。**
+
+**⇒ 把这条假设、验证方法、修复方向都写在这里，是最后能做的事。**
