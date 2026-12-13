@@ -11242,3 +11242,57 @@ image 4 的 ELF 位置  = 0x7A8100（文件名 spu_0003_at_00798100，真实偏�
 **⇒ 内核在跑，但它的调度循环似乎没有把"任务"跑起来。**
 
 **⇒ 该看的是**内核的 LS 状态**（taskset 的 ready 位、task_info 的内容、它的 park 点）。**
+
+## 135. **用 RPCS3 源码对照 `cellSpursCreateTask`：找到三处结构差异**
+
+### 135.1 RPCS3 的 `cellSpursCreateTask` 做了两步
+
+```c
+// rpcs3/Emu/Cell/Modules/cellSpurs.cpp:4223
+rc = _spurs::create_task(taskset, taskId, elf, context, size, lsPattern, argument);
+rc = _spurs::task_start(ppu, taskset, *taskId);     // ← 关键的第二跳
+```
+
+### 135.2 `_spurs::task_start` 里做了三件事（`cellSpurs.cpp:4198`）
+
+```c
+vm::light_op(taskset->pending_ready, ... v.values[taskId/32] |= (1u<<31)>>(taskId%32));
+auto spurs = +taskset->spurs;
+ppu_execute<&cellSpursSendWorkloadSignal>(ppu, spurs, +taskset->wid);   // ← ②
+if (s32 rc = ppu_execute<&cellSpursWakeUp>(ppu, spurs)) { ... }          // ← ③
+```
+
+| # | RPCS3 做 | 我们原来的 `spurs_taskset_add_task` |
+|---|---|---|
+| ① | 设 **`pending_ready`**（`+0x20`）位 | ❌ **只设了 `ENABLED`(`+0x30`) 和 `READY`(`+0x10`)** |
+| ② | **`cellSpursSendWorkloadSignal(spurs, wid)`** | ❌ **完全没有这个函数** |
+| ③ | **`cellSpursWakeUp(spurs)`** | ❌ CreateTask 路径里没调用（函数本身存在） |
+
+**⇒ 我们"把位标成就绪"，但**没有告诉调度器去看**。**
+
+### 135.3 我补了 ① 和 ③，错误没变
+
+```
+补上 pending_ready + cellSpursWakeUp 之后：
+E08080900 仍然是 3 次
+```
+
+**⇒ ② `cellSpursSendWorkloadSignal` 是唯一还缺的，而我们的代码里**根本没有这个函数**。**
+
+### 135.4 这是本会话最有价值的一条**代码级**发现
+
+**它不是"某个字段没初始化"，而是"我们的 SPURS 实现少了 RPCS3 有的一整步"。**
+
+**下一个人要做的：**
+
+1. **在 `spurs_api` 里实现 `cellSpursSendWorkloadSignal`**（RPCS3 里它通过
+   `ppu_execute` 调 PPU 侧的 `cellSpursSendWorkloadSignal`，最终写的是
+   workload 的 signalled 位 + 唤醒）；
+2. **在 `CreateTask` 里 `add_task` 之后调它**；
+3. 观察 `E08080900` 是否消失、以及 `[putlog]` 里是否出现"写音效数据地址"的 PUT。
+
+### 135.5 我这一轮的净结果
+
+**找到了三处结构差异（①②③），补了两处（①③），错误没变 ⇒ ② 是嫌疑最大的一处，而我剩余轮次不够实现它。**
+
+**⇒ 这是一个具体的、有 RPCS3 源码做依据的、可执行的下一步。**
