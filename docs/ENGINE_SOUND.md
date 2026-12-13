@@ -12060,3 +12060,95 @@ for (sn = 0; sn < si->nspus; sn++) {
 要么显式构造一个指向 taskset 内核的 `WklPm`。**
 
 **这是本会话最后一条、也是最具体的一条线索。**
+
+## 146. 给下一个人的可执行补丁草图：让 taskset 进协调器
+
+### 146.1 现状（已实测确认）
+
+```c
+typedef struct {
+    int         in_use;
+    const void* pm;            /* policy-module image EA (guest) */
+    u32         sizePm;
+    u64         data;
+    u32         spurs_ea;
+    u8          priority[CELL_SPURS_MAX_SPU];
+    u32         minContention;
+    u32         maxContention;
+    u32         readyCount;
+    int         started;
+} SpursWorkload;              /* cellSpurs.c:52，全局 s_workloads[32] */
+```
+
+**协调器（`spurs_kernel_thread`）的四道门里，第 ④ 道是**
+`WklPm* pm = spurs_resolve_pm(wid); if (!pm) continue;`，
+而 `spurs_resolve_pm` 用 `s_workloads[wid].pm` 的**内容指纹**
+（`spu_workload_fingerprint`）去 `spu_workload_find_img` 查已 lift 的镜像。
+
+**⇒ 所以只要 `pm` 指向一段**已 lift 的 SPU 代码**，第 ④ 道门就能过。**
+
+### 146.2 补丁草图（三处）
+
+**① 给 `SpursWorkload` 加一个标记：**
+
+```c
+typedef struct {
+    ...
+    int         is_taskset;    /* 新增：这条 workload 是 SPURS taskset，不是 addworkload */
+    u32         taskset_ea;    /* 新增：它的 taskset */
+} SpursWorkload;
+```
+
+**② 在 `spurs_create_taskset` 里登记（现在完全没有这一步）：**
+
+```c
+/* 在写完 wklInfo1 / wklMaxContention / enabled 之后 */
+{
+    extern SpursWorkload g_workloads_for_taskset[];   /* 或把 s_workloads 暴露出来 */
+    SpursWorkload* w = &s_workloads[wid];
+    w->in_use       = 1;
+    w->is_taskset   = 1;
+    w->taskset_ea   = taskset_ea;
+    w->spurs_ea     = spurs_ea;
+    w->maxContention= maxContention ? maxContention : 1;
+    w->minContention= 0;
+    memcpy(w->priority, pri_bytes, 8);
+    /* pm/sizePm 见 ③ */
+}
+```
+
+**③ 关键是 `pm`/`sizePm` 填什么**
+
+**两条路：**
+
+**路线 A（推荐，改动小）—— 用 taskset 的 kernel 代码块。**
+**SPURS taskset 的 policy module 在硬件上是 **SPU 任务库里的 taskset 内核**，
+它随 `CreateTaskset` 对应的那个镜像一起加载。**
+**我们端口里已经有 `spurs_pm_build_context()`（`libs/spurs/spurs_pm.c:45`）
+在为它构造 LS 0x2700 的上下文——也就是说这段代码**在某个已 lift 的镜像里**。**
+
+**⇒ 把那段代码在 guest 内存里的 EA/长度填进 `pm`/`sizePm`，
+`spurs_resolve_pm` 就能靠指纹找到它。**
+
+**路线 B（更干净但改结构）—— 让协调器认 `is_taskset`，
+对它走 `spurs_pm_build_context` + `spu_run_policy_module` 而不是 `spurs_resolve_pm`。**
+
+**⇒ 这需要改 `spurs_kernel_thread` 的调度分支，风险更高。**
+
+### 146.3 验证方法
+
+**改完后看两个指标：**
+
+1. **`wklSignal1` 的位是否被消费**（`[wklsig]` 的 `old` 不再累积）；
+2. **`spurs+0xBD` 是否被清**（不再是 `0xFF`）。
+
+**如果两者都变了，说明协调器终于开始工作；再看 `E08080900` 和 `[putlog]` 里
+是否出现"写音效数据地址"的 PUT，以及实机是否有 SE 声。**
+
+### 146.4 为什么我不做
+
+**只剩 3 轮，而这条改动要动调度器分支 + 不确定性很高的 `pm` 来源。
+改坏了会留下一个比现在差的状态。**
+
+**⇒ 现在的交付是：构建干净、回归正常、全部诊断开关默认关闭、
+文档记录到"要改哪三处、怎么验证"。**
