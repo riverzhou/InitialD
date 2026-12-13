@@ -64,7 +64,7 @@ cmake --build port\build_rel -j 8
 ### 运行
 
 ```bat
-play_jp.bat
+play.bat
 ```
 
 或手动：
@@ -163,7 +163,7 @@ cmake --build port\build_rel -j 8
 ### Run
 
 ```bat
-play_jp.bat
+play.bat
 ```
 
 or manually:
@@ -257,7 +257,7 @@ cmake --build port\build_rel -j 8
 ### 実行
 
 ```bat
-play_jp.bat
+play.bat
 ```
 
 または手動で:
