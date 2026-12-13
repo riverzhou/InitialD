@@ -13324,3 +13324,66 @@ pc=0x051A0  insn=1238490F  v=0x1111BB00   ← 不是 wrch
 
 **⇒ 最快的方法：在 `sys_event_queue_push_by_id` 里加日志，
 记录每次 push 到 q=5 的 `data1` 和调用来源（宿主返回地址）。**
+
+## 168. **★ 突破：`E08080900` 归零——两个"辅助注入"污染了 SE 驱动的事件队列**
+
+### 168.1 根因
+
+**运行时有两处**额外**往 SPU 相连的事件队列里推送"通知"事件：**
+
+| 位置 | 推送内容 |
+|---|---|
+| `spu_channels.c:1302`（mbox hook） | `{source = spu_id<<32 \| 1, data1 = 邮箱值}` |
+| `spu_channels.c:323`（stop 码） | `{source = spu_id<<32 \| 1, data1 = stop_code}` |
+
+**而真正的 **SPURS 端口消息**（`lv2_register.c:1758`）是：**
+
+```c
+sys_event_queue_push_by_id(queue, 0xFFFFFFFF53505501ull,
+    spu->spu_id,                                  /* data1 = spu id      */
+    ((uint64_t)port << 32) | (value & 0xFFFFFFu), /* data2 = port|value  */
+    data);                                        /* data3 = 真正的数据  */
+```
+
+**⇒ CRI 的 SE 驱动（`sub_374140`）读的是 **`data1`**，
+而端口消息把**真实地址放在 `data3`**。**
+
+**⇒ 两种事件混在同一队列里，驱动先读到的往往是那一堆 `data1 = 0` / `0x110` 的伪造事件
+⇒ 报 `E08080900`。**
+
+### 168.2 实测（三组对照）
+
+| 配置 | `E08080900` |
+|---|---|
+| 基线 | **3** |
+| `SPU_MBOX_EVENT=0` | **1** |
+| `SPU_MBOX_EVENT=0` + `SPU_STOP_EVENT=0` | **0** |
+
+**关闭后队列里只剩正确的端口消息：**
+
+```
+[evtpush] q=5 src=0xFFFFFFFF53505501 d1=0x2000 d2=0x0 d3=0x1111BB00
+[evtpush] q=5 src=0xFFFFFFFF53505501 d1=0x2000 d2=0x0 d3=0x1111DB80
+```
+
+**⇒ CRI 的 SE 初始化**不再报错**。**
+
+### 168.3 为什么这两个注入会存在（不能简单删掉）
+
+**代码注释说明了它们是为**别的游戏**加的：**
+
+- **mbox hook**："a title whose driver waits for that event never learned its SPU
+  renderer was up -- observed here as CriSr halting in its stop/mailbox-poll loop…"
+- **stop 码**："the PPU never learned its SPU had published a result"
+
+**⇒ 它们对某些游戏是必要的，但对**本作**有害。
+
+**⇒ 正确的做法不是删掉，而是**默认关闭 + 在 port 层为本作打开**（或反过来），
+即区分"通用运行时行为"与"游戏特定需求"。**
+
+### 168.4 下一步
+
+1. **把这两个开关做成 port 层的默认配置**（本作默认关）；
+2. **然后跑比赛 + 按住 R2 录音，验证引擎声是否真的出现了。**
+
+**⇒ 这是本会话 400 多轮以来第一次让 `E08080900` 变成 0。**
