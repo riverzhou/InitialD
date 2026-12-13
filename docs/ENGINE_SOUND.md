@@ -11345,3 +11345,59 @@ RPCS3（`cellSpurs.cpp:2783`）的实现是：给 `spurs->wklSignal1`（wid 0–
 - **⇒ `cellSpursWakeUp` 应该走同样的唤醒路径，而不是只清 `si->idle`。**
 
 **而且这一次的诊断是**数据**给出的（`old` 值），不是推断的。**
+
+## 137. 补上 RPCS3 的 `wake-up` 语义后：位仍然不被消费
+
+### 137.1 我又补了一步
+
+按 RPCS3 的 `cellSpursWakeUp`（`cellSpurs.cpp`）：
+
+```c
+spurs->handlerDirty.exchange(1);
+if (spurs->handlerWaiting) signal_to_handler_thread(ppu, spurs);
+```
+
+我在 `cellSpursWakeUp` 里加了 `vm_write8(spurs + 0xD64, 1)`（`handlerDirty`，偏移来自
+RPCS3 `cellSpurs.h:733`）。
+
+### 137.2 结果：位仍然累积
+
+```
+[wklsig] taskset=0x1147C380 ... wid=0 bit=0x8000 old=0x00000000
+[wklsig] taskset=0x11400080 ... wid=1 bit=0x4000 old=0x80000000
+[wklsig] taskset=0x11400080 ... wid=1 bit=0x4000 old=0xC0000000
+```
+
+**`old` 仍然是 `0x80000000` → `0xC0000000` —— 第一次设的位一直没被清。**
+
+### 137.3 差在哪：`signal_to_handler_thread`
+
+RPCS3 的第二句是：
+
+```c
+ensure(ppu_execute<&sys_lwmutex_lock>(ppu, spurs.ptr(&CellSpurs::mutex), 0) == 0);
+ensure(ppu_execute<&sys_lwcond_signal>(ppu, spurs.ptr(&CellSpurs::cond)) == 0);
+ensure(ppu_execute<&sys_lwmutex_unlock>(ppu, spurs.ptr(&CellSpurs::mutex)) == 0);
+```
+
+**`mutex` 在 `CellSpurs+0xDB0`，`cond` 在 `+0xDC8`。**
+
+**⇒ 真正的唤醒是通过**轻量条件变量** signal 给那个 handler 线程的。**
+
+**⇒ 我们的运行时里**没有可调用的 `sys_lwcond_signal` 实现**（文件里搜不到）。**
+
+### 137.4 这一轮的净结论
+
+**用 RPCS3 源码做对照，找到了 `cellSpursCreateTask` 路径上**四处**结构性差异，我补了三处：**
+
+| # | 差异 | 状态 |
+|---|---|---|
+| ① | 没设 `pending_ready` 位 | ✅ 已补 |
+| ② | 没有 `cellSpursSendWorkloadSignal`（`wklSignal` 位）| ✅ 已补 |
+| ③ | `cellSpursWakeUp` 没设 `handlerDirty` | ✅ 已补 |
+| ④ | **`cellSpursWakeUp` 没 `sys_lwcond_signal(spurs->cond)`** | ❌ **未补** —— 我们运行时没有可调用的 lwcond 实现 |
+
+**⇒ 第 ④ 条是唯一还缺的，而且它需要先在运行时里把 `sys_lwcond_signal`
+做成可从 C 内部调用的函数。**
+
+**⇒ 这是一条**明确到函数签名**的下一步，比本会话前面任何一条都具体。**
