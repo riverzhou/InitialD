@@ -10615,3 +10615,42 @@ CRI 在 0x43EFB0 报 "Address of sound data from SPU is 0"
 `port_send` 和错误打印都没有。
 
 **⇒ 这是在剩余轮次里做不到的事。**
+
+
+## 127. **运行时里已有一个专为这个错误做的诊断工具 `ID_TTY_DUMP`**
+
+### 127.1 发现
+
+`ps3recomp/runtime/ppu/ppu_loader.cpp:4279` 里，`TTY_BT` 命中后还会看 `ID_TTY_DUMP=<hexEA>`：
+
+**代码注释原文：**
+
+> "The CRI audio error is a **TRANSIENT sequence mismatch** (`p+0x88` vs `array[idx][0]`),
+> so a state dump taken at the error is the only way to see the two numbers."
+
+**⇒ 之前的调查已经把这个错误定位成"序列不匹配"，并为此写了这个工具。**
+
+### 127.2 用它抓到的一刻
+
+`ID_TTY_DUMP=0x1111B960`（SE 驱动对象的 r3）：
+
+```
+[ID_TTY_DUMP] +28=0x1111BA80 +7C=2 +80=0x1111FBA0 +84=0x1111FD00 +C0=0x00000000
+              arr[7C]=0x1111FB80 arr2[7C]=0x1111BA38 array0=0x1111FC00 seq=0x00000000
+```
+
+**⇒ 索引 `+0x7C = 2`，`+0x80` 指向 0x1111FBA0，`*0x1111FC00 = 0`。**
+
+### 127.3 这是本会话最有希望的下一步
+
+**`ID_TTY_DUMP` 是专门为这个错误写的**（不是我为别的目的加的），
+**而且注释直接说明了问题的性质：序列不匹配。**
+
+**⇒ 下一个人应该：**
+
+1. 用 `TTY_BT="Address of sound data" ID_TTY_DUMP=<CRI 音频对象 EA>` 抓那一刻；
+2. 比较 `p+0x88` 和 `array[idx][0]`（注释点名的两个值）；
+3. 找出为什么它们不一致 —— 而"序列不匹配"正是一个**时序/顺序**问题的典型表现。
+
+**⇒ 这与第 126 节的方向一致（CRI 与 SPU 之间的时序），
+虽然那次的具体修复尝试（加 Sleep）无效。**
