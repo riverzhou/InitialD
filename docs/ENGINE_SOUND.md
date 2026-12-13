@@ -12932,3 +12932,60 @@ mbox deliver         -> q=5 :    14 次   （其中 10 次 val=0x00000000）
    看 `E08080900` 是否消失、比赛里是否出现引擎声。
 
 **⇒ 第 3 条只需要改一行，而且现在有完整的自动验证链（4 分钟跑完一轮）。**
+
+## 161. **找到确切机制：SE 驱动在 q=5 等邮箱值，CriSr 投递的是 0**
+
+### 161.1 决定性日志（同一处，四行连在一起）
+
+```
+[WAIT] event_queue_receive(q=5 timeout=16666) tid=1 lr=0x0037408C
+[SPU] thread_connect_event tid=0x2000 queue=0x5 et=0x1 spup=0x0
+[SPU] group_start id=0x1000 tid=0x2000 entry=0x00000100 -> LIFTED SPU execution (image 1)
+[SPU->PPU] mbox deliver spu=0x2000 intr=0 val=0x00000000 -> q=5
+```
+
+**逐行解读：**
+
+| 行 | 含义 |
+|---|---|
+| `lr=0x0037408C` | **等待者是 `sub_374140`（SE 驱动，`0x374140–0x37451C`）内部** |
+| `thread_connect_event queue=0x5` | SPU 线程 0x2000 把出站邮箱绑到**队列 5** |
+| `group_start image 1` | digits：**CriSr**（`0x2000`，entry `0x100`）启动 |
+| `mbox deliver val=0x00000000` | **CriSr 往邮箱写的值是 0** |
+
+**⇒ SE 驱动在队列 5 上等"音效数据地址"，
+而 CriSr 通过邮箱投递过来的就是 `0`。**
+
+**⇒ 这就是 `E08080900` 的**完整机制**，不再是推测。**
+
+### 161.2 所以问题被精确定位到一句
+
+> **CriSr（SPU image 1）为什么把 0 写进出站邮箱？**
+
+**而不是："CRI 为什么拿不到地址"、"调度器为什么不工作"、"字段为什么是 0"。**
+
+**⇒ 是 **CriSr 内部算出来的值就是 0**。**
+
+### 161.3 这意味着
+
+**我们的 SPU 侧（CriSr）在计算那个地址时，依赖的某个输入是 0。**
+
+**而本会话已经证明：**
+
+- guest 侧 SPURS 数据（`wklInfo1`/`priority`/`maxContention`/enabled/state/signal）**全部正确**；
+- 内核 PM 能解析（image 3/4）；
+- 协调器现在也能调度（`SPURS_TASKSET_AS_WORKLOAD`）。
+
+**⇒ 所以 CriSr 拿不到的东西**不在 guest 内存的 SPURS 结构里**，
+而在它自己 LS 里的某个状态，或者它 DMA 的某个地址上。**
+
+### 161.4 下一步（最直接）
+
+**`SPU_WrOutMbox` 那次写入前，CriSr 的 LS 里是什么？**
+
+**做法：在 `spu_channels.c` 的 `SPU_WrOutMbox` 分支里，
+当 `value == 0` 时 dump 一次 LS 和当时的 `r3..r10`。**
+
+**⇒ 那能直接看到"它本来想写什么"。**
+
+**而这次 dump 只需在现有 `SPU_LS_DUMP` 基础上加一个条件，改动很小。**
