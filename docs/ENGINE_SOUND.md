@@ -7054,3 +7054,32 @@ image 4 的 LS 数据区（`0x2D181` 的 `01 02 03…`、`0x30983` 的 `87 A0 8A
 **下一步应该查**：解码器读取输入的那条路径上，浮点的字节序/类型转换是否正确。
 （注意：`SPU_FLOAT_RZ=1` 会把这些 denormal **冲刷成 0**，所以开 RZ 后
 输出变成整齐的 `0x80/0x81/0x82…`——那正是 FTZ 的效果，不是修好。）
+
+### 66.7 两处"差异"被排除（都是我的数据处理问题）
+
+**(a) SPU 浮点运算本身是正确的**
+
+单独编译并运行 `ps3recomp/runtime/spu/tests/test_spu_float_exact.c`
+（`clang -O2 -I runtime/spu -I include ... -o tfloat.exe`，注意 MSVC 下**不能加 `-lm`**）：
+
+```
+pass 1 (class pairs): 157286400 lanes, 0 mismatches
+pass 2 (fma triples):  33554432 lanes, 0 mismatches
+pass 3 (random):       0 lanes, 0 mismatches
+ok, 190840832 lanes bit-identical
+```
+
+⇒ **fa/fs/fm/fma/fms/fnms 逐位正确**。所以"输出被压成 denormal"**不是浮点运算的 bug**，
+而是**输入数据或缩放系数**的问题。
+
+**(b) 工作项 `+0x6C` 指向的对象：差异是旧的 dump**
+
+旧 dump（`work/vmbig`）里 `+0x6C` 指向的对象 `+0x10 = 0xC0000000`，硬件是 `0`。
+**重新抓一份当前状态的 dump 后**：
+
+```
+0x11400080: +00=0 +10=0 +18=0 +30=0xC0000000     ← 与硬件完全一致
+```
+
+⇒ **那个差异来自修复之前的旧快照**，taskset 的 waiting/ready 修复已经生效。
+**教训：跨会话复用旧 dump 会得出假差异。**
