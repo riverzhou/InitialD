@@ -36,6 +36,10 @@ rem The runtime only fills the pressure words when PAD_PRESS_FILL is set, so
 rem without this the car never leaves the start line (measured: p19=0 while the
 rem digital R2 bit was held).  See docs/FINDINGS.md round 228.
 set "PAD_PRESS_FILL=1"
+rem SPU float mode: the PS3 SPU runs round-toward-zero with flush-to-zero;
+rem our default is RN/no-FTZ and that visibly changes what the ADX2 decoder
+rem writes (constant fill -> a varying sequence). See ENGINE_SOUND.md 66.3.
+set "SPU_FLOAT_RZ=1"
 
 rem --- audio diagnostics ------------------------------------------------------
 rem On by default so one run leaves evidence: work\audio_user.f32 is the final
