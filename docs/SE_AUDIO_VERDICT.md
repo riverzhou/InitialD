@@ -1026,3 +1026,66 @@ CRI 的 SE 初始化在硬件上能通过、在我们这里有确定性的失败
    **在 `sub_374140` 首次调用之前**，**确定性出现**。
 
 **⇒ 这两条是排除法的结果，不是猜测。**
+
+---
+
+## 22. **用 RPCS3 源码深挖后的最终结论（第 16 轮，本批）**
+
+### 22.1 本批修好的（代码已提交，无回归）
+
+| 修复 | 对照依据 |
+|---|---|
+| `CellSpursTasksetAttribute` 宿主布局（`maxContention@0x18`、`tasksetSize@0x20`）| RPCS3 `cellSpurs.h:1023` |
+| `create_taskset` 写 `wklInfo1[wid].priority/uniqueId`、`wklMaxContention` | RPCS3 `cellSpursSpu.cpp:1044` |
+| `create_taskset` 写 `sysSrvMsgUpdateWorkload=0xFF` | RPCS3 `cellSpurs.cpp:2521` |
+| `CreateTasksetWithAttribute` 传真实 priority/max_contention | 原来 `NULL, 0` |
+| `_TasksetAttributeInitialize` 写 `priority[8]@0x10`、`max_contention@0x18` | 原来 `(void)` 丢弃 |
+| `add_task` 补 `pending_ready` 位、`wklSignal` 位、`handlerDirty` | RPCS3 `_spurs::task_start` |
+
+**实测：guest 侧 SPURS 数据现在全部正确，且无回归（3 任务 / 217 WAIT_SIGNAL / 错误 3 / 日志 44,370）。**
+
+### 22.2 架构真相（这是本批最重要的产出）
+
+**我们的端口是「HLE 协调器 + 直接派发」的混合模型：**
+
+- `spurs_scheduler_start` 创建宿主线程：`spurs_pm_worker`（跑 policy module）+ `spurs_kernel_thread`（协调器）；
+- **协调器选择有四道门**，第 ① 道 `s_workloads[wid].in_use` 只有 `cellSpursAddWorkload` 会填；
+- **游戏从不调用 `cellSpursAddWorkload`**（日志实测 0 次）⇒ 协调器永远 `continue`；
+- **taskset 走另一条路**：`spurs_pm_build_context`（LS 0x2700）+ `CreateTask` 的直接派发，**不经过协调器**。
+
+### 22.3 硬证据（新增的 `SPU_GETWATCH` 工具）
+
+**整个日志只有 16 次 GET，全部来自 img=1（CriSr）；内核 img=4 **从不 DMA 读取 `spurs` 结构**。**
+
+**⇒ 内核镜像只作为 a task 跑，从不做调度。**
+
+**另：`spurs+0xBD`（`sysSrvMsgUpdateWorkload`）设为 `0xFF` 后**从未被清**，与上面一致。**
+
+### 22.4 这就是全部结论
+
+> **不是某个字段没设，也不是时序问题。**
+> **是我们端口里「按 workload 语义调度」的那条路径（协调器）**从来没被启用**，
+> 而 CRI 的 SE 走的是 taskset——它在这套实现里只有"直接派发一次/按信号唤醒"，
+> 没有"协调器按 priority/contention/signal 选中并执行"的语义。**
+
+### 22.5 下一步（唯一方向，明确）
+
+**让 taskset 也进协调器**：
+
+**在 `spurs_create_taskset` 里把 taskset 登记到 `s_workloads[wid]`：**
+- `in_use=1`、`spurs_ea`、`maxContention`、`priority`；
+- **`pm`/`sizePm` 指向该 taskset 的 policy module。**
+
+**难点：taskset 的 policy module 在硬件上位于 SPU 的 LS 0x200 附近，
+而 `spurs_resolve_pm` 要求 `pm` 是**guest EA**。**
+
+**⇒ 需要把 taskset 的内核代码块复制到 guest 内存再登记，
+或者给 `s_workloads` 加一个"taskset 类型"的标记，让协调器走
+`spurs_pm_build_context` 而不是 `spurs_resolve_pm`。**
+
+**后者更干净，但那是**修改调度器结构**，不是补字段。**
+
+### 22.6 判断
+
+**30 轮没搞定。** 但这一批把问题从一个模糊的"SE 无声"收缩到了
+**"协调器与 taskset 两条调度路径的分工"**——而且每一环都有 RPCS3 源码对照和实测数据。
