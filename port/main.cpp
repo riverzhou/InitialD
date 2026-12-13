@@ -585,6 +585,8 @@ static int run_guest(uint32_t entry, uint32_t stack_top)
     return g.rc;
 }
 #else
+extern "C" void ppu_xhit_arm(void);
+
 static void poke32_once(void)
 {
     /* ID_POKE32="ea=val[,ea=val...]": write 32-bit words once, right before the
@@ -620,6 +622,7 @@ static void poke32_once(void)
 static int run_guest(uint32_t entry, uint32_t stack_top)
 {
     poke32_once();
+    ppu_xhit_arm();
     return ppu_run(entry, stack_top);
 }
 #endif
