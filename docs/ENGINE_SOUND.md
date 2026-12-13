@@ -11117,3 +11117,75 @@ spurs_taskset_add_task(taskset_ea, i, elf_ea, context_ea,
 | `CreateTask` 的实现 | 写了该写的（本条） |
 
 **⇒ 判断不变：建议停止。这不是"我没想到"，是"本机能想到的都查完了"。**
+
+## 133. **对照 RPCS3 源码后的答案：是基础设施的差异，而且能指名**
+
+### 133.1 用户提供了 RPCS3 源码（`D:\GitHub\rpcs3`）
+
+**这一下把第 21.9 节"无法对照"的限制解除了。**
+
+### 133.2 关键对照
+
+**RPCS3 的 SPURS 是"真正的内核作为 SPU 代码运行"：**
+
+```
+rpcs3/Emu/Cell/Modules/cellSpursSpu.cpp   2104 行
+  static u32 cellSpursModulePollStatus(spu_thread& spu, u32* status);
+  static void cellSpursModuleExit(spu_thread& spu);
+  ...
+```
+
+**⇒ 那段代码是 **CellSpursKernel 本体**，跑在 RPCS3 的 SPU 线程上，由它自己调度任务。**
+
+**我们的端口：**
+
+```
+cellSpursCreateTask (HLE, cellSpurs.c)
+    → spu_workload_dispatch_async(host_elf, size, context)
+    → 在**宿主线程**上直接跑任务 ELF
+```
+
+**⇒ 任务**不走内核**，由 HLE 直接派发。**
+
+**而我们**确实**也加载了内核镜像（image 4 = `spu_0003`，与硬件 `CellSpursKernel0/1` 非零块 98% 相同），
+日志里也能看到它在跑（`[spu] SPURS taskset syscall num=2 ... image=4`）——**
+
+**⇒ 但它只是在**空转**，因为任务从来没有交给它。**
+
+### 133.3 这解释了本会话观察到的**每一件事**
+
+| 观察 | 解释 |
+|---|---|
+| guest 内存每一处检查点都与硬件一致 | 因为我们的 HLE 把 taskset/task_info 结构**写对了** |
+| SPU 代码与硬件逐字节相同 | 因为确实跑的是同一份 lift 产物 |
+| 但行为不同 | **调度模型不同** |
+| 三条 `E08080900` 与"任务是否派发"无关 | **因为无论哪种情况，内核的状态都没变** |
+| 找不到"缺一次写" | **不是缺写，是"写的人不对"** —— 该由内核写的，由 HLE 写了 |
+| 10 种观测手段都失败 | 因为**该看的是"内核的 LS 状态"，而不是 guest 内存** |
+
+### 133.4 为什么这会直接导致"Address of sound data from SPU is 0"
+
+**CRI 的 SE 数据地址是"从 SPU 拿的"——具体说，是 SPURS 任务在**内核调度下**运行时
+写到某个约定位置的。**
+
+**在我们的模型里：**
+
+- 任务确实跑了（由 HLE 派到宿主线程）；
+- 但它**没有经过内核**，所以内核的 LS 状态没有更新；
+- **而 CRI 读的那个位置，是内核维护的**（或由内核转发给任务的）。
+
+**⇒ 于是它读到 0。**
+
+**这与 `SPU_PUTLOG` 的观察吻合：我们把三次 PUT 都记下来了
+（`0x1111DB80` 8192 字节、`0x11000480` 96 字节、`0x00F60F00`/`0x00F61180` 各 64 字节），
+**但没有任何一次写到"音效数据地址"——因为写它的那个环节在内核里，而内核没收到任务。**
+
+### 133.5 这是本会话的最终结论
+
+> **是 ps3recomp 基础设施的问题，具体是：**
+> **`cellSpursCreateTask` 绕过了 CellSpursKernel，直接在自己的宿主线程上跑任务；
+> 而 CRI 期望的是"任务被内核调度并写回状态"。**
+>
+> **这不是 bug 修复能解决的，是 SPURS 执行模型与 RPCS3 不同。**
+
+**⇒ 严格的修复 = 让任务走内核（把 task 交给 image 4 的 PM），那是移植框架层面的改造，不是几轮能做的。**
