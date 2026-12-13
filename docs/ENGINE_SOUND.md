@@ -11973,3 +11973,90 @@ spurs=0x100D3A80
 `e_entry`。**
 
 **⇒ 该查的就是这个解析出来的入口值。加一行日志即可。**
+
+## 145. **架构真相：两条派发路径，协调器从不调度 taskset**
+
+### 145.1 我们端口里的 SPURS 是"HLE 协调器 + 直接派发"的混合模型
+
+`spurs_scheduler_start`（`cellSpurs.c:2465`）创建**宿主线程**，不是跑内核镜像：
+
+```c
+for (sn = 0; sn < si->nspus; sn++)
+    CreateThread(..., spurs_pm_worker, slot, ...);      // 每个 SPU 一个：跑 policy module
+si->coordinator = CreateThread(..., spurs_kernel_thread, si, ...);   // 协调器
+```
+
+**⇒ 真正的内核调度逻辑在 `spurs_kernel_thread` 里（HLE 实现）。**
+
+### 145.2 协调器的选择条件（`cellSpurs.c` 的 kernel thread 主循环）
+
+```c
+u32 enabled = vm_read32(ea + SPURS_WKL_ENABLED);
+for (sn = 0; sn < si->nspus; sn++) {
+    if (slot->busy) continue;
+    for (checked = 0; checked < nwid; checked++) {
+        u32 wid = si->cursor % nwid; si->cursor = (wid + 1) % nwid;
+        if (!(enabled & (0x80000000u >> wid)) ||
+            vm_read8(ea + wkl_state_off(wid)) != 2 ||
+            !s_workloads[wid].in_use || s_workloads[wid].spurs_ea != ea)   // ① 注册表
+            continue;
+        if (!vm_read8(ea + wkl_info_off(wid) + 0x18 + sn))
+            continue;                                                      // ② priority
+        u32 maxcont = wkl_count_get(ea, SPURS_WKL_MAXCONT, wid, si->is2);
+        if (!maxcont || si->active[wid] >= maxcont) continue;              // ③ 并发度
+        WklPm* pm = spurs_resolve_pm(wid);
+        if (!pm) continue;                                                 // ④ policy module
+        u32 signal = vm_read16(ea + wkl_signal_off(wid));
+        ...
+        if (signal & wkl_signal_bit(wid))
+            ef_w16(ea + wkl_signal_off(wid), signal & ~wkl_signal_bit(wid));  // 清位
+```
+
+### 145.3 四道门，我们只修好了中间两道
+
+| 门 | 条件 | 状态 |
+|---|---|---|
+| ① | `s_workloads[wid].in_use && spurs_ea == ea` | ❌ **taskset 从不注册到这里** |
+| ② | `wklInfo1[wid].priority[sn] != 0` | ✅ 本批已修好 |
+| ③ | `wklMaxContention[wid] > active[wid]` | ✅ 本批已修好 |
+| ④ | `spurs_resolve_pm(wid)` 能解析出 policy module | ❓ 依赖 ① |
+
+**⇒ `s_workloads[]` 只在 `cellSpursAddWorkload` 里被填（第 1892 行），
+而**游戏从不调用 `cellSpursAddWorkload`**（日志实测 0 次）。**
+
+**⇒ 第 ① 道门永远 `continue` ⇒ 协调器从不选任何 workload
+⇒ `wklSignal` 位永不被清——**与实测完全一致。** **
+
+### 145.4 那 taskset 是谁在跑？
+
+**是 `cellSpursCreateTask` 里的 `spu_workload_dispatch_async` 直接派发**
+（不走协调器）。所以：
+
+- **taskset 的任务确实在跑**（WAIT_SIGNAL 217 次、有 PUT）；
+- **但它们不是被协调器按 workload 语义调度的**；
+- **协调器那条路径（`wklSignal`/`priority`/`maxContention`）从来没有被用上。**
+
+### 145.5 这解释了本会话全部的观测
+
+| 观测 | 解释 |
+|---|---|
+| `wklSignal` 位累积 | 协调器第 ① 道门就 continue，走不到清位 |
+| `+0xBD` 不被清 | 那是内核镜像的逻辑；我们跑的是 HLE 协调器，它不读 `0xBD` |
+| 内核 GET 不到 `spurs` 结构 | 内核镜像只作为 a task 跑，不做调度 |
+| 任务的 PUT / WAIT_SIGNAL 都正常 | 那是直接派发路径在工作 |
+| guest 数据全对却无效 | 因为读它的调度路径没被启用 |
+
+### 145.6 下一步（唯一的方向）
+
+**让 taskset 也走协调器：**
+
+**在 `spurs_create_taskset` 里，除了写 guest 侧的 `wklInfo1`，还要
+**登记到 `s_workloads[wid]`**（`in_use=1`、`spurs_ea`、`maxContention`、`priority`、
+以及**该 taskset 的 policy module** `pm`/`sizePm`）。**
+
+**难点：taskset 的 "policy module" 是 SPURS 任务库里的 taskset 内核代码，
+它和 `cellSpursAddWorkload` 的 workload 不是一个东西。**
+**⇒ 要么找到它在我们端口里的等价物（可能已经有，在 `spurs_pm_*` 里），
+要么显式构造一个指向 taskset 内核的 `WklPm`。**
+
+**这是本会话最后一条、也是最具体的一条线索。**
