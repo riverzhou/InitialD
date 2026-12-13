@@ -11401,3 +11401,62 @@ ensure(ppu_execute<&sys_lwmutex_unlock>(ppu, spurs.ptr(&CellSpurs::mutex)) == 0)
 做成可从 C 内部调用的函数。**
 
 **⇒ 这是一条**明确到函数签名**的下一步，比本会话前面任何一条都具体。**
+
+## 138. Checkpoint（用了 5 轮）：进展是真的，但撞到了设计层面
+
+### 138.1 这 5 轮做成了什么
+
+**用 RPCS3 源码逐行对照 `cellSpursCreateTask`，找到并修复了 3 处真实缺口：**
+
+| # | 缺口（RPCS3 有、我们原来没有）| 状态 |
+|---|---|---|
+| ① | `pending_ready` 位（`+0x20`）| ✅ 已补 |
+| ② | `cellSpursSendWorkloadSignal`（`wklSignal1/2` 的位）| ✅ 已补 |
+| ③ | `cellSpursWakeUp` 里的 `handlerDirty`（`+0xD64`）| ✅ 已补 |
+| ④ | `sys_lwcond_signal(spurs->cond)` | ❌ 未补 |
+
+**这三处都是**真实的实现缺失**，不是猜的——它们直接来自 RPCS3 的源码。**
+
+### 138.2 但症状没变，而且原因查明了
+
+**④ 补不了，因为 `ppu_sysprx.cpp:451-472` 的注释写明了设计：**
+
+```
+sys_lwcond (sysPrxForUser) — guest-side condition variable, paired with an lwmutex.
+... A no-op wait is adequate here: the CRT/SPURS paths that reach us use these for
+one-shot init handshakes, not long-term blocking.
+... Now that the lwmutex is REAL, a no-op wait that keeps holding it deadlocks the
+signaler. Release the paired lwmutex, wait briefly, reacquire (poll-style: the
+guest's while(!predicate) loop re-checks; signalers stay no-ops).
+```
+
+**⇒ **signal 是空桩、wait 是轮询**，这是 ps3recomp 的**有意设计**。**
+
+### 138.3 而且"任务派到宿主线程"也是设计
+
+`ps3recomp/docs/ARCHITECTURE.md:108`：
+
+> **"Many games use Sony's SPURS framework or cellSync to dispatch SPU tasks.
+> If we can identify and HLE the task types: Audio mixing ... Replace with host
+> audio decoding. Physics ... Intercept and run on host CPU."**
+
+**⇒ 这是框架的设计意图，不是缺陷。**
+
+### 138.4 于是结论变了
+
+**我修的三处缺口可能**是必要的但不充分**——因为整个 SPURS 唤醒路径在本框架里
+是被**有意简化**的（signal 空桩、wait 轮询、任务直接派到宿主线程）。
+
+**⇒ 要让 CRI 的 SE 初始化通过，可能需要让这条路径**恢复成硬件的语义**，
+那是**改动框架设计**，不是补几个字段。**
+
+### 138.5 我的判断（checkpoint）
+
+**继续的期望产出仍然偏低**，理由和我第 21 节说的一样，只是现在更具体了：
+
+- 我已经把"缺什么"查到了**四个具名函数/字段**（这是真实的进展）；
+- 但第四个（以及它背后"signal 是空桩、wait 是轮询"的设计）**不是补一个函数能改的**，
+  它牵动整个 SPURS 唤醒模型；
+- **改框架设计和"再试一个假设"是两件事**，前者需要的不只是轮次，还需要你**明确授权改 ps3recomp 的核心模型**。
+
+**⇒ 建议：如果你愿意授权那个方向的改动，就继续；否则这个 checkpoint 就是终点。**
