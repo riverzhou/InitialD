@@ -9985,3 +9985,46 @@ void spu_taskset_line_committed(uint32_t line) {
 **改动可以本地做，但需要重新 lift/编译，5 轮不够。**
 
 **⇒ 把这条假设、验证方法、修复方向都写在这里，是最后能做的事。**
+
+### 116.5 **更正：`CreateTask` 确实调用了派发**
+
+`cellSpursCreateTask` 末尾（`cellSpurs.c:1408`）：
+
+```c
+spu_workload_dispatch_async(host_elf, (uint32_t)sz, (uint32_t)(uintptr_t)context);
+return CELL_OK;
+```
+
+**⇒ 创建任务时**确实会派发**。**
+
+**⇒ 第 116.2/116.3 节"派发只在 SPU 提交首行时触发、所以 CreateTask 建的任务不跑"的假设，作废。**
+
+### 116.6 那么 `task=2` 为什么不跑
+
+**现在的证据只剩：**
+
+- `CreateTask(id=2)` 成功（无 REJECT）；
+- 它调用了 `spu_workload_dispatch_async(...)`；
+- 但 `WAIT_SIGNAL enter task=2` 一次都没有。
+
+**可能的解释（都未验证）：**
+
+1. 派发的 `context` 相同（`0x1143ED80` 与 `0x11401980` 不同，所以这条不成立）；
+2. 派发出去的 job 在 `taskid` 推导时被映射成了 1；
+3. job 起来了但没走到 `WAIT_SIGNAL`（比如卡在别处、或者镜像加载失败）。
+
+**⇒ `[spu_workload] async image=%d ELF LOAD FAILED` 这条日志能区分第 3 种 ——
+日志里没有出现，所以**不是镜像加载失败**。
+
+**⇒ 剩下第 2 种最可疑：`j->taskid` 的推导。**
+
+### 116.7 这就是最终状态
+
+**两个可查的事实（本会话最后确认的）：**
+- `CreateTask(id=2)` 之后**确实发起了异步派发**；
+- 但 `enter task=2` **一次都没有**，且没有 `ELF LOAD FAILED`。
+
+**⇒ 问题在"派发之后到 `WAIT_SIGNAL` 之前"这一段，
+或者 `taskid` 的推导把它和 task 1 合并了。**
+
+**这一段的代码都在 `spu_workload.c` 里，不需要执行轨迹工具就能读。**
