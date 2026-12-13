@@ -54,3 +54,13 @@ $RECYCLE.BIN/
 # runtime scratch (shader cache, present timings) written by the engine
 scratch/
 gamedata/
+
+# ── 用户存档（游戏内容 + 个人数据，不入公开仓库；本地保留可用于测试）────────
+/gamedata/
+
+# ── Python 字节码 ───────────────────────────────────────────────────────────
+__pycache__/
+
+# ── 临时分析产物 ────────────────────────────────────────────────────────────
+/scratch/
+rt_save.bmp
