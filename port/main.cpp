@@ -586,6 +586,8 @@ static int run_guest(uint32_t entry, uint32_t stack_top)
 }
 #else
 extern "C" void ppu_xhit_arm(void);
+extern "C" void ppu_trace_dump(void);
+extern "C" void ppu_trace_start(void);
 
 static void poke32_once(void)
 {
@@ -623,7 +625,10 @@ static int run_guest(uint32_t entry, uint32_t stack_top)
 {
     poke32_once();
     ppu_xhit_arm();
-    return ppu_run(entry, stack_top);
+    ppu_trace_start();
+    const int rc = ppu_run(entry, stack_top);
+    ppu_trace_dump();
+    return rc;
 }
 #endif
 
