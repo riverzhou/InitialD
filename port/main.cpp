@@ -544,6 +544,28 @@ static void* guest_thread(void* arg)
 
 static int run_guest(uint32_t entry, uint32_t stack_top)
 {
+    /* ID_POKE32="ea=val[,ea=val...]": write 32-bit words once, right before the
+     * guest starts.  Diagnostic: it answers "does this field matter?" by
+     * putting the value a working run has into the field ours lacks. */
+    { const char* e = getenv("ID_POKE32");
+      if (e && *e) { extern uint8_t* vm_base;
+        const char* p = e;
+        while (*p && vm_base) {
+            char* end = NULL;
+            const unsigned long ea = strtoul(p, &end, 0);
+            if (!end || *end != '=') break;
+            p = end + 1;
+            const unsigned long v = strtoul(p, &end, 0);
+            if (ea < 0x14000000ul) {
+                *(volatile uint32_t*)(vm_base + ea) = (uint32_t)__builtin_bswap32((uint32_t)v);
+                fprintf(stderr, "[poke32] *(0x%08lX) = 0x%08lX%c", ea, v, 10);
+            }
+            if (!end) break;
+            p = end;
+            while (*p == ',' || *p == ' ') p++;
+        }
+        fflush(stderr);
+      } }
     static guest_run g;
     g.entry = entry; g.stack_top = stack_top; g.rc = 0; g.done = 0;
     pthread_attr_t attr;
@@ -563,7 +585,43 @@ static int run_guest(uint32_t entry, uint32_t stack_top)
     return g.rc;
 }
 #else
-static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry, stack_top); }
+static void poke32_once(void)
+{
+    /* ID_POKE32="ea=val[,ea=val...]": write 32-bit words once, right before the
+     * guest starts.  Diagnostic only: it answers "does this field matter?" by
+     * putting the value a working run has into the field ours lacks.  See
+     * docs/ENGINE_SOUND.md 79.x for what it was used to test. */
+    static int done;
+    if (done) return;
+    done = 1;
+    const char* e = getenv("ID_POKE32");
+    extern uint8_t* vm_base;
+    fprintf(stderr, "[boot] poke32: env=%s vm_base=%p%c",
+            e && *e ? e : "(unset)", (void*)vm_base, 10);
+    if (!e || !*e || !vm_base) { fflush(stderr); return; }
+    const char* p = e;
+    while (*p) {
+        char* end = NULL;
+        const unsigned long ea = strtoul(p, &end, 0);
+        if (!end || *end != '=') break;
+        p = end + 1;
+        const unsigned long v = strtoul(p, &end, 0);
+        if (ea < 0x14000000ul) {
+            *(volatile uint32_t*)(vm_base + ea) = (uint32_t)__builtin_bswap32((uint32_t)v);
+            fprintf(stderr, "[poke32] *(0x%08lX) = 0x%08lX%c", ea, v, 10);
+        }
+        if (!end) break;
+        p = end;
+        while (*p == ',' || *p == ' ') p++;
+    }
+    fflush(stderr);
+}
+
+static int run_guest(uint32_t entry, uint32_t stack_top)
+{
+    poke32_once();
+    return ppu_run(entry, stack_top);
+}
 #endif
 
 /* Registered with atexit when an extension has a stop callback; the flag keeps
@@ -1243,6 +1301,30 @@ static DWORD WINAPI guard_gate_thread(LPVOID)
                   fflush(stderr);
               }
           } }
+        /* ID_POKE32="ea=val[,ea=val...]": write 32-bit words once, before the
+         * guest runs.  Diagnostic only: it answers "does this field matter?"
+         * by putting the value a working run has into the field ours lacks.
+         * ID_ENGINE_SOUND.md 79.x records what was learned with it. */
+        { static int done; if (!done) { done = 1;
+          const char* e = getenv("ID_POKE32");
+          if (e && *e) { extern uint8_t* vm_base;
+            const char* p = e;
+            while (*p) {
+              char* end = NULL;
+              const unsigned long ea = strtoul(p, &end, 0);
+              if (!end || *end != '=') break;
+              p = end + 1;
+              const unsigned long v = strtoul(p, &end, 0);
+              if (vm_base && ea < 0x14000000ul) {
+                  *(volatile uint32_t*)(vm_base + ea) = (uint32_t)__builtin_bswap32((uint32_t)v);
+                  fprintf(stderr, "[poke32] *(0x%08lX) = 0x%08lX%c", ea, v, 10);
+              }
+              if (!end) break;
+              p = end;
+              while (*p == ',' || *p == ' ') p++;
+            }
+            fflush(stderr);
+          } } }
         /* ID_CAM_POKE=<i>: negate the target-table vector (race+1568+12*i)
          * so camera i looks the opposite way.  If the rendered view flips,
          * that camera object is the one the renderer uses. */
