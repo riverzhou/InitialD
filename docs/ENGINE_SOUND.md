@@ -11573,3 +11573,74 @@ PC 采样的**完整分布**（11834 个采样）：
 
 **⇒ 我的建议不变：如果你愿意授权我按这条线读内核反汇编（约 6–8 轮），就继续；
 否则到此为止。**
+
+## 140. **找到根因链的起点：内核 LS 里 `priority[]` 全是 0，所以永不调度**
+
+### 140.1 数据（这是本会话最硬的一条）
+
+用已有的 `work/tls/task_img4_*.bin`（内核 LS 的快照）读 `SpursKernelContext`（LS 0x100）：
+
+```
+wklRunnable1 (LS 0x2EC) = 0x0000
+wklCurrentId (LS 0x2DC) = 0
+priority[0]  (LS 0x2A0) = 0x0000
+```
+
+而 RPCS3 的工作判定（`cellSpursSpu.cpp:spursKernel1SelectWorkload`）：
+
+```c
+if (runnable && ctxt->priority[i] != 0 && spurs->wklMaxContention[i] > contention[i])
+    if (wklFlag || wklSignal || (readyCount != 0 && requestCount > contention[i])) { 选中并清信号 }
+```
+
+**⇒ `priority[i] == 0` 让**每一个** workload 在第一道条件就被排除。
+⇒ 那就解释了三件事：`wklSignal` 位不被消费、内核反复 park、CRI 拿不到 SE 状态。**
+
+### 140.2 `priority[]` 的来源链（全部来自 RPCS3 源码）
+
+```
+kernelCtxt->priority[i] = wklInfo1[i].priority[spuNum] == 0 ? 0 : 0x10 - ...
+        ↑                          ↑
+spursSysServiceActivateWorkload   CellSpurs.wklInfo1[16]  (+0xB00, 每项 32B, priority 在 +0x18)
+        ↑
+cellSpursAddWorkloadWithAttribute（由 create_taskset 内部调用）
+        ↑
+priority 与 max_contention 来自 CellSpursTasksetAttribute（priority[8] @ +0x10, max_contention @ +0x18）
+        ↑
+_cellSpursTasksetAttributeInitialize(attr, rev, sdk, args, priority, maxContention)
+```
+
+### 140.3 我们在这条链上找到了三个断点，修了两个
+
+| 位置 | 我们的实现 | 状态 |
+|---|---|---|
+| `spurs_create_taskset` | `(void)priority; (void)maxContention;` —— **直接丢弃** | ✅ 已改为写 `wklInfo1[wid].priority[]` + `wklMaxContention[wid]` |
+| `cellSpursCreateTasksetWithAttribute` | 传 `NULL, 0` 给 `create_taskset` | ✅ 已改为读 attribute 的 `+0x10`/`+0x18` |
+| `_cellSpursTasksetAttributeInitialize` | `(void)priority; (void)maxContention;` —— **直接丢弃** | ⚠️ 已尝试写，但 **ABI 位置还没搞对** |
+
+### 140.4 还差的一点：`priority` 参数的 ABI
+
+**日志显示：**
+
+```
+[cellSpurs] _TasksetAttributeInitialize pri=000000000FEFDB1C maxCont=2
+```
+
+**而 EA `0x0FEFDB1C` 处的字节是 `00 00 80 CD 00 00 00 00` —— `0x80`/`0xCD` 都大于 0xF，
+按 RPCS3 的校验会直接返回 `CELL_SPURS_TASK_ERROR_INVAL`。**
+
+**⇒ 0x0FEFDB1C 不是那 8 个优先级字节。**
+
+**而日志里另有 `[cellSpurs] TaskAttr R8-form: argument_ea=0x0FEFD950 (was 0x0000002E)`
+——说明这套 ABI 有寄存器变体（R8-form），`priority` 不在我们取的那个位置。**
+
+**⇒ 差最后这一步：确认 `_cellSpursTasksetAttributeInitialize` 的 R8-form 里
+`priority` 到底在哪个寄存器/哪个 EA。**
+
+### 140.5 状态
+
+**改了 4 处（含 3 处已验证的丢参），症状未变（`E08080900` 仍 3 次、`wklSignal` 位仍累积），
+因为 `wklInfo1[wid].priority[]` 至今仍是零 —— 最上游那个 attribute 还没填对。**
+
+**⇒ 但只要把 attribute 的 priority 填对，这条链就通了。
+这是本会话第一次有一条**完整可追、每一环都有 RPCS3 源码对照**的路径。**
